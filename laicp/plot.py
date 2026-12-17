@@ -1,0 +1,1433 @@
+"""Interactive trace, profile and FFT display. Reduction affects the screen only."""
+
+import math
+from bisect import bisect_left, bisect_right
+
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QPixmap, QRegion
+from PySide6.QtWidgets import QApplication, QSizePolicy, QToolTip, QWidget
+
+from .figure import _isotope, _linear, _tick
+from .language import tr
+from .navigation import bound_x, bound_y, pan
+
+
+_ZONES = {"bg": ("Фон", "#707db0"), "signal": ("Сигнал", "#078b7c")}
+_CENTER = Qt.AlignmentFlag.AlignCenter
+_AXIS = "#708296"
+_MASK_INK = "#c44952"
+
+
+def _heat_colors():
+    stops = [(35, 18, 74), (83, 39, 139), (160, 64, 144), (236, 117, 87), (255, 227, 128)]
+    return [QColor(*(round(x + (y - x) * n / 63) for x, y in zip(a, b))).rgb()
+            for a, b in zip(stops, stops[1:]) for n in range(64)]
+
+
+_HEAT = _heat_colors()
+
+
+def heat_key():
+    """Use exactly the same colors as the heat map pixels."""
+    image = QImage(96, 10, QImage.Format_RGB32)
+    for x in range(image.width()):
+        rgb = _HEAT[round(255 * x / (image.width() - 1))]
+        for y in range(image.height()):
+            image.setPixel(x, y, rgb)
+    return QPixmap.fromImage(image)
+
+
+def _fit_value(y0, y1, u):
+    """Interpolate from the nearer endpoint to preserve tiny positive knots."""
+    return y0 + u*(y1-y0) if u <= .5 else y1 + (1-u)*(y0-y1)
+
+
+def _auto_y(ys, log, *, lanes=False, zero=False):
+    """Bounds in plot coordinates. Keep the low-intensity end away from the frame."""
+    lo, hi = min(ys), max(ys)
+    if zero and not log:
+        lo = min(0, lo)
+    span = hi-lo
+    pad = span * (0.07 if lanes else 0.045) or (0.25 if log else abs(lo)*0.1 or 1)
+    if log and span >= 1:
+        # A full low-end decade for a multi-order trace. Preserve fine structure
+        # when the visible subrange itself is narrower than one order.
+        bottom = max(pad, min(1., span * .24))
+        return lo-bottom, hi+max(pad, .09)
+    return lo-pad, hi+pad
+
+
+def _curve(x, y, start, stop, pixel, log):
+    """Keep ordered extrema per pixel, splitting the path at every missing run."""
+    points = []
+    if not pixel:
+        for i in range(start, stop):
+            v = y[i]
+            if v is not None and math.isfinite(v) and (not log or v > 0):
+                points.append((x[i], math.log10(v) if log else v))
+            elif points and points[-1] is not None:
+                points.append(None)
+        return points
+    edge = -math.inf
+    low = high = None
+    for i in range(start, stop):
+        v = y[i]
+        valid = v is not None and math.isfinite(v) and (not log or v > 0)
+        if not valid or x[i] >= edge:
+            if low is not None:
+                # Retain exact endpoints of each trace, even on a flat plateau.
+                if (not points or points[-1] is None) and first < min(low, high):
+                    points.append(first)
+                points.append(min(low, high))
+                if high != low:
+                    points.append(max(low, high))
+                if not valid and i-1 > max(low, high):
+                    points.append(i-1)
+                low = high = None
+            if not valid:
+                if points and points[-1] is not None:
+                    points.append(None)
+                edge = -math.inf
+                continue
+            edge = x[i] + pixel
+            first = low = high = i
+        elif v < y[low]:
+            low = i
+        elif v > y[high]:
+            high = i
+    if low is not None:
+        if (not points or points[-1] is None) and first < min(low, high):
+            points.append(first)
+        points.extend(sorted({low, high, stop - 1}))
+    return [(x[i], math.log10(y[i]) if log else y[i]) if i is not None else None
+            for i in points]
+
+
+def _font(painter, size=12, bold=False):
+    font = painter.font()
+    font.setPixelSize(size)
+    font.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
+    painter.setFont(font)
+
+
+def _tick_label(painter, value, width):
+    for precision in (9, 6, 5, 4, 3):
+        text = _tick(float(f"{value:.{precision}g}"))
+        if painter.fontMetrics().horizontalAdvance(text) <= width:
+            return text
+    return f"{value:.2g}"
+
+
+def _line(painter, x, y, u, v, color, dashed=True, width=1):
+    pen = QPen(QColor(color), width)
+    if dashed:
+        pen.setDashPattern([3, 4])
+    painter.setPen(pen)
+    painter.drawLine(QPointF(x, y), QPointF(u, v))
+
+
+class _Graph(QWidget):
+    """Display preferences shared by the signal and both drift views."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from .display_options import graph_settings
+        self._grid = True
+        self._axis_scale = self._line_width = 1.
+        self._read_options(graph_settings())
+
+    def _read_options(self, options):
+        self._grid = options.get("grid", self._grid)
+        self._line_width = options.get("line_width", self._line_width)
+        self._axis_scale = options.get("axis_scale", self._axis_scale)
+        # Reserve room for large labels without shrinking the default margins.
+        self._space = max(1., self._axis_scale)
+
+    def set_graph_settings(self, options):
+        self._read_options(options)
+        self.update()
+
+    def _axis_font(self, painter, size=12, bold=False):
+        _font(painter, round(size * self._axis_scale), bold)
+
+    def _x_tick(self, p, area, x, value):
+        p.setPen(QColor("#536478"))
+        text = _tick_label(p, value, 72 * self._space)
+        half = p.fontMetrics().horizontalAdvance(text) / 2
+        center = min(x, self.width() - half - 3)
+        w = 80 * self._space
+        p.drawText(QRectF(center - w / 2, area.bottom() + 1, w, 20 * self._space), _CENTER, text)
+
+    def _x_title(self, p, area, title):
+        self._axis_font(p, 12, True)
+        box = QRectF(area.left(), area.bottom() + 21 * self._space, area.width(), 20 * self._space)
+        text = p.fontMetrics().elidedText(_isotope(tr(title)), Qt.TextElideMode.ElideRight, int(box.width()))
+        p.drawText(box, _CENTER, text)
+
+    def _y_tick(self, p, area, y, value, *, rotated_title=False):
+        if self._grid:
+            _line(p, area.left(), y, area.right(), y, "#dce4ec", value != 0)
+        p.setPen(QColor("#536478"))
+        left = 24 * self._space if rotated_title else 2
+        width = area.left() - left - 7
+        p.drawText(QRectF(left, y - 11 * self._space, width, 22 * self._space),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                   _tick_label(p, value, width - 1))
+
+
+class Plot(_Graph):
+    viewportChanged = Signal()
+    cursorChanged = Signal(object)
+    maskSelected = Signal(int, int)
+    windowsChanged = Signal(dict)
+    windowsPreviewed = Signal(dict)
+    pickChanged = Signal(str, str)
+    measurementSelected = Signal(int)
+    logToggleRequested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(230, 200)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self._x = []
+        self._xlabel = ""
+        self._zoom = None
+        self._yview = self._yrange = None
+        self._curve_axis = None
+        self._prepared = {}
+        self._layer = None
+        self._heatmap = False
+        self._shared_scale = False
+        self._masks = []
+        self._lock_x = self._lock_y = False
+        self.intervals_locked = False
+        self._fixed_y = self._peer_x = self._peer_windows = self._reference = None
+        self.picking = ""
+        self._pick_start = None
+        self._title_timer = QTimer(self, singleShot=True, timerType=Qt.TimerType.PreciseTimer)
+        self._title_timer.timeout.connect(self.logToggleRequested.emit)
+        self.set_data([], {}, {}, "", "")
+
+    def set_data(self, x: list, series: dict[str, list], colors: dict[str, str],
+                 xlabel: str, ylabel: str, log: bool = False, windows: dict | None = None,
+                 markers: list | None = None, error: str | None = None,
+                 segments=None, active=None, separate=False, trends: dict | None = None,
+                 heatmap=False, shared_scale=False, masks=None):
+        self._cancel_title_click()
+        self._y_title_rect = QRectF()
+        self.cancel_pick(restore=False)
+        self._peer_x = self._peer_windows = self._reference = None
+        if (self._xlabel != xlabel or getattr(self, "_ylabel", None) != ylabel
+                or getattr(self, "_log", None) != log):
+            self._fixed_y = None
+        if self._xlabel != xlabel or self._x != x:
+            if self._lock_x and self._xlabel == xlabel and len(x) > 1 and len(self._x) > 1:
+                left, right = self._limits
+                self._zoom = bound_x(left, right - left, (x[0], x[-1]))
+            else:
+                self._zoom = None
+            self._yview = None
+        if (getattr(self, "_series", {}).keys() != series.keys()
+                or getattr(self, "_log", None) != log or getattr(self, "_ylabel", None) != ylabel
+                or getattr(self, "_separate", None) != separate
+                or getattr(self, "_trends", {}).keys() != (trends or {}).keys()):
+            self._yview = None
+        self._heatmap, self._shared_scale = heatmap, shared_scale
+        self._separate = separate or heatmap
+        self._masks = masks or []
+        self._segments = segments or []
+        self._active = active
+        # Windows stay local to their trace, including while dragging. Only the
+        # plotted times use the joined axis (which also contains gap samples).
+        self._selected = next((s for s in self._segments if s["index"] == active), None)
+        self._offset, self._length = 0, len(x)
+        if self._selected:
+            self._offset = self._selected.get("offset", bisect_left(x, self._selected["start"]))
+            self._length = bisect_right(x, self._selected["end"]) - self._offset
+        elif self._segments:
+            windows = None
+        self._top = 31
+        if self._segments:
+            font = self.font()
+            font.setPixelSize(11)
+            font.setWeight(QFont.Weight.DemiBold)
+            metrics = QFontMetrics(font)
+            length = max(metrics.horizontalAdvance(s["name"]) for s in self._segments)
+            self._top = min(155, length) + 22
+        self._x, self._series, self._colors = x, series, colors
+        self._size_for_axes()
+        self._xlabel, self._ylabel, self._log = xlabel, ylabel, log
+        self._windows = {k: list(windows[k]) for k in _ZONES} if windows else {}
+        self._trends = trends or {}
+        self._markers = markers or []
+        self._error = error
+        if len(x) < 2 or x[-1] <= x[0] or not series or any(len(y) != len(x) for y in series.values()):
+            self._error = error or "Нет данных для выбранных каналов."
+        self._hover = self._pan = self._handle = self._moving = self._preview = None
+        self.unsetCursor()
+        self._refresh()
+
+    def lock_axes(self, x, y):
+        if y != self._lock_y:
+            self._fixed_y = self._yrange if y and not self._separate and not self._error else None
+            self._yview = None
+        self._lock_x, self._lock_y = x, y
+        self._refresh()
+
+    def set_reference(self, data):
+        self._reference = data
+        self._refresh()
+
+    def linked_cursor(self, x):
+        if self._peer_x != x:
+            self._peer_x = x
+            self.update()
+
+    def linked_windows(self, bounds):
+        self._peer_windows = bounds if bounds != self._windows else None
+        self.update()
+
+    def linked_zoom(self, zoom):
+        if self._zoom != zoom:
+            self._zoom = zoom
+            self._yview = self._hover = None
+            self._refresh()
+
+    def _refresh(self):
+        self._image = None
+        self.update()
+
+    def set_graph_settings(self, options):
+        super().set_graph_settings(options)
+        self._image = self._layer = None
+        self._y_title_rect = QRectF()
+        self._size_for_axes()
+        if self.picking:
+            status, self._pick_status = self._pick_status, None
+            self._pick_hint(status)
+
+    def _size_for_axes(self):
+        self._left = round(87 * self._space)
+        self._bottom = round(44 * self._space)
+        lanes = round(len(self._series) * (22 if self._heatmap else 78) * self._space) if self._separate else 0
+        self.setMinimumWidth(max(230, len(self._segments) * 15 + self._left + 25))
+        self.setMinimumHeight(self._top + self._bottom + max(125, lanes))
+
+    @property
+    def _area(self):
+        return QRectF(self._left, self._top, self.width() - self._left - 25,
+                      self.height() - self._top - self._bottom)
+
+    @property
+    def _extent(self):
+        return self._x[0], self._x[-1]
+
+    @property
+    def _limits(self):
+        return self._zoom or self._extent
+
+    def _px(self, x):
+        a, b = self._limits
+        return self._area.left() + self._area.width() * (x - a) / (b - a)
+
+    def _at(self, pos):
+        a, b = self._limits
+        return a + (b - a) * (pos.x() - self._area.left()) / self._area.width()
+
+    def _nearest(self, pos):
+        x = self._at(pos)
+        i = bisect_left(self._x, x)
+        if i and (i == len(self._x) or x - self._x[i-1] < self._x[i] - x):
+            return i - 1
+        return i
+
+    def reset_zoom(self):
+        if not self._lock_x:
+            self._zoom = None
+        self._hover = self._pan = self._yview = None
+        self.unsetCursor()
+        self._refresh()
+        self.viewportChanged.emit()
+
+    def zoom(self, factor: float):
+        if not self._error:
+            self._scale(factor, sum(self._limits) / 2)
+
+    def focus_window(self, key):
+        """Zoom to one integration interval with room for both handles."""
+        if key in self._windows and not self._error and not self._lock_x:
+            start, end = (self._x[self._offset+i] for i in self._windows[key])
+            pad = (end - start) * 0.08
+            view = bound_x(start-pad, end-start + 2*pad, self._extent)
+            self._zoom = None if view == self._extent else view
+            self._hover = self._yview = None
+            self._refresh()
+            self.viewportChanged.emit()
+
+    def _scale(self, factor, center):
+        if self._lock_x or factor <= 0 or self._handle or self._moving or self._pan or self._pick_start is not None:
+            return
+        a, b = self._limits
+        width = (b - a) / factor
+        if width >= self._x[-1] - self._x[0]:
+            self.reset_zoom()
+            return
+        left, right = bound_x(center - (center - a) / factor, width, self._extent)
+        if bisect_right(self._x, right) - bisect_left(self._x, left) >= 2:
+            self._zoom = left, right
+            self._yview = None
+            self._refresh()
+            self.viewportChanged.emit()
+
+    def wheelEvent(self, event):
+        if self._error or not self._area.contains(event.position()):
+            event.ignore()
+            return
+        delta = event.angleDelta().y() or event.pixelDelta().y()
+        self._scale(1.5 ** max(-4, min(delta / 120, 4)), self._at(event.position()))
+        event.accept()
+
+    def _cancel_title_click(self):
+        self._title_press = None
+        self._title_timer.stop()
+
+    def hideEvent(self, event):
+        self._cancel_title_click()
+        super().hideEvent(event)
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        if self._separate and event.oldPos().y() != event.pos().y():
+            # A tall plot moves in its scroll area. Only its title needs to follow.
+            self.update(0, 0, round(25 * self._space), self.height())
+
+    def event(self, event):
+        if (event.type() == QEvent.Type.ToolTip and not self.picking
+                and self._y_title_rect.contains(event.pos())):
+            target = "линейную" if self._log else "логарифмическую"
+            hint = (tr("Щелчок — включить ") + tr(target)
+                    + tr(" шкалу Y.\nДвойной щелчок — автоподбор по Y."))
+            QToolTip.showText(event.globalPos(), hint, self, self._y_title_rect.toAlignedRect())
+            return True
+        return super().event(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        self._cancel_title_click()
+        if self.picking:
+            self.mousePressEvent(event)
+            return
+        if event.position().x() <= self._area.left():
+            self._hover = self._pan = self._yview = None
+            self._refresh()
+        else:
+            self.reset_zoom()
+
+    def _segment(self, pos):
+        x = self._at(pos)
+        return next((s for s in self._segments if s["start"] <= x <= s["end"]), None)
+
+    def pick_window(self, key):
+        """Arm one drag on the active trace, with all bounds kept trace-local."""
+        self._cancel_title_click()
+        self.cancel_pick()
+        if self.intervals_locked and key != "mask":
+            return
+        if self._error or not self._windows or key not in (*self._windows, "mask"):
+            return
+        self.picking = key
+        self._pick_status = None
+        self._hover = None
+        self.setFocus()
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self._pick_hint()
+        self.update()
+
+    def _pick_hint(self, error=""):
+        if self._pick_status == error:
+            return
+        self._pick_status = error
+        scope = "активной записи" if self._selected else "графику"
+        hint = tr(error) if error else (tr("Протяните мышью по ") + tr(scope)
+                                        + tr(", удерживая левую кнопку."))
+        title = tr("Исключить участок" if self.picking == "mask" else _ZONES[self.picking][0])
+        self.pickChanged.emit(self.picking, title + "   ·   " + hint + tr("   ·   Esc — отмена"))
+
+    def cancel_pick(self, *, restore=True):
+        if not self.picking:
+            return
+        self.picking = ""
+        self._pick_start = self._preview = None
+        self.unsetCursor()
+        if restore:
+            self.windowsPreviewed.emit(self._windows)
+        self.pickChanged.emit("", "")
+        self._refresh()
+
+    def retry_pick(self, error):
+        self._pick_start = self._preview = None
+        self.windowsPreviewed.emit(self._windows)
+        self._pick_hint(error)
+        self._refresh()
+
+    def _pick_index(self, pos):
+        start, stop = self._offset, self._offset + self._length
+        if (self._area.contains(pos) and
+                self._px(self._x[start]) - .5 <= pos.x() <= self._px(self._x[stop-1]) + .5):
+            return max(0, min(self._length-1, self._nearest(pos) - start))
+        return None
+
+    def _pick_move(self, pos):
+        end = self._pick_index(pos)
+        other = self._windows["signal" if self.picking == "bg" else "bg"]
+        error = ""
+        if end is None:
+            error = "Выделите интервал внутри активной записи."
+        elif self.picking == "mask":
+            lo, hi = sorted((self._pick_start, end))
+            if lo < self._windows["signal"][0] or hi > self._windows["signal"][1]:
+                error = "Выделите участок внутри окна сигнала."
+        elif end == self._pick_start:
+            error = "Нужно хотя бы два отсчёта."
+        else:
+            lo, hi = sorted((self._pick_start, end))
+            if lo <= other[1] and hi >= other[0]:
+                error = "Фон и сигнал не должны пересекаться."
+        bounds = self._windows if error else {**self._windows, self.picking: [lo, hi]}
+        if bounds != self._preview:
+            self._preview = bounds
+            self.windowsPreviewed.emit(bounds)
+        self._pick_hint(error)
+        self.update()
+        return error
+
+    def _handles_visible(self):
+        return bool(self._windows) and (not self._selected or
+                self._px(self._selected["end"]) - self._px(self._selected["start"]) > 70)
+
+    def _hit(self, pos):
+        if self.intervals_locked or not self._handles_visible():
+            return None
+        if not self._area.adjusted(-8, 0 if self._segments else -15, 8, 0).contains(pos):
+            return None
+        if self._selected and not (self._px(self._selected["start"])-1 <= pos.x()
+                                   <= self._px(self._selected["end"])+1):
+            return None
+        handles = [(abs(self._px(self._x[self._offset+j]) - pos.x()), key, end)
+                   for key, pair in self._windows.items() for end, j in enumerate(pair)
+                   if self._limits[0] <= self._x[self._offset+j] <= self._limits[1]]
+        distance, key, end = min(handles, default=(math.inf, None, None))
+        return (key, end) if distance <= 8 else None
+
+    def _move_rect(self, key):
+        """Centre the grip in the visible part, leaving both resize handles free."""
+        windows = self._preview or self._peer_windows or self._windows
+        if key not in windows or not self._handles_visible():
+            return QRectF()
+        area = self._area
+        a, b = (self._px(self._x[self._offset+j]) for j in windows[key])
+        left, right = max(a + 9, area.left()), min(b - 9, area.right())
+        font = self.font()
+        font.setPixelSize(12)
+        font.setWeight(QFont.Weight.DemiBold)
+        label = "↔  " + tr(_ZONES[key][0])
+        desired = max(64 if key == "bg" else 86, QFontMetrics(font).horizontalAdvance(label) + 10)
+        width = min(right - left, desired, 160)
+        if width < 18:
+            return QRectF()
+        return QRectF((left + right - width) / 2, area.top()+2 if self._segments else 3, width, 20)
+
+    def _move_hit(self, pos):
+        if self.intervals_locked:
+            return None
+        top = self._area.top()+2 if self._segments else 3
+        if top <= pos.y() <= top+20:
+            return next((k for k in self._windows if self._move_rect(k).contains(pos)), None)
+        return None
+
+    def _move_window(self, pos):
+        key, origin, anchor = self._moving
+        if self._preview is None and abs(pos.x() - origin.x()) < 4:
+            return
+        start, end = self._windows[key]
+        other = self._windows["bg" if key == "signal" else "signal"]
+        # Work in sample indices so an irregular time grid cannot resize a window.
+        low, high = -start, self._length - 1 - end
+        if end < other[0]:
+            high = other[0] - 1 - end
+        else:
+            low = other[1] + 1 - start
+        delta = max(low, min(high, self._nearest(pos) - anchor))
+        pair = [start + delta, end + delta]
+        if pair != (self._preview or self._windows)[key]:
+            if self._preview is None and self._trends:
+                self._image = None
+            self._preview = {**self._windows, key: pair}
+            self.windowsPreviewed.emit(self._preview)
+
+    def mousePressEvent(self, event):
+        self._cancel_title_click()
+        middle = event.button() == Qt.MouseButton.MiddleButton
+        if self._error or self._pan or self._handle or self._moving:
+            return
+        if event.button() != Qt.MouseButton.LeftButton and (not middle or self.picking):
+            return
+        pos = event.position()
+        self._hover = None
+        if self.picking:
+            self._pick_start = self._pick_index(pos)
+            if self._pick_start is None:
+                self._pick_hint("Начните выделение внутри активной записи.")
+            else:
+                self._preview = self._windows
+                if self._trends:
+                    self._image = None
+                self._pick_hint()
+            self.update()
+            return
+        pan_only = middle or bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+        if not pan_only and self._y_title_rect.contains(pos):
+            self._title_press = pos
+            return
+        handle, zone = self._hit(pos), self._move_hit(pos)
+        self._handle = None if pan_only else handle
+        if self._handle:
+            self._preview = {k: w.copy() for k, w in self._windows.items()}
+            if self._trends:
+                self._image = None  # The cached fit belongs to the committed windows.
+        elif zone and not pan_only:
+            self._moving = zone, pos, self._nearest(pos)
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        elif not pan_only and self._segments and 0 <= pos.y() < self._area.top():
+            for label, index in getattr(self, "_labels", []):
+                if label.contains(pos):
+                    self.measurementSelected.emit(index)
+                    return
+        elif ((self._area.contains(pos) or handle or zone)
+              and (self._yrange is not None or self._segments)):
+            self._pan = pos, self._limits, self._yrange, self._zoom, self._yview
+            self._pan_button = event.button()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        self.update()
+
+    def mouseMoveEvent(self, event):
+        if self._error:
+            return
+        pos = event.position()
+        if self._title_press is not None:
+            if (not self._y_title_rect.contains(pos)
+                    or (pos-self._title_press).manhattanLength() >= QApplication.startDragDistance()):
+                self._title_press = None
+            return
+        if self.picking:
+            self.setCursor(Qt.CursorShape.CrossCursor)
+            if self._pick_start is not None:
+                self._pick_move(pos)
+            else:
+                self._move_hover(pos)
+            return
+        elif self._moving:
+            self._move_window(pos)
+        elif self._handle:
+            key, end = self._handle
+            pair = self._preview[key]
+            other = self._windows["bg" if key == "signal" else "signal"]
+            low, high = (pair[0] + 1, self._length - 1) if end else (0, pair[1] - 1)
+            if pair[1] < other[0]:
+                high = min(high, other[0] - 1)
+            else:
+                low = max(low, other[1] + 1)
+            value = max(low, min(high, self._nearest(pos) - self._offset))
+            if pair[end] != value:
+                pair[end] = value
+                self.windowsPreviewed.emit(self._preview)
+        elif self._pan:
+            origin, horizontal, vertical, _, prior_y = self._pan
+            delta = pos - origin
+            area = self._area
+            x, y = pan(horizontal, vertical or (0, 1), self._extent,
+                       delta.x(), delta.y(), area.width(), area.height())
+            if self._lock_x:
+                x = self._limits
+            if self._lock_y or self._separate or vertical is None or (prior_y is None and not delta.y()):
+                y = None
+            elif self._log and (y[0] < -250 or y[1] > 250):
+                y = vertical
+            if x != self._limits or y != self._yview:
+                self._zoom = None if x == self._extent else x
+                self._yview = y
+                self._refresh()
+                self.viewportChanged.emit()
+            return
+        else:
+            grip = self._move_hit(pos)
+            self._move_hover(None if grip else pos)
+            if grip:
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            elif self._y_title_rect.contains(pos) or (self._segments and pos.y() < self._top):
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+            elif event.modifiers() & Qt.KeyboardModifier.AltModifier and self._hover:
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            elif self._hit(pos):
+                self.setCursor(Qt.CursorShape.SizeHorCursor)
+            elif self._hover:
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            else:
+                self.unsetCursor()
+            return
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        if self._title_press is not None and event.button() == Qt.MouseButton.LeftButton:
+            if (self._y_title_rect.contains(event.position()) and
+                    (event.position()-self._title_press).manhattanLength() < QApplication.startDragDistance()):
+                # Qt sends the first release before it recognises a double click.
+                self._title_timer.start(QApplication.doubleClickInterval())
+            self._title_press = None
+            return
+        if event.button() == (self._pan_button if self._pan else Qt.MouseButton.LeftButton):
+            if self.picking:
+                if self._pick_start is None:
+                    return
+                error = self._pick_move(event.position())
+                if error:
+                    self.retry_pick(error)
+                    return
+                preview = self._preview
+                if self.picking == "mask":
+                    bounds = preview["mask"]
+                    self.cancel_pick()
+                    self.maskSelected.emit(*bounds)
+                    return
+                if preview != self._windows:
+                    self.windowsChanged.emit(preview)
+                # The controller may already have redrawn or rejected the edit.
+                if self._preview is preview:
+                    if preview != self._windows:
+                        self._trends = {}
+                    self._windows = preview
+                    self.cancel_pick(restore=False)
+                return
+            if self._moving:
+                self._move_window(event.position())
+            preview = self._preview
+            segment = None
+            origin = self._pan[0] if self._pan else self._moving[1] if self._moving else None
+            if (self._segments and origin is not None and not preview and
+                    event.button() == Qt.MouseButton.LeftButton and
+                    (event.position()-origin).manhattanLength() < 4):
+                segment = self._segment(event.position())
+            self._handle = self._moving = self._pan = self._preview = None
+            self.unsetCursor()
+            if preview and self._trends:
+                self._image = None
+            if segment:
+                self.measurementSelected.emit(segment["index"])
+            if preview and preview != self._windows:
+                self._windows = preview
+                self._trends = {}  # Wait for the new fit from windowsChanged.
+                self.windowsChanged.emit(preview)
+            self.update()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and (self._title_press is not None or self._title_timer.isActive()):
+            self._cancel_title_click()
+        elif event.key() == Qt.Key.Key_Escape and self.picking:
+            self.cancel_pick()
+        elif event.key() == Qt.Key.Key_Escape and self._pan:
+            self._zoom, self._yview = self._pan[-2:]
+            self._pan = None
+            self.unsetCursor()
+            self._refresh()
+            self.viewportChanged.emit()
+        elif event.key() == Qt.Key.Key_Escape and (self._handle or self._moving):
+            self._preview = self._handle = self._moving = None
+            self.unsetCursor()
+            if self._trends:
+                self._image = None
+            self.windowsPreviewed.emit(self._windows)
+            self.update()
+        else:
+            super().keyPressEvent(event)
+
+    def leaveEvent(self, event):
+        self._move_hover(None)
+
+    def _move_hover(self, pos):
+        """Invalidate only the previous and new crosshair and tooltip bands."""
+        old = self._hover
+        pos = pos if pos is not None and self._area.contains(pos) else None
+        if old is None and pos is None:
+            return
+        if (old is not None and pos is not None and old.y() == pos.y()
+                and self._nearest(old) == self._nearest(pos)
+                and (not self._segments or self._segment(old) is self._segment(pos))):
+            return
+        self._hover = pos
+        self.cursorChanged.emit(self._x[self._nearest(pos)] if pos is not None else None)
+        visible = self.visibleRegion().boundingRect()
+        rows = 1 if self._separate else min(12, len(self._series))
+        height = 30 + rows * 19
+        dirty = QRegion()
+        for point in (old, pos):
+            if point is None:
+                continue
+            x = round(self._px(self._x[self._nearest(point)]))
+            y = max(visible.top()+2, min(round(point.y())-24, visible.bottom()-height-2))
+            dirty |= QRegion(x-3, visible.top(), 7, visible.height())
+            dirty |= QRegion(visible.left(), y-4, visible.width(), height+8)
+        self.update(dirty)
+
+    def snapshot(self, title):
+        """Redraw the displayed viewport at 3x, without hover or application chrome."""
+        if self._error:
+            raise ValueError(self._error)
+        columns = max(1, (self.width()-24) // 84)
+        top = 36 + 21 * math.ceil(len(self._series) / columns)
+        if self.width() * (self.height()+top) > 14_000_000:
+            raise ValueError("Для такого размера снимка выберите меньше каналов.")
+        image = QImage(self.width()*3, (self.height()+top)*3, QImage.Format.Format_RGB32)
+        if image.isNull():
+            raise ValueError("Недостаточно памяти для снимка графика.")
+        image.fill(Qt.GlobalColor.white)
+        with QPainter(image) as p:
+            p.scale(3, 3)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setFont(self.font())
+            _font(p, 14, True)
+            p.setPen(QColor("#263752"))
+            p.drawText(14, 20, p.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, self.width()-28))
+            _font(p, 12)
+            for n, key in enumerate(self._series):
+                x, y = 16 + 84 * (n % columns), 38 + 21 * (n // columns)
+                p.setPen(QPen(self._color(key), 2 * self._line_width))
+                p.drawLine(x, y, x+17, y)
+                p.setPen(QColor("#263752"))
+                p.drawText(x+22, y+4, _isotope(key))
+            p.translate(0, top)
+            # A full-resolution export must not replace the reduced screen cache.
+            previous = self._curve_axis, self._prepared, self._layer
+            if self._segments:
+                self._curve_axis, self._prepared, self._layer = None, {}, None
+            try:
+                message = self._draw_curves(p)
+            finally:
+                if self._segments:
+                    self._curve_axis, self._prepared, self._layer = previous
+            if message:
+                raise ValueError(message)
+            self._draw_y_title(p, screen=False)
+            self._draw_zones(p)
+        return image
+
+    def paintEvent(self, event):
+        # Cache axes and curves separately from the interactive overlay.
+        dpr = self.devicePixelRatioF()
+        if (self._image is None or self._image.size() != self.size() * dpr
+                or self._image.devicePixelRatio() != dpr):
+            self._image = QPixmap(self.size() * dpr)
+            self._image.setDevicePixelRatio(dpr)
+            self._image.fill(Qt.GlobalColor.white)
+            with QPainter(self._image) as p:
+                p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                p.setFont(self.font())
+                _font(p)
+                self._message = self._error or self._draw_curves(p)
+                if self._message:
+                    p.setPen(QColor("#64748b"))
+                    p.drawText(self.rect().adjusted(26, 8, -16, -8),
+                               _CENTER | Qt.TextFlag.TextWordWrap, tr(self._message))
+        with QPainter(self) as p:
+            p.drawPixmap(0, 0, self._image)
+            if not self._error:
+                # The title remains available if log hides every data point.
+                self._draw_y_title(p, screen=True)
+            if not self._message:
+                p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                self._draw_zones(p)
+                if self._peer_x is not None and self._limits[0] <= self._peer_x <= self._limits[1]:
+                    x = self._px(self._peer_x)
+                    _line(p, x, self._area.top(), x, self._area.bottom(), "#8143b6", True)
+                if self._hover is not None:
+                    self._draw_tip(p)
+
+    def _background_range(self, key):
+        """Keep the extrapolation in frame when zooming into a high signal."""
+        if self._preview is not None:
+            return
+        left, right = self._limits
+        for fit in self._trends.get(key, {}).values():
+            if not fit or not fit.get("extrapolated"):
+                continue
+            x0, x1 = fit["time"]
+            if x1 < left or x0 > right or x1 <= x0:
+                continue
+            y0, y1 = fit["fit"]
+            if self._log and (min(y0, y1) <= 0 or x1 <= left or x0 >= right):
+                continue
+            for t in (max(left, x0), min(right, x1)):
+                u = (t-x0)/(x1-x0)
+                yield math.log10(_fit_value(y0, y1, u)) if self._log else y0+(y1-y0)*u
+
+    def _prepare_curves(self, *, screen=True):
+        """Keep just the current viewport. Compare samples, not list identities.
+
+        A selection change can rebuild the joined timeline with equal values.
+        Conversely, the caller may have changed a channel in place.
+        """
+        area = self._area
+        a, b = self._limits
+        start = max(0, bisect_left(self._x, a) - 1)
+        stop = min(len(self._x), bisect_right(self._x, b) + 1)
+        # The joined timeline alone gets a screen-space envelope. Narrowing the
+        # viewport restores detail from the original arrays, never a prior level.
+        width = max(1., area.width())
+        dense = screen and self._segments and stop - start > 1.5 * width
+        pixel = 1.5 * (b - a) / width if dense else 0
+        x = self._x[start:stop]
+        axis = self._log, pixel, x
+        if self._curve_axis != axis:
+            self._curve_axis = axis
+            self._prepared.clear()
+        current = {}
+        for key, series in self._series.items():
+            values = series[start:stop]
+            cached = self._prepared.get(key)
+            if not cached or cached[0] != values:
+                curve = _curve(x, values, 0, len(x), pixel, self._log)
+                ys = [v[1] for v in curve if v is not None]
+                cached = values, curve, (min(ys), max(ys)) if ys else ()
+                self._layer = None
+            current[key] = cached
+        self._prepared = current
+        return {key: data[1] for key, data in current.items()}
+
+    def _draw_curves(self, p):
+        area = self._area
+        curves = self._prepare_curves(screen=isinstance(p.device(), QPixmap))
+        ys = [v for _, _, limits in self._prepared.values() for v in limits]
+        if not ys:
+            self._yrange = self._yview = None
+            return ("Нет положительных значений. Выберите линейную шкалу." if self._log
+                    else "Нет данных. Проверьте калибровку и выбранные каналы.")
+        self._draw_segments(p)
+        if self._heatmap:
+            return self._draw_heatmap(p, curves, min(ys), max(ys))
+        if self._separate:
+            return self._draw_lanes(p, curves)
+        if self._yview is not None:
+            # Neighbours outside the clip, fitted lines and zero padding are
+            # not observations. Only actual visible curve points constrain pan.
+            a, b = self._limits
+            self._yview = bound_y(self._yview, (point[1] for curve in curves.values()
+                                               for point in curve if point and a <= point[0] <= b))
+        for key in curves:
+            ys.extend(self._background_range(key))
+        if self._reference:
+            ys.extend(self._reference_range())
+        lo, hi = self._fixed_y or self._yview or _auto_y(ys, self._log, zero=not self._zoom and (self._windows or self._markers))
+        if self._lock_y:
+            self._fixed_y = (lo, hi)
+        self._yrange = (lo, hi)
+        yscale = area.height() / (hi - lo)
+
+        def py(y):
+            return area.bottom() - (y - lo) * yscale
+
+        self._draw_axes(p, lo, hi, py)
+        self._draw_paths(p, curves, area, py, lo, hi)
+
+    def _draw_segments(self, p):
+        if not self._segments:
+            return
+        r = self._area
+        p.save()
+        self._labels = []
+        visible = []
+        for seg in self._segments:
+            left = max(r.left(), self._px(seg["start"]))
+            right = min(r.right(), self._px(seg["end"]))
+            if right <= left:
+                continue
+            active = self._active == seg["index"]
+            ink = "#7941ab" if active else "#556980"
+            if active:
+                p.fillRect(QRectF(left, r.top(), right-left, r.height()), QColor("#f3e8fc"))
+            p.fillRect(QRectF(left, r.top()-5, right-left, 3), QColor(ink))
+            if not active and seg.get("windows"):
+                for key in _ZONES:
+                    self._fill_zone(p, key, seg["windows"][key], seg["offset"], passive=True)
+            visible.append((seg, (left+right)/2, ink))
+        # Reserve a distinct label for every visible measurement, even when
+        # several short acquisitions are adjacent to a long pause.
+        edge = r.left() + 7
+        for j, (seg, center, ink) in enumerate(visible):
+            last = r.right() - 7 - (len(visible)-j-1)*15
+            x = max(edge, min(last, center))
+            edge = x + 15
+            if abs(center-x) > 1:
+                _line(p, center, r.top()-5, x, r.top()-12, ink, False)
+            self._labels.append((QRectF(x-7.5, 0, 15, r.top()), seg["index"]))
+            p.save()
+            p.translate(x, r.top()-13)
+            p.rotate(-90)
+            p.setPen(QColor(ink))
+            _font(p, 11, seg["index"] == self._active)
+            name = p.fontMetrics().elidedText(seg["name"], Qt.TextElideMode.ElideRight, self._top-14)
+            p.drawText(QPointF(0, 4), name)
+            p.restore()
+        p.restore()
+
+    def _draw_heatmap(self, p, curves, shared_low, shared_high):
+        area = self._area
+        self._yrange = (0., 1.)
+        self._draw_axes(p, 0, 1, lambda y: area.bottom() - y*area.height())
+        height = area.height() / len(curves)
+        width = max(1, round(area.width()))
+        p.save()
+        self._axis_font(p, 12, True)
+        a, b = self._limits
+        scale = (width-1) / (b-a)
+        for j, (key, points) in enumerate(curves.items()):
+            top = area.top() + height*j
+            p.setPen(self._color(key).darker(140))
+            p.drawText(QRectF(25*self._space, top, 58*self._space, height), _CENTER, _isotope(key))
+            limits = self._prepared[key][2]
+            if not limits:
+                continue
+            lo, hi = (shared_low, shared_high) if self._shared_scale else limits
+            # Use peaks for dense traces. Only bridge adjacent valid samples.
+            pixels = [-1] * width
+            previous = None
+            for point in points:
+                if point is None:
+                    previous = None
+                    continue
+                x, v = point
+                col = round((x-a)*scale)
+                level = min(255, max(0, round(255*(v-lo)/(hi-lo)))) if hi > lo else 127
+                if 0 <= col < width:
+                    pixels[col] = max(pixels[col], level)
+                if previous and col > previous[0]+1:
+                    mid = (previous[0]+col)//2
+                    for ix in range(max(previous[0]+1, 0), min(col, width)):
+                        pixels[ix] = previous[1] if ix <= mid else level
+                previous = col, level
+            line = QImage(width, 1, QImage.Format.Format_RGB32)
+            for ix, value in enumerate(pixels):
+                line.setPixel(ix, 0, _HEAT[value] if value >= 0 else 0xffffffff)
+            p.drawImage(QRectF(area.left(), top, area.width(), max(1., height-1)), line)
+        p.restore()
+
+    def _draw_lanes(self, p, curves):
+        """One independently scaled Y axis per channel, all sharing the same time map."""
+        area = self._area
+        height = area.height() / len(curves)
+        self._yrange = (0., 1.)
+        self._draw_axes(p, 0, 1, lambda y: area.bottom() - y*area.height())
+        p.save()
+        for j, (key, curve) in enumerate(curves.items()):
+            top = area.top() + height*j
+            lane = QRectF(area.left(), top+5, area.width(), height-10)
+            if j:
+                _line(p, 25, top, area.right(), top, "#c8d3df", False)
+            p.setPen(self._color(key).darker(140))
+            self._axis_font(p, 13, True)
+            p.drawText(QRectF(25*self._space, top, 58*self._space, height), _CENTER, _isotope(key))
+            ys = list(self._prepared[key][2])
+            self._axis_font(p, 11)
+            p.setPen(QColor("#536478"))
+            if not ys:
+                p.drawText(lane, _CENTER, tr("Нет значений для выбранной шкалы"))
+                continue
+            ys.extend(self._background_range(key))
+            lo, hi = _auto_y(ys, self._log, lanes=True)
+            def py(y):
+                return lane.bottom() - (y-lo) * lane.height() / (hi-lo)
+            dy = height / 2 - 12 * self._space
+            for value, offset in [(min(ys), dy), (max(ys), -dy)]:
+                text = _tick_label(p, 10**value if self._log else value, 55 * self._space)
+                p.drawText(QRectF(24*self._space, lane.center().y() + offset - 9*self._space,
+                                  58*self._space, 18*self._space), _CENTER, text)
+            self._draw_paths(p, {key: curve}, lane, py, lo, hi)
+        p.restore()
+
+    def _draw_paths(self, p, curves, area, py, lo, hi):
+        # A cached screen layer lets the timeline highlight a different trace
+        # without stroking every channel again. Snapshots always redraw at 3x.
+        screen = isinstance(p.device(), QPixmap)
+        p.setClipRect(area)
+        if screen and not self._separate:
+            style = tuple((k, self._colors.get(k)) for k in curves)
+            key = self._limits, area, lo, hi, style, self.devicePixelRatioF()
+            if self._layer is None or self._layer[0] != key:
+                pixmap = QPixmap(self._image.size())
+                pixmap.setDevicePixelRatio(self._image.devicePixelRatio())
+                pixmap.fill(Qt.GlobalColor.transparent)
+                with QPainter(pixmap) as painter:
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                    painter.setClipRect(area)
+                    self._stroke_curves(painter, curves, area, py, True)
+                self._layer = key, pixmap
+            p.drawPixmap(0, 0, self._layer[1])
+        else:
+            self._stroke_curves(p, curves, area, py, screen)
+        if self._reference and self._reference["channel"] in curves:
+            self._draw_reference(p, py)
+        if self._trends and self._preview is None:
+            for key in curves:
+                if self._trends.get(key):
+                    self._draw_trends(p, key, py, lo, hi)
+        p.setClipping(False)
+
+    def _reference_range(self):
+        ref = self._reference
+        a, b = self._limits
+        start, stop = bisect_left(ref["x"], a), bisect_right(ref["x"], b)
+        for line in (ref["values"], *(ref["band"] or ())):
+            for v in line[start:stop]:
+                if v is not None and (not self._log or v > 0):
+                    yield math.log10(v) if self._log else v
+
+    def _draw_reference(self, p, py):
+        ref = self._reference
+        grid = ref["x"]
+        a, b = self._limits
+        start = max(0, bisect_left(grid, a)-1)
+        stop = min(len(grid), bisect_right(grid, b)+1)
+        left, factor = self._area.left(), self._area.width() / (b-a)
+        def point(i, v):
+            if v is None or (self._log and v <= 0):
+                return None
+            return QPointF(left + (grid[i]-a)*factor, py(math.log10(v) if self._log else v))
+        line, band = QPainterPath(), QPainterPath()
+        bottom, previous = [], None
+        for i in range(start, stop):
+            value = point(i, ref["values"][i])
+            if value is not None:
+                if previous is None:
+                    line.moveTo(value)
+                else:
+                    line.lineTo(value)
+            previous = value
+            if ref["band"]:
+                lo, hi = (point(i, side[i]) for side in ref["band"])
+                if lo is not None and hi is not None:
+                    if bottom:
+                        band.lineTo(hi)
+                    else:
+                        band.moveTo(hi)
+                    bottom.append(lo)
+                if (lo is None or hi is None or i == stop-1) and bottom:
+                    for v in reversed(bottom):
+                        band.lineTo(v)
+                    band.closeSubpath()
+                    bottom.clear()
+        p.fillPath(band, QColor(117, 62, 165, 34))
+        p.strokePath(line, QPen(QColor("#7937ab"), 1.65*self._line_width, Qt.PenStyle.DashLine))
+
+    def _stroke_curves(self, p, curves, area, py, split):
+        a, b = self._limits
+        xscale = area.width() / (b - a)
+        left = area.left()
+        for key, curve in curves.items():
+            pen = QPen(self._color(key), 1.55 * self._line_width)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            path = QPainterPath()
+            for i, point in enumerate(curve):
+                if point is None:
+                    # Stroking one very wide compound path is expensive in Qt.
+                    # Break only at actual missing runs, retaining every vertex.
+                    if split:
+                        p.drawPath(path)
+                        path = QPainterPath()
+                    continue
+                x, y = left + (point[0] - a) * xscale, py(point[1])
+                if i == 0 or curve[i-1] is None:
+                    path.moveTo(x, y)
+                    if i + 1 == len(curve) or curve[i+1] is None:
+                        path.addEllipse(QPointF(x, y), 1, 1)
+                else:
+                    path.lineTo(x, y)
+            p.drawPath(path)
+
+    def _positive_samples(self, x0, x1, y0, y1):
+        """Bound a local straight-line fit by actual sample times with positive predictions."""
+        slope = (y1-y0)/(x1-x0)
+
+        def value(t):
+            return y0 + slope*(t-x0) if t-x0 <= x1-t else y1 + slope*(t-x1)
+
+        start = bisect_left(self._x, x0)
+        stop = bisect_right(self._x, x1)
+        if y0 <= 0:
+            start = bisect_right(self._x, 0, start, stop, key=value)
+        else:
+            stop = bisect_left(self._x, 0, start, stop, key=lambda t: -value(t))
+        if start < stop:
+            first, last = self._x[start], self._x[stop-1]
+            return first, last, value(first), value(last)
+        return None
+
+    def _draw_trends(self, p, key, py, lo, hi):
+        """Draw window fits in raw CPS, clipped to this channel's visible extent."""
+        left, right = self._limits
+        if self._log:
+            lo, hi = 10.0**lo, 10.0**hi
+        measured, extended = QPainterPath(), QPainterPath()
+        knots = QPainterPath()
+        knots.setFillRule(Qt.FillRule.WindingFill)
+        for fit in self._trends[key].values():
+            if not fit:
+                continue
+            path = extended if fit.get("extrapolated") else measured
+            x0, x1 = fit["time"]
+            y0, y1 = fit["fit"]
+            if x1 <= x0 or x1 < left or x0 > right or max(y0, y1) < lo or min(y0, y1) > hi:
+                continue
+            # A local OLS line has sample times inside the fitted window.
+            # A link between background knots has no such interior support.
+            if self._log and min(y0, y1) <= 0 and not fit.get("extrapolated"):
+                samples = self._positive_samples(x0, x1, y0, y1)
+                if samples is None:
+                    continue
+                x0, x1, y0, y1 = samples
+            if self._log and (min(y0, y1) <= 0 or x0 == x1):
+                for t, y in ((x0, y0), (x1, y1)):
+                    if left <= t <= right and y > 0 and lo <= y <= hi:
+                        knots.addEllipse(QPointF(self._px(t), py(math.log10(y))), 2, 2)
+                continue
+            dx, dy = x1 - x0, y1 - y0
+            # Clip in CPS before projecting the fit into screen coordinates.
+            a, b = max(0, (left-x0)/dx), min(1, (right-x0)/dx)
+            if dy:
+                first, last = sorted(((lo-y0)/dy, (hi-y0)/dy))
+                a, b = max(a, first), min(b, last)
+            if a >= b:
+                continue
+            start, end = self._px(x0+a*dx), self._px(x0+b*dx)
+            # A straight line in CPS is curved after a logarithmic projection.
+            steps = max(1, math.ceil((end-start)/2)) if self._log and dy else 1
+            for j in range(steps + 1):
+                u = j / steps
+                fraction = a + u*(b-a)
+                y = py(math.log10(_fit_value(y0, y1, fraction)) if self._log else y0 + fraction*dy)
+                point = QPointF(start + u*(end-start), y)
+                if j:
+                    path.lineTo(point)
+                else:
+                    path.moveTo(point)
+        for path, dark in ((measured, 175), (extended, 125)):
+            pen = QPen(self._color(key).darker(dark), self._line_width)
+            pen.setDashPattern([4, 3])
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.strokePath(path, pen)
+        if not knots.isEmpty():
+            p.fillPath(knots, self._color(key).darker(125))
+
+    def _color(self, key):
+        return QColor(self._colors.get(key, "#0072b2"))
+
+    def _draw_y_title(self, p, *, screen):
+        p.save()
+        p.setPen(QColor("#33475b"))
+        self._axis_font(p, 12, True)
+        center = self._area.center().y()
+        height = self.height()
+        if screen and self._separate:
+            visible = self.visibleRegion().boundingRect()
+            if 0 < visible.height() < height:
+                height = visible.height()
+                center = visible.center().y()
+        p.translate(13 * self._space, center)
+        p.rotate(-90)
+        bounds = QRectF(-height/2 + 5, -12 * self._space, height-10, 24 * self._space)
+        text = p.drawText(bounds, _CENTER, _isotope(tr(self._ylabel)))
+        if screen:
+            # Use the actual rotated text bounds. Ignore the scaled PNG painter.
+            self._y_title_rect = p.worldTransform().mapRect(text.intersected(bounds))
+            if (self.underMouse() and not (self.picking or self._pan or self._handle or self._moving)
+                    and self._y_title_rect.contains(self.mapFromGlobal(QCursor.pos()))):
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+        p.restore()
+
+    def _draw_axes(self, p, lo, hi, py):
+        r = self._area
+        a, b = self._limits
+        self._axis_font(p)
+        count = max(3, r.height() / (39 * self._space))
+        if self._log and hi - lo > 2:
+            ticks = range(math.ceil(lo), math.floor(hi) + 1, math.ceil((hi - lo) / count))
+        elif self._log and hi - lo < 0.6:
+            ticks = [math.log10(v) for v in _linear(10**lo, 10**hi, count) if v > 0]
+        else:
+            ticks = _linear(lo, hi, count)
+        for v in (() if self._separate else ticks):
+            y = py(v)
+            self._y_tick(p, r, y, 10**v if self._log else v, rotated_title=True)
+        for v in _linear(a, b, max(2, r.width() / (85 * self._space))):
+            x = self._px(v)
+            if self._grid:
+                _line(p, x, r.top(), x, r.bottom(), "#e4ebf1")
+            self._x_tick(p, r, x, v)
+        _line(p, r.left(), r.top(), r.left(), r.bottom(), _AXIS, False)
+        _line(p, r.left(), r.bottom(), r.right(), r.bottom(), _AXIS, False)
+        p.setPen(QColor("#33475b"))
+        self._x_title(p, r, self._xlabel)
+        _font(p, 12, True)
+        marked = []
+        for i, (value, label) in enumerate(self._markers):
+            x = self._px(value)
+            if not r.left() <= x <= r.right():
+                continue
+            width = max(30, p.fontMetrics().horizontalAdvance(label) + 10)
+            center = max(width / 2, min(x, self.width() - width / 2))
+            label_rect = QRectF(center - width / 2, 4, width, 23)
+            if not any(label_rect.intersects(existing) for existing in marked):
+                color = "#c15627" if not i else "#78899a"
+                _line(p, x, r.top(), x, r.bottom(), color)
+                p.setPen(QColor(color).darker(130))
+                p.drawText(label_rect, _CENTER, label)
+                marked.append(label_rect)
+
+    def _fill_zone(self, p, key, pair, offset, passive=False):
+        r = self._area
+        x0, x1 = [self._px(self._x[offset+j]) for j in pair]
+        left, right = max(r.left(), x0), min(r.right(), x1)
+        if left > right:
+            return None
+        fill = QColor(_ZONES[key][1])
+        if self._segments:
+            fill.setAlpha(30 if passive else 54)
+        else:
+            fill.setAlpha(27 if key == "bg" else 16)
+        p.fillRect(QRectF(left, r.top(), right-left, r.height()), fill)
+        return x0, x1, left, right
+
+    def _draw_zones(self, p):
+        r = self._area
+        _font(p, 12, True)
+        self._draw_masks(p)
+        for key, pair in (self._preview or self._peer_windows or self._windows).items():
+            if key == "mask":
+                continue
+            text, ink = _ZONES[key]
+            bounds = self._fill_zone(p, key, pair, self._offset)
+            if not bounds or not self._handles_visible():
+                continue
+            x0, x1, _, _ = bounds
+            grip = self._move_rect(key)
+            if not grip.isEmpty():
+                held = self._moving and self._moving[0] == key
+                p.setPen(QPen(QColor(ink), 1))
+                p.setBrush(QColor(ink if held else "#f9fbff"))
+                p.drawRoundedRect(grip, 5, 5)
+                p.setPen(QColor("white") if held else QColor(ink).darker(125))
+                text = tr(text)
+                labels = (text, text[0]) if self.intervals_locked else ("↔  " + text, text, "↔ " + text[0], "↔")
+                for label in labels:
+                    if p.fontMetrics().horizontalAdvance(label) + 4 <= grip.width():
+                        p.drawText(grip, _CENTER, label)
+                        break
+            handle_top = r.top() + (1 if self._segments else -11)
+            for x in (x0, x1):
+                if r.left() <= x <= r.right():
+                    _line(p, x, r.top(), x, r.bottom(), ink)
+                    if self.intervals_locked:
+                        continue
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(QColor(ink))
+                    p.drawRoundedRect(QRectF(x - 4.5, handle_top, 9, 20), 3, 3)
+                    _line(p, x, handle_top+5, x, handle_top+15, "#ffffff", False)
+        if self._pick_start is not None:
+            x = self._px(self._x[self._offset+self._pick_start])
+            ink = _MASK_INK if self.picking == "mask" else _ZONES[self.picking][1]
+            _line(p, x, r.top(), x, r.bottom(), ink, False)
+        elif self._handle:
+            key, end = self._handle
+            value = self._x[self._offset + self._preview[key][end]]
+            self._bubble(p, self._px(value), r.top() + 16, value, [])
+
+    def _draw_masks(self, p):
+        if not self._windows:
+            return
+        preview = self._preview or {}
+        masks = self._masks
+        if "mask" in preview:
+            masks = masks + [dict(start=preview["mask"][0], end=preview["mask"][1], channels=[])]
+        if not masks:
+            return
+        area = self._area
+        p.save()
+        p.setClipRect(area)
+        for mask in masks:
+            start = max(mask["start"], preview.get("signal", self._windows["signal"])[0])
+            end = min(mask["end"], preview.get("signal", self._windows["signal"])[1])
+            if start > end:
+                continue
+            left = self._px(self._x[self._offset+start])
+            right = self._px(self._x[self._offset+end])
+            keys = mask["channels"] or self._series
+            for j, c in enumerate(self._series):
+                if c not in keys:
+                    continue
+                h = area.height() / len(self._series) if self._separate else area.height()
+                y = area.top() + (j*h if self._separate else 0)
+                p.fillRect(QRectF(left-1, y, max(3., right-left+2), h), QColor(220, 57, 78, 64))
+                _line(p, left, y, left, y+h, _MASK_INK)
+                _line(p, right, y, right, y+h, _MASK_INK)
+                if not self._separate:
+                    break
+        p.restore()
+
+    def _bubble(self, p, x, y, value, rows, segment=None):
+        xlabel = tr(self._xlabel)
+        unit = xlabel.rsplit(",", 1)[-1].strip() if "," in xlabel else ""
+        title = f"{value:.7g} {unit}".strip()
+        _font(p, 12, True)
+        if segment:
+            name = p.fontMetrics().elidedText(segment["name"], Qt.TextElideMode.ElideRight,
+                                             max(32, self.width()//2 - 60))
+            title = name + "   ·   " + title
+        w = max(148 if rows else 66, p.fontMetrics().horizontalAdvance(title) + 20)
+        h = 30 + len(rows) * 19
+        x = max(2, x - w - 12) if x + w + 12 > self.width() else x + 12
+        visible = self.visibleRegion().boundingRect()
+        y = max(visible.top()+2, min(visible.bottom() - h - 2, y))
+        p.setPen(QColor("#cbd5e1"))
+        p.setBrush(QColor(255, 255, 255, 247))
+        p.drawRoundedRect(QRectF(x, y, w, h), 6, 6)
+        p.setPen(QColor("#1e3448"))
+        p.drawText(QPointF(x + 10, y + 19), title)
+        _font(p)
+        for i, (key, val) in enumerate(rows):
+            row = y + 34 + i * 19
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(self._color(key))
+            p.drawEllipse(QPointF(x + 13, row), 4, 4)
+            p.setPen(QColor("#33475b"))
+            p.drawText(QPointF(x + 25, row + 4), _isotope(key))
+            text = "—" if val is None else f"{val:.5g}"
+            p.drawText(QPointF(x + w - p.fontMetrics().horizontalAdvance(text) - 10, row + 4), text)
+
+    def _draw_tip(self, p):
+        segment = self._segment(self._hover)
+        if self._segments and not segment:
+            return
+        j = self._nearest(self._hover)
+        x = self._px(self._x[j])
+        if not self._area.left() <= x <= self._area.right() or not self._x[0] <= self._at(self._hover) <= self._x[-1]:
+            return
+        _line(p, x, self._area.top(), x, self._area.bottom(), "#64758b")
+        count = max(1, min(12, (self.visibleRegion().boundingRect().height() - 35) // 19))
+        keys = list(self._series)
+        if self._separate:
+            lane = int((self._hover.y()-self._area.top()) / self._area.height()*len(keys))
+            keys = [keys[min(lane, len(keys)-1)]]
+        rows = [(k, self._series[k][j]) for k in keys[:count]]
+        self._bubble(p, x, self._hover.y() - 24, self._x[j], rows, segment)

@@ -1,0 +1,45 @@
+"""Navigation, heat map, workspace and command search."""
+EN = {
+    "Раз в сутки после запуска Ablate проверяет оболочку и установщик на GitHub, а Scientific Core на PyPI. Перед установкой вы увидите список изменений и сможете отложить обновление.":
+        "Once a day after startup, Ablate checks GitHub for Shell and installer updates and PyPI for Scientific Core. You can review the changes and postpone installation.",
+    "Каналы…": "Channels…",
+    "Слева минимум, справа максимум. Белый цвет означает пропуск. Наведите мышь на карту для чтения значения.":
+        "Minimum at left, maximum at right. White indicates missing or hidden values. Hover to inspect a value.",
+    "Демонстрационные сценарии": "Guided examples",
+    "Цветовая шкала каналов": "Channel color scale",
+    "Форма сигналов в серии": "Signal shape across the series",
+    "До и после вычитания фона": "Before and after background subtraction",
+    "Для сравнения интенсивностей выберите общую шкалу. Наведите мышь на строку канала.":
+        "Choose a shared scale to compare intensities. Hover over a channel row to inspect values.",
+    "Дважды щёлкните по карточке измерения, чтобы открыть сигнал.": "Double-click a measurement card to open the signal.",
+    "Слева исходный сигнал, справа тот же канал после вычитания фона. Масштаб времени общий.":
+        "Raw data at left, background-subtracted signal at right. Both plots share a time axis.",
+    "Поиск команд": "Search commands",
+    "Поиск команд…": "Search commands…",
+    "Введите команду, например «тепловая карта»": "Type a command, e.g. heatmap",
+    "Закреплённые команды": "Pinned commands",
+    "Закрепить на панели": "Pin to toolbar",
+    "Открепить": "Unpin",
+    "Выполнить": "Run",
+    "Тепловая карта": "Heat map",
+    "Каналы по строкам, время по горизонтали. Цвет показывает интенсивность.":
+        "Each row is a channel. Time runs left to right. Color represents intensity.",
+    "Назад": "Back",
+    "Вперёд": "Forward",
+    "Группы каналов…": "Channel groups…",
+    "Метки измерений…": "Measurement tags…",
+    "Сохранённые фильтры…": "Saved filters…",
+    "Рабочие пространства": "Workspaces",
+    "Сначала сохраните рабочее пространство.": "Save a workspace first.",
+    "Название рабочего пространства": "Workspace name",
+    "Открыть раскладку…": "Open layout…",
+    "Сохранить раскладку…": "Save layout…",
+    "Удалить раскладку…": "Delete layout…",
+    "Удалить рабочее пространство?": "Delete this workspace?",
+    "Заменить рабочее пространство?": "Replace this workspace?",
+    "Рабочие пространства сохранены": "Workspaces saved",
+    "Аналит по серии…": "Analyte across the series…",
+    "Матрица качества…": "Quality matrix…",
+    "Показать расчёт…": "Show calculation…",
+    "История обработки…": "Processing history…",
+}

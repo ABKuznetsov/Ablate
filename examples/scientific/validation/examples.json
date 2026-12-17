@@ -1,0 +1,16 @@
+[
+  {
+    "name": "Linear drift, irregular time steps, signal after background",
+    "input": {"time_s": [0, 0.5, 2, 3, 5], "cps": [10, 11, 14, 116, 120], "background": [0, 2]},
+    "parameters": {"slope_fraction": 1},
+    "expected": [10, 11, 14, 16, 20],
+    "atol": 1e-9
+  },
+  {
+    "name": "Mean level, signal before background",
+    "input": {"time_s": [0, 1, 2, 3, 4], "cps": [201, 202, 8, 10, 12], "background": [2, 4]},
+    "parameters": {"slope_fraction": 0},
+    "expected": [10, 10, 10, 10, 10],
+    "atol": 1e-9
+  }
+]

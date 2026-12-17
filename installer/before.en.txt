@@ -1,0 +1,19 @@
+﻿Ablate · LA-ICP-MS    /    Trial build 0.7.0
+
+Windows 10 version 1809 or later with x64 support is required. Save your projects and close Ablate before updating.
+
+Ablate installs in %ProgramFiles%\Ablate with administrator privileges. The “Sci environment” page checks Python, Qt and RAR support for the Windows account that started Setup. If needed, click “Install Sci environment”. When the check succeeds, click Next.
+
+A compatible environment works offline. This installer does not bundle Python or Qt. If needed, the helper downloads CPython 3.15.3 x64 from python.org and Qt 6.12.1 components from PyPI, verifies their checksums and prepares an environment in %LOCALAPPDATA%\Sci. The existing shared env folder is preserved. If Windows has no compatible RAR reader, Setup downloads UnRAR and its dependencies from MSYS2 to %LOCALAPPDATA%\Sci\tools.
+
+The package includes Scientific Core 0.2.1b2 (beta), Shell with the main LA-ICP-MS processing methods and the Russian language pack (lang-ru). English is built in. The Russian pack is enabled by default with only the “Translate the interface” permission (ui.language). The periodic table works offline. The signed Isotope Overlaps package is available from the Plugin Center, where you can enable it and grant permissions separately.
+
+Ablate opens an empty project when launched without a file. To switch to English, open Файл → Настройки… → Интерфейс → Язык, select English and click Save. To try the sample series, select Help → Demo Mode. Clear the same checkbox to return to your project.
+
+At startup, Ablate checks for Shell and core updates. You can turn off these checks in File → Settings… → Updates. Installing updates requires your confirmation. Use Help → Manage Versions to roll back offline.
+
+Use Plugins → Plugin Center to install additional plugins. Set permissions for each package in Ablate settings.
+
+Projects are saved in .acf format. Nothing is published automatically. Other users on this computer can access the reference material library and logs in %ProgramData%\SCI\Ablate. These files remain after uninstallation.
+
+Verify integration intervals and results with laboratory control materials.

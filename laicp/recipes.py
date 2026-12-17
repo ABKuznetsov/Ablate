@@ -1,0 +1,220 @@
+"""Validate numeric recipes and plain-text language packs for the host and offline SDK.
+
+Only numeric recipes are accepted by the isolated calculation worker.
+No paths, project references or code are resolved.
+"""
+import json
+import re
+import sys
+from statistics import fmean, median
+from unicodedata import category
+
+MAX_RECIPE_BYTES = 16 * 1024
+MAX_LANGUAGE_BYTES = 1024**2
+MAX_REQUEST_BYTES = 64 * 1024**2
+
+
+def _object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Повторяющийся ключ JSON.")
+        result[key] = value
+    return result
+
+
+def _invalid_constant(_):
+    raise ValueError("В JSON нельзя использовать NaN и бесконечность.")
+
+
+def _decode(raw, limit):
+    if type(raw) is not bytes or len(raw) > limit:
+        raise ValueError(f"Ожидается JSON в кодировке UTF-8 размером до {limit // 1024} КиБ.")
+    try:
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=_object, parse_constant=_invalid_constant)
+    except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise ValueError("Не удалось прочитать JSON в кодировке UTF-8.") from exc
+
+
+def _fields(obj, *names):
+    if type(obj) is not dict or set(obj) != set(names):
+        raise ValueError("Ожидаются ровно следующие поля JSON — " + ", ".join(names) + ".")
+
+
+def _number(value, lo, hi):
+    return type(value) in (int, float) and lo <= value <= hi
+
+
+def _validate_title(recipe):
+    for key, limit in (("title", 80), ("description", 400)):
+        text = recipe[key]
+        # A description is plain text, never Qt rich text or HTML.
+        if (type(text) is not str or not 1 <= len(text) <= limit or not text.isprintable()
+                or text.strip() != text or "<" in text):
+            raise ValueError(f"Поле {key} должно содержать от 1 до {limit} символов в одну строку без разметки.")
+
+
+def _language(recipe):
+    _fields(recipe, "title", "description", "language", "translations")
+    _validate_title(recipe)
+    code = recipe["language"]
+    if type(code) is not str or code == "en" or not re.fullmatch("[a-z]{2}", code):
+        raise ValueError("Для языка нужны две строчные латинские буквы. Код en зарезервирован.")
+    translations = recipe["translations"]
+    if type(translations) is not dict or not translations:
+        raise ValueError("Нужен непустой словарь переводов.")
+    for key, text in translations.items():
+        if not re.fullmatch("[0-9a-f]{16}", key):
+            raise ValueError("Ключ перевода должен состоять из 16 символов 0–9 и a–f.")
+        # Permit comparisons such as "C < 3 SD" but no rich text, invisible
+        # direction controls, lone surrogates or control characters other than LF.
+        if (type(text) is not str or len(text) > 4096 or not text.strip()
+                or re.search(r"<\s*(?:[!?/]|[a-zA-Z][^<>]*>)", text)
+                or any(c != "\n" and not c.isprintable() and category(c) != "Zs" for c in text)):
+            raise ValueError("Перевод должен содержать 1–4096 символов без разметки и управляющих знаков.")
+    return recipe
+
+
+def _periodic(recipe):
+    """Data-only reference table. Only the host constructs widgets."""
+    _fields(recipe, "title", "description", "periodic", "source")
+    _validate_title(recipe)
+    elements = "H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og".split()
+    def check(ok):
+        if not ok:
+            raise ValueError("Проверьте данные таблицы Менделеева.")
+    from decimal import Decimal
+    rows = recipe["periodic"]
+    check(type(rows) is list and len(rows) == 118)
+    check(type(recipe["source"]) is str and re.fullmatch(r"[a-zA-Z0-9 .-]{1,60}", recipe["source"]))
+    for z, row in enumerate(rows, 1):
+        check(type(row) is list and len(row) == 5 and row[0] == elements[z-1])
+        _, local, english, weight, masses = row
+        check(all(type(s) is str and 1 <= len(s) <= 48 and s.isalpha() for s in (local, english)))
+        check(type(weight) is str and (weight == "—" or re.fullmatch(r"\d{1,3}(?:\.\d{1,9})? ± \d(?:\.\d{1,9})?", weight)))
+        check(type(masses) is dict and len(masses) <= 64)
+        low = high = rounding = Decimal(0)
+        for mass, fraction in masses.items():
+            check(re.fullmatch(r"[1-9][0-9]{0,2}", mass) and z <= int(mass) <= 400)
+            check(type(fraction) is str and len(fraction) <= 48)
+            if fraction.startswith("["):
+                check(re.fullmatch(r"\[[01](?:\.[0-9]+)?,[01](?:\.[0-9]+)?\]", fraction))
+                a, b = map(Decimal, fraction[1:-1].split(","))
+                check(0 <= a <= b <= 1)
+            else:
+                check(re.fullmatch(r"[01](?:\.[0-9]+)?(?:\([0-9]{1,9}\))?", fraction)
+                      and 0 <= Decimal(fraction.partition("(")[0]) <= 1)
+                a = b = Decimal(fraction.partition("(")[0])
+                if a not in (0, 1):
+                    rounding += Decimal("0.5").scaleb(a.as_tuple().exponent)
+            low += a
+            high += b
+        if masses:
+            check(low - rounding <= 1 <= high + rounding)
+    return recipe
+
+
+def _validate(recipe):
+    _fields(recipe, "title", "description", "methods")
+    _validate_title(recipe)
+    methods = recipe["methods"]
+    if type(methods) is not dict or not methods or methods.keys() - {"background", "despike"}:
+        raise ValueError("Укажите хотя бы один из методов background и despike.")
+    for method, spec in methods.items():
+        if type(spec) is not dict or type(spec.get("op")) is not str:
+            raise ValueError("Для каждого метода нужна операция op.")
+        op = spec["op"]
+        if method == "background" and op in ("median", "mean"):
+            _fields(spec, "op")
+        elif method == "background" and op == "quantile":
+            _fields(spec, "op", "p")
+            if not _number(spec["p"], 0, 1):
+                raise ValueError("Для квантиля укажите p от 0 до 1.")
+        elif method == "despike" and op in ("median", "hampel"):
+            if op == "hampel":
+                _fields(spec, "op", "radius", "sigma")
+                if not _number(spec["sigma"], 1, 10):
+                    raise ValueError("Для фильтра Хампеля укажите sigma от 1 до 10.")
+            else:
+                _fields(spec, "op", "radius")
+            if type(spec["radius"]) is not int or not 1 <= spec["radius"] <= 15:
+                raise ValueError("Радиус окна должен быть целым числом от 1 до 15.")
+        else:
+            raise ValueError("Операция недоступна для выбранного метода.")
+    return recipe
+
+
+def parse(raw_bytes: bytes) -> dict:
+    """Validate one UTF-8 document without running any operation."""
+    data = _decode(raw_bytes, MAX_LANGUAGE_BYTES)
+    if type(data) is dict and "periodic" in data:
+        return _periodic(data)
+    if type(data) is dict and "language" in data:
+        return _language(data)
+    if len(raw_bytes) > MAX_RECIPE_BYTES:
+        raise ValueError("Рецепт превышает допустимый размер 16 КиБ.")
+    return _validate(data)
+
+
+def _background(spec, values):
+    if spec["op"] == "mean":
+        return fmean(values)
+    if spec["op"] == "median":
+        return float(median(values))
+    ordered = sorted(values)
+    position = spec["p"] * (len(values) - 1)
+    index = int(position)
+    fraction = position - index
+    if not fraction:
+        return ordered[index]
+    return ordered[index] * (1 - fraction) + ordered[index + 1] * fraction
+
+
+def _despike(spec, values):
+    # Full symmetric windows only. Every window uses the unmodified input.
+    radius = spec["radius"]
+    output = values.copy()
+    for index in range(radius, len(values) - radius):
+        sample = values[index - radius:index + radius + 1]
+        center = median(sample)
+        if spec["op"] == "hampel":
+            mad = median(abs(v - center) for v in sample)
+            # Zero MAD gives no usable scale. Preserve sparse counting events.
+            if mad == 0 or abs(values[index] - center) <= spec["sigma"] * 1.4826 * mad:
+                continue
+        output[index] = center
+    return output
+
+
+def calculate(recipe: dict, method: str, values: list[float]) -> float | list[float]:
+    """Use a background window or one contiguous signal interval, never the project."""
+    methods = _validate(recipe)["methods"]
+    if type(method) is not str or method not in methods:
+        raise ValueError("Этот метод не заявлен в рецепте.")
+    if (type(values) is not list or not values
+            or any(type(v) not in (int, float) or not -10**30 < v < 10**30 for v in values)):
+        raise ValueError("Нужен непустой список конечных отсчётов CPS по модулю меньше 10³⁰.")
+    data = [float(v) for v in values]
+    if any(abs(v) >= 1e30 for v in data):
+        raise ValueError("После округления значение CPS вышло за допустимые границы.")
+    if method == "background":
+        # Roundoff in a sum or interpolation must not leave the observed range.
+        estimate = _background(methods[method], data)
+        return min(max(data), max(min(data), estimate))
+    return _despike(methods[method], data)
+
+
+def _main():
+    try:
+        request = _decode(sys.stdin.buffer.read(MAX_REQUEST_BYTES + 1), MAX_REQUEST_BYTES)
+        _fields(request, "recipe", "method", "values")
+        result = calculate(request["recipe"], request["method"], request["values"])
+        sys.stdout.buffer.write(json.dumps(result, allow_nan=False, separators=(",", ":")).encode("ascii"))
+    except ValueError as exc:
+        sys.stderr.buffer.write((str(exc) + "\n").encode("utf-8"))
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

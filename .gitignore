@@ -1,0 +1,13 @@
+**/__pycache__/
+*.pyc
+*.exe
+*.whl
+*.acf
+*.rar
+*.key
+*.pem
+.venv/
+.tmp/
+output/
+Plugins/*/bundled.txt
+*.license

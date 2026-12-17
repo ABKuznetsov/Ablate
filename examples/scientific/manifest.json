@@ -1,0 +1,25 @@
+{
+  "format": "ablate.scientific/1",
+  "id": "linear-demo",
+  "version": "1.0.0",
+  "title": "Linear background · SDK demo",
+  "method": "background",
+  "scope": "trace",
+  "execution": "python",
+  "platform": "win-x64",
+  "distribution": "open",
+  "license": "free",
+  "requires_license": false,
+  "permissions": ["data.trace", "data.background", "method.background", "project.apply", "ui.menu", "export.csv"],
+  "passport": {
+    "author": "Ablate SDK",
+    "organization": "Ablate",
+    "purpose": "Illustrate the scientific plugin interface with a linear background model.",
+    "inputs": "One time series of intensities and the inclusive indices of its background interval.",
+    "outputs": "Background model and corrected intensity at every input time, plus diagnostics.",
+    "units": "Time in seconds, intensity in CPS, slope in CPS/s. The slope fraction is dimensionless.",
+    "applicability": "Teaching example for approximately linear drift with a representative background interval.",
+    "limitations": "Ordinary least squares is sensitive to outliers. Extrapolation may give negative levels. No count statistics, uncertainty model or independent scientific validation.",
+    "algorithm_version": "1.0.0"
+  }
+}
