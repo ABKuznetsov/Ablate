@@ -1,7 +1,7 @@
 """Display preferences are independent of project revisions and processing settings."""
-from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QWidget
 
+from .appearance import QSettings
 from .controls import frame, label, lay, button, row
 
 _GRAPH = {
@@ -24,7 +24,9 @@ def _read(group, fields):
     result = {}
     for key, (_, choices) in fields.items():
         value = str(s.value(f"{group}/{key}", choices[0])).lower()
-        result[key] = next((v for v in choices if str(v).lower() == value), choices[0])
+        # QSettings writes integral floats such as 2.0 to INI as "2".
+        result[key] = next((v for v in choices if str(v).lower() == value
+                            or isinstance(v, float) and f"{v:g}" == value), choices[0])
     return result
 
 

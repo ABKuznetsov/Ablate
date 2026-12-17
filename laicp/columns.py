@@ -1,6 +1,8 @@
 """Resizable Qt columns. Only a user's drag or double click pins a width."""
-from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView
+
+from .appearance import QSettings
 
 
 def columns(grid, key, widths=(), expand=None, *, measured=False):

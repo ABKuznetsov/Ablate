@@ -5,7 +5,8 @@ import json
 from PySide6.QtCore import QSettings, QSignalBlocker, Qt
 from PySide6.QtWidgets import QInputDialog, QLineEdit, QMenu, QSizePolicy
 
-from . import folders, groups, review
+from . import groups, review
+from .appearance import layout_file
 from .controls import button, combo, row
 from .language import tr
 from .style import isotope
@@ -20,7 +21,7 @@ def _read(key):
 
 
 def _store():
-    return QSettings(str(folders.local_dir() / "navigation.ini"), QSettings.IniFormat)
+    return QSettings(str(layout_file("navigation.ini")), QSettings.IniFormat)
 
 
 def _write(key, document):

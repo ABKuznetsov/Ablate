@@ -92,6 +92,16 @@ def default_library():
 class StandardLibrary:
     def __init__(self, path=None):
         self.path = Path(path) if path is not None else default_library()
+        # The installed host can put shared data in ProgramData. User downloads
+        # belong next to the user's settings, outside the replaceable Shell.
+        if path is None:
+            from launcher.fast_start import sci_root
+            self.georem_dir = sci_root() / "apps" / "ablate" / "data" / "GeoReM"
+        else:
+            self.georem_dir = self.path.parent / "GeoReM"
+
+    def georem_library(self):
+        return StandardLibrary(self.georem_dir / "standards.sqlite3")
 
     @contextmanager
     def _db(self):
@@ -116,8 +126,10 @@ class StandardLibrary:
                 entries[entry.uid] = entry
             else:
                 entries.setdefault(entry.uid, entry)
-        if self.path.is_file():
-            with self._db() as db:
+        for library in (self.georem_library(), self):
+            if not library.path.is_file():
+                continue
+            with library._db() as db:
                 for digest, category, version, data in db.execute(
                         "SELECT digest,category,revision,document FROM materials ORDER BY id DESC"):
                     doc = json.loads(data)

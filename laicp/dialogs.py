@@ -3,11 +3,11 @@ from PySide6.QtCore import QByteArray, QSettings
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QDialog
 
-from .folders import local_dir
+from .appearance import layout_file
 
 
 def settings():
-    return QSettings(str(local_dir() / "windows.ini"), QSettings.IniFormat)
+    return QSettings(str(layout_file("windows.ini")), QSettings.IniFormat)
 
 
 class Dialog(QDialog):

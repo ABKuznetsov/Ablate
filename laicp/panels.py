@@ -1,8 +1,9 @@
 """Resizable work areas. Only a deliberate handle drag persists proportions."""
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QLayout, QSplitter, QSplitterHandle, QWidget
 
+from .appearance import QSettings
 from .style import colors
 from .language import tr
 

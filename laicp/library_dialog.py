@@ -56,6 +56,7 @@ class LibraryDialog(Dialog):
         available = self.screen().availableGeometry()
         self.resize(min(1160, available.width()-30), min(700, available.height()-50))
         self.lib = library or StandardLibrary()
+        self.choose = choose
         self.raw, self.channels = raw, list(dict.fromkeys(channels))
         self.current = self.selected_record = None
         self.snapshot = initial
@@ -70,7 +71,8 @@ class LibraryDialog(Dialog):
         col.addWidget(row(label("Библиотека эталонов", "sampleTitle", True), None,
                           self.new_button,
                           button("Импорт…", self.browse, symbol="upload"),
-                          button("GeoReM…", self.georem), button("NIST…", self.nist),
+                          button("GeoReM…", self.georem_online, hint="Открыть каталог GeoReM и скачанные эталоны"),
+                          button("NIST…", self.nist),
                           links, self.export_button))
         left = QWidget()
         left.setMinimumWidth(175)
@@ -320,6 +322,26 @@ class LibraryDialog(Dialog):
             self.import_records([r for path in paths for r in read_file(path, pdf_text)])
         except (OSError, ValueError, ImportError) as exc:
             self.warn(exc)
+
+    def georem_online(self):
+        from .georem_dialog import GeoDialog
+        if not self.discard():
+            return
+        dialog = GeoDialog(self, self.choose)
+        try:
+            accepted = dialog.exec()
+            if accepted and dialog.chosen and self.choose:
+                self.selected_record = dialog.chosen
+                self.accept()
+            elif dialog.updated or dialog.chosen:
+                self.reload(reference_id(dialog.chosen) if dialog.chosen else dialog.updated)
+                self.filter.setCurrentIndex(self.filter.findData("geo"))
+            if dialog.paste_requested:
+                self.georem()
+        except (ValueError, OSError) as exc:
+            self.warn(exc)
+        finally:
+            dialog.deleteLater()
 
     def georem(self):
         d = Dialog(self, layout_key="library.georem")
