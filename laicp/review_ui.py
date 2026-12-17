@@ -19,6 +19,70 @@ def missing_channel(key):
     return f"{formatted} ({key})" if formatted != key else key
 
 
+_STATUS_HINTS = {
+    "unchecked": "Границы предложены автоматически. Проверьте фон и сигнал на графике.",
+    "confirmed": "Всё в порядке с интервалами.",
+    "calculated": "Все требуемые аналиты рассчитаны.",
+    "excluded": "Измерение отключено и не входит в сводку.",
+    "blank": "Это измерение служит для оценки фона.",
+    "stale": "После изменений пересчитайте серию в результатах.",
+    "error": "Откройте результаты и проверьте настройки калибровки.",
+}
+
+
+def _grouped_notes(notes):
+    """Keep repetitive channel warnings readable in a single screen tooltip."""
+    groups = {}
+    for note in notes:
+        channel, sep, reason = note.partition(" · ")
+        if sep:
+            groups.setdefault(reason, []).append(notation.isotope(channel))
+        else:
+            groups.setdefault(note, [])
+    for reason, keys in list(groups.items())[:5]:
+        names = ", ".join(keys[:7])
+        if len(keys) > 7:
+            names += f" … +{len(keys)-7}"
+        yield tr(notation.channels(reason)) + (" · " + names if names else "")
+    if len(groups) > 5:
+        yield f"… +{len(groups)-5}"
+
+
+def measurement_status(a, i, status, detail):
+    """Explain a review badge from its current snapshot without running a reduction."""
+    lines = [tr(review.LABELS[status])]
+    if status in _STATUS_HINTS:
+        lines.append(tr(_STATUS_HINTS[status]))
+    if status == "attention":
+        keys = calibration.selected_internals(a, i)
+        if not calibration.assigned(a, i):
+            lines.append(tr("Нет внешнего эталона"))
+        elif "reference_ids" not in a.items[i]:
+            lines.append(tr("Эталоны подобраны автоматически. Можно считать без закрепления."))
+        if not keys:
+            lines.append(tr("Внутренний стандарт не выбран"))
+        for key in keys:
+            if not calibration.internal_value(a, i, key):
+                lines.append(notation.isotope(key) + " · " + tr("Не задано содержание ВС"))
+    if detail and review.sample(a, i) and status not in ("stale", "excluded", "error"):
+        summary = tr(review.coverage_text({**detail, "missing": list(map(missing_channel, detail["missing"]))}))
+        if len(detail["missing"]) > 5:
+            names = ", ".join(map(missing_channel, detail["missing"][:5]))
+            n = len(detail["required"])
+            summary = (tr(review.LABELS[detail["state"]]) + f" · {n-len(detail['missing'])}/{n}\n"
+                       + tr("Без расчёта") + f" · {names} … +{len(detail['missing'])-5}")
+        if status == detail["state"]:
+            lines[0] = summary
+        else:
+            lines.append(summary)
+        lines.extend(_grouped_notes(f"{c} · {r}" for c, r in detail.get("reasons", {}).items()))
+        lines.extend(_grouped_notes(detail["warnings"]))
+        if notes := detail.get("background_notes"):
+            lines.append(tr("Проверьте фон в «Обработке»."))
+            lines.extend(_grouped_notes(notes))
+    return "\n".join(lines)
+
+
 class ReviewActions:
     def make_review_bar(self):
         self.progress_label = label("", "teal")
@@ -125,13 +189,7 @@ class ReviewActions:
             font.setStrikeOut(status == "excluded")
             node.setFont(0, font)
             title = self.a.items[i]["name"] + "  ·  " + self.a.trace(i)["source"]
-            description = tr(review.LABELS[status])
-            if i in self.review.details and review.sample(self.a, i) and status not in ("stale", "excluded"):
-                detail = self.review.details[i]
-                summary = tr(review.coverage_text({**detail, "missing": list(map(missing_channel, detail["missing"]))}))
-                description = summary if status == detail["state"] else description + "\n" + summary
-                if detail["warnings"]:
-                    description += "\n" + tr(notation.channels("\n".join(detail["warnings"])))
+            description = measurement_status(self.a, i, status, self.review.details.get(i))
             tip = "\n".join(filter(None, (title, description, self.binding_text(i))))
             marks = self.tags_for(i)
             if marks:

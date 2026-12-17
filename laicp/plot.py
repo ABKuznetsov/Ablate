@@ -1296,10 +1296,15 @@ class Plot(_Graph):
             if 0 < visible.height() < height:
                 height = visible.height()
                 center = visible.center().y()
+        caption = _isotope(tr(self._ylabel))
+        metrics = p.fontMetrics()
+        if height == self.height() and metrics.horizontalAdvance(caption) > 2 * min(center, height-center) - 10:
+            center = height / 2
+            caption = metrics.elidedText(caption, Qt.TextElideMode.ElideMiddle, max(1, height-10))
         p.translate(13 * self._space, center)
         p.rotate(-90)
         bounds = QRectF(-height/2 + 5, -12 * self._space, height-10, 24 * self._space)
-        text = p.drawText(bounds, _CENTER, _isotope(tr(self._ylabel)))
+        text = p.drawText(bounds, _CENTER, caption)
         if screen:
             # Use the actual rotated text bounds. Ignore the scaled PNG painter.
             self._y_title_rect = p.worldTransform().mapRect(text.intersected(bounds))

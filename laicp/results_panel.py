@@ -303,13 +303,21 @@ class ResultsPanel(QWidget):
         open_background(self.owner, from_results=True)
 
     def refresh(self):
-        from .local_background_dialog import affected
+        from .local_background_dialog import affected, background_tip
         a, view = self.owner.a, self.view
-        alerts = affected(a)
+        alerts = affected(a, self.owner)
         self.review_bg.setVisible(bool(alerts))
         if alerts:
             self.review_bg.setText(language.tr("Проверить фон") + f" · {len(alerts)}")
-            self.review_bg.setToolTip(language.tr("Измерения") + "  " + ", ".join(f"№{i+1}" for i in alerts))
+            cached = getattr(a, "_rows", None)
+            tips = [f"№{i+1}\n" + background_tip(cached[i] if cached is not None else self.owner.rows,
+                                                alerts[i], limit=2)
+                    for i in list(alerts)[:3]]
+            if len(alerts) > 3:
+                tips.append("… +" + str(len(alerts)-3) + "  " + language.tr("Откройте измерение для проверки фона."))
+            self.review_bg.setToolTip("\n\n".join(tips))
+        else:
+            self.review_bg.setToolTip("")
         if a is not self.a:
             self._clear()
             self.cache.clear()

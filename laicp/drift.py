@@ -6,7 +6,7 @@ import re
 from statistics import fmean, median, stdev
 
 from . import calibration as cal
-from .analysis import active_stages, processed_window, saved_baseline, window
+from .analysis import active_stages, local_line, processed_window, saved_baseline, window
 from .background import poisson_nodes, predict, robust_nodes
 from .masks import has_mask, valid_indices
 from .series import DEFAULT_COUNT_POOL
@@ -120,6 +120,8 @@ class Drift:
             if "model" in plugin:
                 return plugin["model"][start_index:start_index + len(t)], ""
             return [local["bg"]]*len(t), ""
+        if local.get("local_background") == "linear":
+            return local_line(local, t), ""
         if "local_background" in local:
             return [local["bg"]]*len(t), ""
         mode = self.config.get("background", "local")
@@ -225,7 +227,9 @@ class Drift:
         if bg is not None and mode in ("robust", "poisson", "series"):
             times = self.a.trace(i)["time"]
             if "local_background" in local:
-                row["background_curve"] = [[times[0], bg], [times[-1], bg]]
+                ends = [times[0], times[-1]]
+                levels, _ = self._baseline(i, c, ends, local)
+                row["background_curve"] = [[x, y] for x, y in zip(ends, levels, strict=True)]
                 return row
             plugin = active_stages(self.a.items[i], c).get("background")
             if plugin is not None:
@@ -299,10 +303,13 @@ class Drift:
                 ppm = known.get(c)
                 d = self.detail(i, c)
                 b, r = d["bg"], d["signal"] or {}
+                measured = row.get("bg_local", row.get("bg")) if row else fmean(values)
+                if row and (row["bg"] is None or row.get("local_background") == "linear"):
+                    # The forecast at the signal is not an observation in the background window.
+                    measured = row["bg_observed"]["mean"]
                 yield c, dict(index=i, name=s["name"], role=role, kind=kind, control=i in controls.values(),
                               bg_time=self.centres[i][0], time=self._centre(i, c),
-                              bg_local=(row["bg_observed"]["mean"] if row and row["bg"] is None else
-                                        row.get("bg_local", row.get("bg")) if row else fmean(values)),
+                              bg_local=measured,
                               bg=row.get("bg"), bg_model=row.get("bg_model"),
                               net_before=row.get("net_before", row.get("net")), net=row.get("net"),
                               gain=row.get("gain", 1.), status=row.get("status", ""),

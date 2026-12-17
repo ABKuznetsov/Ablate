@@ -1351,6 +1351,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
 
     def fill_table(self):
         from .language import tr
+        from .local_background_dialog import channel_tip, negative_forecast
         t = self.table
         self.result_title.setText(self.item["name"])
         self.rows = self.a.results(self.index)
@@ -1376,9 +1377,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                     marker = QPixmap(10, 10)
                     marker.fill(QColor(self.colors[c]))
                     cell.setIcon(QIcon(marker))
-                    if data.get("status"):
+                    if data.get("status") or negative_forecast(data):
                         cell.setText(txt + "  ⚠")
-                        cell.setToolTip(tr(data["status"]))
+                    cell.setToolTip(channel_tip(c, data))
                 else:
                     cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                     if key == "ppm" and value is None:
@@ -1710,7 +1711,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         if self.blank:
             text = f"Среднее  {shown(r['mean'])} CPS\nSD  {shown(r['sd'])} CPS"
         else:
-            method = "медиана" if r.get("local_background", self.item.get("background")) == "median" else "среднее"
+            method = {"median": "медиана", "linear": "линейный тренд"}.get(
+                r.get("local_background", self.item.get("background")), "среднее")
             text = (f"Среднее   {shown(r['mean'])}\n− Фон ({method})  {shown(r['bg'])}\n"
                     f"= {shown(r['net'])} CPS")
             if r["bg"] is None:
@@ -1723,7 +1725,10 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                 if r.get("status"):
                     text += "\n" + r["status"]
             if r.get("local_background"):
-                text += "\n" + ("Локальное среднее" if r["local_background"] == "mean" else "Локальная медиана")
+                from .local_background_dialog import _METHODS as local_modes, forecast
+                text += "\n" + local_modes[r["local_background"]]
+                if "local_slope" in r:
+                    text += "   ·   " + shown(r["local_slope"], 4) + " CPS/с   ·   " + forecast(r) + " CPS"
             ic = cal.primary(self.a, self.index)
             if ic:
                 text += f"\nКанал / {isotope(ic)}   {shown(r['ratio'])}"

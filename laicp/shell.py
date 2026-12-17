@@ -41,6 +41,8 @@ _UNCHANGED = object()
 def _applied_overlay(item, channel, fits, times, constant):
     if background_off(item, channel):
         return {}
+    if local_method(item, channel) == "linear":
+        return background_overlay(fits, times)
     plugin = active_stages(item, channel).get("background", {})
     if "model" in plugin:
         return segments(zip(times, plugin["model"], strict=True))
@@ -106,6 +108,12 @@ class ProcessingDraft:
     targets: list[int]
     periods: int
     ready: bool = False
+
+    def preview_background(self, channels):
+        """For the per-channel dialog only. Preview CPS, never a partial calibration."""
+        rows = self.preview.preview_background(self.index, channels)
+        self.ready = True
+        return rows
 
     def compute(self):
         if self.periods and len(self.targets) > 1:
@@ -345,7 +353,7 @@ class Shell:
         current = self.session.analysis
         settings = self.session.history.settings
         item = settings["items"][i]
-        require(item.get("role") != "blank" and method in ("mean", "median", None)
+        require(item.get("role") != "blank" and method in ("mean", "median", "linear", None)
                 and isinstance(channels, (list, tuple)) and channels
                 and all(isinstance(c, str) and c in current.trace(i)["channels"] for c in channels),
                 "Выберите каналы одного измерения.")

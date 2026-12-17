@@ -176,6 +176,14 @@ class GuidePanel(QWidget):
             line.setText(status["en" if self.english else "text"])
             line.setAccessibleName(tr({"ok": "Готово", "missing": "Нет данных", "warn": "Проверьте",
                                        "todo": "Следующий шаг"}[state]) + " " + line.text())
+            tip = title + "\n" + line.accessibleName()
+            if key == "external" and state == "warn":
+                tip += "\n" + self.auto_hint.text()
+            elif state != "ok":
+                tip += "\n" + why.text()
+            for widget in (line.mark, line, toggle):
+                widget.setToolTip(tip)
+            line.mark.setAccessibleName(line.accessibleName())
             details.setVisible(active)
             if not active:
                 continue

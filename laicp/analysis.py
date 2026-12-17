@@ -163,6 +163,12 @@ def processed_window(values, item, channel, key, indices):
     return masks.with_gaps(item, channel, data, item[key][0]) if key == "signal" else data
 
 
+def local_line(row, times):
+    """Evaluate the same centred fit on signal, profile and full acquisition grids."""
+    t0, y0 = row["local_origin"]
+    return [y0 + row["local_slope"]*(t-t0) for t in times]
+
+
 def raw_stats(trace, item):
     result = {}
     dwells = trace.get("metadata", {}).get("dwell_s")
@@ -187,12 +193,20 @@ def raw_stats(trace, item):
         mean = fmean(data)
         model = stages.get("background", {}).get("model")
         local = local_method(item, c)
+        predicted = trend = None
+        if local == "linear":
+            from .trends import line
+            fit = line(trace["time"][window(item["bg"])], bg_data)
+            trend = dict(local_origin=[fit["t0"], fit["y0"]], local_slope=fit["slope"])
+            predicted = local_line(trend, trace["time"][window(item["signal"])])
+            trend["local_limits"] = [predicted[0], predicted[-1]]
+        elif model is not None:
+            predicted = model[window(item["signal"])]
         if background_off(item, c):
             blank, net, sd = None, mean, stdev(data)
-        elif model is not None:
+        elif predicted is not None:
             # Keep each retained reading paired with the prediction at its original time.
-            baseline = [b for v, b in zip(native, model[window(item["signal"])], strict=True)
-                        if v is not None]
+            baseline = [b for v, b in zip(native, predicted, strict=True) if v is not None]
             blank = fmean(baseline)
             residuals = [v-b for v, b in zip(data, baseline, strict=True)]
             net, sd = fmean(residuals), stdev(residuals)
@@ -205,6 +219,8 @@ def raw_stats(trace, item):
                          rsd=100 * sd / net if net > 0 else None)
         if local:
             result[c]["local_background"] = local
+        if trend is not None:
+            result[c].update(trend)
         if blank is None:
             result[c]["status"] = "Без вычитания фона"
         elif "background" in stages and masks.has_mask(item, c):
@@ -271,9 +287,10 @@ class Analysis:
         if row["bg"] is None:
             return data
         model = saved_baseline(self.items[i], c)
-        if model is not None:
-            return [v-b if v is not None else None
-                    for v, b in zip(data, model[window(self.items[i]["signal"])], strict=True)]
+        if row.get("local_background") == "linear" or model is not None:
+            cut = window(self.items[i]["signal"])
+            base = model[cut] if model is not None else local_line(row, self.trace(i)["time"][cut])
+            return [v-b if v is not None else None for v, b in zip(data, base, strict=True)]
         return [v - row["bg"] if v is not None else None for v in data]
 
     def _paired_stats(self, i, c, ic, local):

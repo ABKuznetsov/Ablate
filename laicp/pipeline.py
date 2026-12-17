@@ -66,7 +66,7 @@ def reduce_channel(manager, trace, item, channel, methods, keep=(), *, consent=N
         if "despike" in stages:
             sample = stages["despike"]["values"][window(bounds)]
         else:
-            local = raw_stats({"channels": {channel: raw}}, item)[channel]
+            local = raw_stats({"channels": {channel: raw}, "time": trace["time"]}, item)[channel]
             if full:
                 from .analysis import _processed
                 sample = _processed(raw, bounds, local["replaced_indices"])

@@ -92,6 +92,20 @@ class CoreAnalysis:
                                     settings=dict(items=items, cal=cal, name=self.settings["name"], reduction=self.reduction))
         return json.loads(result)
 
+    def preview_background(self, i, channels):
+        """Only send one acquisition's requested channels for local CPS previews."""
+        from .analysis import local_method
+        item = self.items[i]
+        drift = self.settings.get("drift", {})
+        if (drift.get(item["kind"]) or item["kind"] == "spot" and drift.get("level_spots")
+                or not all(local_method(item, c) for c in channels)):
+            return self.results(i)
+        trace = self.trace(i)
+        data = dict(time=trace["time"], metadata=trace.get("metadata", {}),
+                    channels={c: trace["channels"][c] for c in channels})
+        result, self.last_run = run("local_background_preview", public.encode(data), item=item)
+        return json.loads(result)
+
     def results(self, i):
         return self._selected("results", i)
 

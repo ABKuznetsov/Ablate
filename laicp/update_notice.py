@@ -11,7 +11,7 @@ from .dialogs import Dialog
 from .language import tr
 from . import CORE_VERSION, component_updates, components, core_manager, startup_updates, update_dialog
 from .controls import button, label, lay, row
-from .core_dialog import _WORKER, _version
+from .core_dialog import _WORKER, _version, restart_notice
 
 
 _TITLES = {"shell": "Оболочка Ablate", "core": "Scientific Core", "app": "Ablate · полный установщик"}
@@ -258,12 +258,19 @@ class UpdateNotice(Dialog):
                 self.owner.pending_installer = None
                 self._status("Выход отменён. Установщик не запущен.")
             return
+        component, version = _TITLES[self.source], self.release.version
+        running = CORE_VERSION if self.source == "core" else components.RUNNING.get("shell")
         if self.source == "core":
             old = "Scientific Core " + self.owner._core_caption
-            self.owner._core_caption = f"{CORE_VERSION} → {self.release.version} после перезапуска"
+            self.owner._core_caption = CORE_VERSION if version == running else f"{CORE_VERSION} → {version} после перезапуска"
             self.owner.status.setText(self.owner.status.text().replace(old, "Scientific Core " + self.owner._core_caption))
-        self.owner.message(f"{_TITLES[self.source]} {self.release.version} · перезапустите Ablate.")
+        current = "Выбрана текущая версия. Перезапуск не требуется."
+        self.owner.message(f"{component} {version} · перезапустите Ablate." if version != running else current)
         if self.pending:
             self.advance()
         else:
-            self._status(f"Установлена версия {self.release.version}. Сохраните проект и перезапустите Ablate.")
+            self._status(f"Установлена версия {version}. Сохраните проект и перезапустите Ablate."
+                         if version != running else current)
+        if version != running:
+            # advance() may already have replaced the successful offer with the next component.
+            restart_notice(self, component, version)

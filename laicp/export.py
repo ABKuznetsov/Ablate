@@ -9,6 +9,7 @@ from statistics import fmean, stdev
 from . import calibration as cal
 from .analysis import active_stages, local_method
 from .figure import figure
+from .reporting import LOCAL_FIT_FIELDS, local_channels, local_fit
 from .series import DEFAULT_COUNT_POOL, DEFAULT_DESPIKE_THRESHOLD, require
 from .timeline import timeline
 from .units import convert, iter_converted, title
@@ -32,8 +33,15 @@ def _require_profile(a, index):
             "Для холостой пробы доступны исходный сигнал и БПФ. Профиль с вычетом фона не рассчитывается.")
 
 
+def _fit_headers(a):
+    if any("linear" in local_channels(s).values() for s in a.items if s.get("local_background")):
+        return [f"{name}, {unit.replace('/s', '/с')}" for name, unit in LOCAL_FIT_FIELDS]
+    return []
+
+
 def results_table(a):
-    extra = ["Локальный фон канала"] if any(s.get("local_background") for s in a.items) else []
+    fit = _fit_headers(a)
+    extra = ["Локальный фон канала", *fit] if any(s.get("local_background") for s in a.items) else []
     yield ["Анализ", "Файл", "Роль", "Канал", "Фон, CPS", "Среднее, CPS", "Чистый, CPS",
            "SD, CPS", "RSD, %", "Отношение к ВС", "Концентрация, ppm", "Источник ppm",
            "Тип измерения", "Выбран для калибровки", "Канал отношения", "Пар для ppm",
@@ -49,18 +57,21 @@ def results_table(a):
         if role == "blank":
             for c, values in trace["channels"].items():
                 yield [*prefix, c, None, fmean(values), None, stdev(values), None, None, None, "", *suffix,
-                       None, None, None, None, None, "", None, None, None, *([None] if extra else [])]
+                       None, None, None, None, None, "", None, None, None, *([None] * len(extra))]
             continue
         for c, row in a.results(i).items():
             source = "Задано" if i in a.references or c in cal.selected_internals(a, i) else "Расчёт"
             n = sum(p["ppm"] is not None for p in row["pairs"]) if "pairs" in row else int(
                 row["ppm"] is not None and source == "Расчёт")
+            method = local_method(item, c)
+            detail = [method] if extra else []
+            detail.extend(local_fit(row) if method == "linear" else [None] * len(fit))
             yield [*prefix, c, row["bg"], row["mean"],
                    row["net"], row["sd"], row["rsd"], row["ratio"], row["ppm"],
                    source if row["ppm"] is not None else "", *suffix, cal.primary(a, i), n,
                    row.get("bg_local", row["bg"]), row.get("net_before", row["net"]), row.get("gain", 1.),
                    row.get("status", ""), row["two_se"], row.get("n", item["signal"][1] - item["signal"][0] + 1),
-                   row["replaced"], *([local_method(item, c)] if extra else [])]
+                   row["replaced"], *detail]
 
 
 def pairs_table(a):
@@ -128,6 +139,7 @@ def standard_sources_table(a):
 
 def drift_table(a):
     settings = a.settings.get("drift", {})
+    fit = _fit_headers(a)
     counting = settings.get("background") == "poisson"
     extra = ["Число окон задано", "Окон учтено", "Импульсы фона", "Накопление, с",
              "Верхняя граница 95 % при нуле, CPS", "Окон с выбросами исключено"] if counting else []
@@ -137,12 +149,13 @@ def drift_table(a):
            "Наклон сигнала после, CPS/с", "R² фона до", "R² сигнала до", "Контроль", "Множитель",
            "Предупреждение", "Модель фона", "Материал контроля", "Выравнивание точек",
            "Модель в центре фона, CPS", "Материал эталона", "ВС", "Отношение к ВС до", "Отношение к ВС после",
-           "Чувствительность до, CPS/ppm", "Чувствительность после, CPS/ppm", "RSD до, %", "RSD после, %", *extra]
+           "Чувствительность до, CPS/ppm", "Чувствительность после, CPS/ppm", "RSD до, %", "RSD после, %", *extra, *fit]
     summary = a.trend_summary()
     for c, rows in summary["rows"].items():
         for r in rows:
             blank = r["role"] == "blank"
             method = None if blank else local_method(a.items[r["index"]], c)
+            local = a.local_stats(r["index"])[c] if method == "linear" else None
             detail = []
             if counting:
                 d = {} if blank or method else a.stats(r["index"])[c].get("count_background", {})
@@ -150,7 +163,8 @@ def drift_table(a):
                           *(d.get(key) for key in ("windows", "counts", "exposure", "upper95", "excluded"))]
             yield [r["index"]+1, r["name"], _KINDS[r["kind"]], _ROLES[r["role"]], c,
                    "Прибор" if summary["clock"] else "Условная", r["bg_time"], None if blank else r["time"],
-                   r["bg_local"], r["bg"], r["net_before"], r["net"], r["bg_slope"],
+                   local["bg_observed"]["mean"] if local else r["bg_local"],
+                   r["bg"], r["net_before"], r["net"], r["bg_slope"],
                    None if blank else r["bg_after"], r["signal_slope"], r["signal_after"],
                    r["bg_r2"], r["signal_r2"], "Да" if r["control"] else "Нет",
                    None if blank else r["gain"], r["status"],
@@ -159,7 +173,7 @@ def drift_table(a):
                    "" if blank else settings.get(r["kind"], ""), "Да" if not blank and r["kind"] == "spot"
                    and settings.get("level_spots") else "Нет", r.get("bg_model"), r["material"], r["internal"],
                    r["ratio_before"], r["ratio"], r["sensitivity_before"], r["sensitivity"],
-                   r["rsd_before"], r["rsd"], *detail]
+                   r["rsd_before"], r["rsd"], *detail, *(local_fit(local) if local else [None] * len(fit))]
 
 
 def wide_table(a, field, unit="ppm"):

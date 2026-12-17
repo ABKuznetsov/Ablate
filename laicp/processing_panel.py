@@ -318,7 +318,7 @@ class ProcessingPanel(QWidget):
             self.channel.addItem(isotope(c), c)
         self.channel.setCurrentIndex(self.channel.findData(w.channel))
         self.rows = w.rows
-        from .local_background_dialog import warnings
+        from .local_background_dialog import background_tip, warnings
         flagged = warnings(w.rows)
         overrides = [c for c, entry in w.rows.items() if entry.get("local_background")]
         caption = tr("Проверить фон") + f" · {len(flagged)}" if flagged else tr("Фон измерения…")
@@ -327,7 +327,9 @@ class ProcessingPanel(QWidget):
         set_symbol(w.background_alert, "warning" if flagged else "check")
         w.background_alert.setVisible(bool(flagged or overrides))
         w.background_alert.setText(caption if flagged else tr("Локальный фон") + f" · {len(overrides)}")
-        w.background_alert.setToolTip(", ".join(map(isotope, flagged or overrides)))
+        tip = background_tip(w.rows)
+        w.background_alert.setToolTip(tip)
+        self.individual_bg.setToolTip(tip + "\n\n" + tr("Выбрать локальный фон отдельных каналов без смены модели серии."))
         self.apply.setEnabled(False)
         self.reset.setEnabled(False)
         self.display()
@@ -447,8 +449,14 @@ class ProcessingPanel(QWidget):
             if observed and observed.get("step") and observed["zeros"]*2 >= observed["samples"]:
                 text = "Много нулей. Проверьте режим «Редкий счёт · Пуассон»."
         if result and result.get("local_background"):
-            text = tr("Локальное среднее" if result["local_background"] == "mean" else "Локальная медиана")
+            from .local_background_dialog import _METHODS as local_modes, forecast
+            text = tr(local_modes[result["local_background"]])
             calculation = isotope(self.channel.currentData()) + f" · {shown(result['bg'], 5)} CPS"
+            if "local_slope" in result:
+                calculation += "\n" + shown(result["local_slope"], 4) + " " + tr("CPS/с")
+                calculation += "   ·   " + forecast(result) + " CPS"
+                if min(result["local_limits"]) < 0:
+                    text += "\n" + tr("Прогноз фона ниже нуля. Проверьте наклон.")
         self.method.setText(text)
         self.calculation.setText(calculation)
         self.calculation.setVisible(bool(calculation))

@@ -20,6 +20,10 @@ _MODELS = {
                "экспозицию. Для остальных использовали устойчивую модель серии.",
 }
 _KINDS = {"spot": "Точки", "profile": "Профили"}
+_LOCAL_NAMES = {"mean": "локальное среднее канала", "median": "локальная медиана канала",
+                "linear": "локальный линейный тренд канала"}
+LOCAL_FIT_FIELDS = (("Наклон локального фона", "CPS/s"),
+                    ("Фон в начале сигнала", "CPS"), ("Фон в конце сигнала", "CPS"))
 _QC = ("Проект не хранит назначение независимой контрольной пробы и результат её проверки. "
        "Для оценки правильности приложите отдельный отчёт QA/QC.")
 
@@ -36,10 +40,23 @@ def local_choices(item):
     return ", ".join(f"{c}={method}" for c, method in local_channels(item).items())
 
 
+def local_fit(row):
+    """Predictions at the actual window boundaries, regardless of masks inside the window."""
+    return (row["local_slope"], *row["local_limits"])
+
+
 def local_rows(a, indices):
     for i in indices:
-        if choices := local_choices(a.items[i]):
-            yield [f"Локальный фон · №{i+1}", choices]
+        methods = local_channels(a.items[i])
+        if not methods:
+            continue
+        yield [f"Локальный фон · №{i+1}", ", ".join(f"{c}={method}" for c, method in methods.items())]
+        for c, method in methods.items():
+            if method == "linear":
+                values = local_fit(a.local_stats(i)[c])
+                yield [f"Локальный фон · №{i+1} · {c}",
+                       ", ".join(f"{key} {value:.10g} {unit}"
+                                 for (key, unit), value in zip(LOCAL_FIT_FIELDS, values, strict=True))]
 
 
 def _range(values, unit):
@@ -120,7 +137,7 @@ def _method_rows(a, result_label, unit):
                 elif s.get("background") == "off":
                     backgrounds["без вычитания фона"] += 1
                 elif method := local_method(s, c):
-                    backgrounds["локальная медиана канала" if method == "median" else "локальное среднее канала"] += 1
+                    backgrounds[_LOCAL_NAMES[method]] += 1
                 else:
                     backgrounds["медиана" if s.get("background") == "median" else "среднее"] += 1
         for key, counts in (("Фильтр", filters), ("Локальный фон", backgrounds)):

@@ -7,6 +7,7 @@ from statistics import fmean
 from . import calibration as cal, limits, longerich, masks, reduction, units
 from .analysis import Analysis, active_stages, local_method
 from .notation import isotope
+from .reporting import LOCAL_FIT_FIELDS, local_fit
 from .series import require, validate
 from .standards import matched_key, value_info
 from .uncertainty import Budget
@@ -154,6 +155,11 @@ def _plugin(rows, stage, info):
             rows.append([field, json.dumps(value, ensure_ascii=False) if isinstance(value, (list, dict)) else value, ""])
 
 
+def _fit_rows(row, label=""):
+    for (field, unit), value in zip(LOCAL_FIT_FIELDS, local_fit(row), strict=True):
+        yield [field, value, f"{unit} · {label}" if label else unit]
+
+
 def calculation(a, index, channel, unit="ppm"):
     """Use exactly the same calibration pairs, masking and normalization as the result."""
     i, c = index, channel
@@ -173,7 +179,7 @@ def calculation(a, index, channel, unit="ppm"):
     if drift.get(item["kind"]):
         sensitivity = ("Медиана откликов / линейная интерполяция" if data.get("gain_ok", True)
                        else "Поправка недоступна")
-    local = {"mean": "Среднее", "median": "Медиана", "off": "Без вычитания фона"}
+    local = {"mean": "Среднее", "median": "Медиана", "linear": BACKGROUNDS["linear"], "off": "Без вычитания фона"}
     override = local_method(item, c)
     native = trace["channels"][c]
     for key, text in (("bg", "Фон"), ("signal", "Сигнал")):
@@ -186,6 +192,7 @@ def calculation(a, index, channel, unit="ppm"):
                  ["Модель фона серии", BACKGROUNDS[drift.get("background", "local")], ""],
                  ["Локальный фон канала" if override else "Локальный фон",
                   local[override or item.get("background", "mean")], ""],
+                 *(_fit_rows(data) if override == "linear" else ()),
                  ["Применённый фон", data["bg"], "CPS"],
                  ["Эталон дрейфа", drift.get(item["kind"], ""), ""],
                  ["Модель дрейфа чувствительности", sensitivity, ""],
@@ -213,7 +220,10 @@ def calculation(a, index, channel, unit="ppm"):
             j, ic = p["j"], p["ic"]
             for k, ch in ((i, ic), (j, c), (j, ic)):
                 if method := local_method(a.items[k], ch):
-                    rows.append(["Локальный фон канала", local[method], f"№{k+1} · {isotope(ch)}"])
+                    label = f"№{k+1} · {isotope(ch)}"
+                    rows.append(["Локальный фон канала", local[method], label])
+                    if method == "linear":
+                        rows.extend(_fit_rows(a.local_stats(k)[ch], label))
             rows.extend([["Внешний эталон", _reference(a, j), ""],
                          ["Внутренний стандарт", isotope(ic), ""],
                          ["Сигнал аналита в паре", p["terms"][0], "CPS"],

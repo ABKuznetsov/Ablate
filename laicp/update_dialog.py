@@ -10,7 +10,7 @@ from launcher.fast_start import sci_root
 
 from . import component_updates as releases, components, folders
 from .controls import button, frame, label, lay, row
-from .core_dialog import CoreDialog, _WORKER
+from .core_dialog import CoreDialog, _WORKER, restart_notice
 
 CACHE = sci_root() / "updates" / "ablate"
 
@@ -133,9 +133,14 @@ class LayerActions:
                 self.manager.change(key[7:], op, path, digest)
 
         def finish(_):
-            self.refresh_layers(key[7:] or None)
-            self.note.setText("Сохраните проект и перезапустите Ablate для смены Shell." if key == "shell"
-                              else "Плагин удалён." if op == "remove" else "Пакет установлен. Проверьте разрешения.")
+            version = self.refresh_layers(key[7:] or None)
+            if key != "shell":
+                self.note.setText("Плагин удалён." if op == "remove" else "Пакет установлен. Проверьте разрешения.")
+            elif version:
+                self.note.setText("Сохраните проект и перезапустите Ablate для смены Shell.")
+                restart_notice(self, "Оболочка Ablate", version, installed=op == "install")
+            else:
+                self.note.setText("Выбрана текущая версия. Перезапуск не требуется.")
         self.start_job(task, finish, "Проверка совместимости и смена версии…")
 
     def revert(self, key, action):
@@ -204,9 +209,11 @@ class ComponentsDialog(LayerActions, CoreDialog):
     def refresh_layers(self, identifier=None):
         installed = self.data["installed"]
         shell = components.state("shell") if installed else None
-        caption = "Shell    " + components.RUNNING.get("shell", releases.app_version())
-        if shell and shell.selected.version != components.RUNNING.get("shell"):
-            caption += "   →   " + shell.selected.version + " после перезапуска"
+        running = components.RUNNING.get("shell", releases.app_version())
+        caption = "Shell    " + running
+        pending = shell.selected.version if shell and shell.selected.version != running else None
+        if pending:
+            caption += "   →   " + pending + " после перезапуска"
         if shell and shell.warning:
             caption += "\n" + shell.warning
         self.shell_version.setText(caption)
@@ -216,6 +223,7 @@ class ComponentsDialog(LayerActions, CoreDialog):
         if shell and shell.previous:
             self.shell_undo.setText("Вернуть " + shell.previous.version)
             self.shell_reset.setVisible(shell.previous != shell.bundled)
+        return pending
 
     def check_shell(self):
         version = components.state("shell").selected.version if self.data["installed"] else releases.app_version()

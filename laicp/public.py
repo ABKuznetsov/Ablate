@@ -65,6 +65,9 @@ def calculate(payload: bytes, params: dict) -> bytes:
         return tables_xlsx(tables)
     if op == "suggest":
         return encode(suggest(json.loads(payload)))
+    if op == "local_background_preview":
+        from .analysis import raw_stats
+        return encode(raw_stats(json.loads(payload), params["item"]))
     a = Analysis(json.loads(payload), params["settings"])
     if op == "series_sheet":
         from .series_results import sheet

@@ -3,11 +3,12 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QCheckBox, QLineEdit, QScrollArea, QWidget
+from PySide6.QtWidgets import QCheckBox, QLineEdit, QMessageBox, QScrollArea, QWidget
 
 from .dialogs import Dialog
 from .controls import button, frame, label, lay, row, shown
 from .core_manager import check, install, reset, rollback, status
+from .language import tr
 
 
 _WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ablate-core")
@@ -19,6 +20,22 @@ def _version(number):
     if not preview:
         return number
     return number + (" · бета" if preview[1] == "b" else " · предварительная")
+
+
+def restart_notice(parent, component, version, *, installed=True):
+    """Acknowledge a verified change without closing the project or nesting the Qt event loop."""
+    box = QMessageBox(parent)
+    box.setObjectName("restartNotice")
+    box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    box.setIcon(QMessageBox.Icon.Information)
+    box.setWindowTitle(tr("Требуется перезапуск Ablate"))
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    action = tr("Обновление установлено") if installed else tr("Версия выбрана")
+    box.setText(f"{action}\n{tr(component)} {version}")
+    box.setInformativeText(tr("Сохраните изменения, закройте и заново откройте Ablate. "
+                              "До перезапуска действует прежняя версия."))
+    box.setStandardButtons(QMessageBox.StandardButton.Ok)
+    box.open()
 
 
 class CoreDialog(Dialog):
@@ -179,6 +196,8 @@ class CoreDialog(Dialog):
                 self.message.setText("Версия выбрана. Открытый проект продолжает работать с текущим ядром."
                                      if self.data["running"] != self.data["selected"] else
                                      "Выбрана текущая версия. Перезапуск не требуется.")
+                if self.data["running"] != self.data["selected"]:
+                    restart_notice(self, "Scientific Core", self.data["selected"], installed=self.operation == "install")
                 self.changed.emit()
             elif result is None:
                 self.message.setText("На PyPI нет более новой версии с выбранными условиями.")

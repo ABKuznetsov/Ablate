@@ -165,7 +165,7 @@ def validate(raw, settings):
         if "local_background" in s:
             local = s["local_background"]
             require(type(local) is dict and all(
-                c in raw["traces"][s["trace"]]["channels"] and method in ("mean", "median")
+                c in raw["traces"][s["trace"]]["channels"] and method in ("mean", "median", "linear")
                 for c, method in local.items()), "Неизвестный метод расчёта фона.")
         require(type(s.get("despike", False)) is bool, "Недопустимый параметр удаления всплесков.")
         threshold = s.get("despike_threshold", DEFAULT_DESPIKE_THRESHOLD)

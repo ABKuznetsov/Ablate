@@ -93,7 +93,8 @@ class Budget:
         if key not in self._data:
             a = self.a
             item, row = a.items[j], a.stats(j)[c]
-            if window == "signal" and (a.settings.get("drift") or saved_baseline(item, c) is not None):
+            if window == "signal" and (a.settings.get("drift") or saved_baseline(item, c) is not None
+                                       or local_method(item, c) == "linear"):
                 values = a.signal(j, c)
             else:
                 values = processed_window(a.trace(j)["channels"][c], item, c, window, row["replaced_indices"])

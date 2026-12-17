@@ -1,11 +1,12 @@
 """Independent, read-only plots with an editable selection of measurements per plot."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
+from math import ceil
 
-from PySide6.QtCore import QEvent, QIODevice, QSaveFile, QSignalBlocker, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QIODevice, QRectF, QSaveFile, QSignalBlocker, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QLineEdit, QListView, QListWidget,
-                               QListWidgetItem, QScrollArea, QSizePolicy, QStyledItemDelegate)
+                               QListWidgetItem, QMenu, QScrollArea, QSizePolicy, QStyledItemDelegate, QWidget)
 
 from . import calibration, folders, units
 from .comparison_data import compare, _display_grid, overlay
@@ -37,6 +38,60 @@ class _CheckRow(QStyledItemDelegate):
         return super().editorEvent(event, model, option, index)
 
 
+def _tile_counts(n, width, height, min_width, min_height):
+    """Fit the largest readable plots and share a short last row across the grid."""
+    width, height = max(1, width), max(1, height)
+    def score(rows):
+        cols = ceil(n / rows)
+        fits = (cols * min_width + (cols-1)*6 <= width and
+                rows * min_height + (rows-1)*6 <= height)
+        return fits, min(width / (cols * 1.35), height / rows), -(rows * cols - n)
+    rows = max(range(1, n + 1), key=score)
+    per_row, extra = divmod(n, rows)
+    return tuple(per_row + (r < extra) for r in range(rows))
+
+
+class _ComparisonPlot(Plot):
+    tiled = False
+    tile_scale = 0
+
+    def _read_options(self, options):
+        super()._read_options(options)
+        self.base_axis = options.get("axis_scale", getattr(self, "base_axis", self._axis_scale))
+        self.base_line = options.get("line_width", getattr(self, "base_line", self._line_width))
+
+    def _size_for_axes(self):
+        if not self.tiled:
+            self._axis_scale, self._line_width = self.base_axis, self.base_line
+            self._space = max(1., self.base_axis)
+            super()._size_for_axes()
+            return
+        # Work from preferences, never from a previous resize. Scaling the
+        # visual elements must not change the trace, zoom or integration.
+        factor = self.tile_scale or max(.75, min(1., self.width() / 480, self.height() / 295))
+        self._axis_scale = max(.75, self.base_axis * factor)
+        self._line_width = self.base_line * factor
+        self._space = max(.8, self._axis_scale)
+        self._left, self._bottom = round(84 * self._space), round(44 * self._space)
+        self._top = round(12 * self._space)
+        self.setMinimumSize(self._left + 92, self._top + self._bottom + 33)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.tiled:
+            self._size_for_axes()
+            self._refresh()
+
+    def set_tiled(self, tiled, scale):
+        if (self.tiled, self.tile_scale) != (tiled, scale):
+            self.tiled, self.tile_scale = tiled, scale
+            self._top = 31
+            self._layer = None
+            self._y_title_rect = QRectF()
+            self._size_for_axes()
+            self._refresh()
+
+
 class _PlotCard(QFrame):
     def __init__(self, dialog, indices, channel, mode, log, average):
         super().__init__()
@@ -47,7 +102,7 @@ class _PlotCard(QFrame):
         self.future = self.report = None
         self.timer = QTimer(self, interval=40)
         self.timer.timeout.connect(self.poll)
-        self.plot = Plot()
+        self.plot = _ComparisonPlot()
         self.plot.intervals_locked = True
         self.title = button("", self.activate, "bar")
         self.title.setCheckable(True)
@@ -64,7 +119,9 @@ class _PlotCard(QFrame):
         self.log.setChecked(log)
         self.log.setToolTip("Логарифмическая шкала скрывает неположительные значения")
         self.remove = button("", lambda: dialog.remove_graph(self), "flat", "trash", "Удалить график")
-        fit = button("", self.plot.reset_zoom, "flat", "fit", "Вписать график")
+        self.fit = button("", self.plot.reset_zoom, "flat", "fit", "Вписать график")
+        self.more = button("…", self.options, "bar", hint="Действия с графиком")
+        self.more.hide()
         self.legend = QListWidget()
         self.legend.setProperty("keepText", True)
         self.legend.setFlow(QListView.LeftToRight)
@@ -75,7 +132,8 @@ class _PlotCard(QFrame):
         self.legend.setFrameShape(QFrame.NoFrame)
         self.legend.setFixedHeight(self.fontMetrics().height() + 26)
         layout = lay(self, 8, 3, True)
-        layout.addWidget(row(self.title, self.channel, self.mode, self.log, fit, self.remove, spacing=4))
+        self.toolbar = row(self.title, self.channel, self.mode, self.log, self.fit, self.remove, self.more, spacing=4)
+        layout.addWidget(self.toolbar)
         layout.addWidget(self.legend)
         layout.addWidget(self.plot, 1)
         self.plot.installEventFilter(self)
@@ -86,6 +144,51 @@ class _PlotCard(QFrame):
         for box in (self.mode, self.channel):
             box.currentIndexChanged.connect(self.configure)
         self.log.toggled.connect(self.toggle_log)
+
+    def options(self):
+        self.activate()
+        menu = QMenu(self)
+        if self.mode.isHidden():
+            modes = menu.addMenu(tr("Вид сигнала"))
+            for i in range(self.mode.count()):
+                action = modes.addAction(self.mode.itemText(i))
+                action.setCheckable(True)
+                action.setChecked(i == self.mode.currentIndex())
+                action.triggered.connect(lambda checked, index=i: self.mode.setCurrentIndex(index))
+        scale = menu.addAction(self.log.text())
+        scale.setCheckable(True)
+        scale.setChecked(self.log.isChecked())
+        scale.triggered.connect(self.log.toggle)
+        menu.addAction(self.fit.toolTip(), self.plot.reset_zoom)
+        menu.addSeparator()
+        delete = menu.addAction(self.remove.toolTip(), self.remove.click)
+        delete.setEnabled(self.remove.isEnabled())
+        menu.popup(self.more.mapToGlobal(self.more.rect().bottomLeft()))
+        menu.aboutToHide.connect(menu.deleteLater)
+
+    def set_tiled(self, enabled):
+        self.plot.set_tiled(enabled, self.dialog.tile_scale.currentData())
+        margin = 3 if enabled else 8
+        self.layout().setContentsMargins(margin, margin, margin, margin)
+        self.mode.setSizePolicy(QSizePolicy.Ignored if enabled else QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.toolbar.layout().setStretch(2, int(enabled))
+        self.compact_controls()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.compact_controls()
+
+    def compact_controls(self):
+        compact = self.plot.tiled
+        narrow = compact and self.width() < 465 * max(1., self.fontMetrics().height() / 16)
+        # Move the mode to the actions menu before its label becomes unreadable.
+        available = self.width() - self.title.sizeHint().width() - self.channel.sizeHint().width()
+        self.mode.setVisible(not narrow or available > self.more.sizeHint().width() + 118)
+        self.more.setVisible(narrow)
+        for widget in (self.log, self.fit, self.remove):
+            widget.setVisible(not narrow)
+        self.legend.setFixedHeight(self.fontMetrics().height() + (8 if compact else 26))
+        self.legend.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff if compact else Qt.ScrollBarAsNeeded)
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.MouseButtonPress:
@@ -187,11 +290,12 @@ class CompareDialog(Dialog):
         body = lay(self, 12, 8, True)
         self.add = button("Добавить график", self.add_graph, "primary", "plus")
         self.origin = combo({"native": "Исходное время", "aligned": "Совместить начало сигнала"})
-        self.layout_mode = combo({"rows": "Друг под другом", "columns": "Рядом"})
+        self.layout_mode = combo({"rows": "Друг под другом", "columns": "Рядом", "tiles": "Плиткой"})
         self.link = QCheckBox("Связать X")
         self.link.setChecked(True)
         self.export = button("Сохранить PNG…", self.save_png, "", "save")
-        body.addWidget(row(self.add, self.origin, self.layout_mode, self.link, None, self.export))
+        self.fit_all = button("Вписать все", self.reset_all, "bar", "fit")
+        body.addWidget(row(self.add, self.origin, self.layout_mode, self.link, self.fit_all, None, self.export))
         side = lay(vertical=True)
         self.average = combo({})
         self.average.setAccessibleName("Усреднение")
@@ -218,12 +322,22 @@ class CompareDialog(Dialog):
         self.copy_button = button("Образцы на все графики", self.copy_samples)
         side.addWidget(self.copy_button)
         side.addWidget(row(label("Усреднение", "sub"), self.average))
+        self.tile_scale = combo({0: "Авто", .75: "75 %", .9: "90 %", 1.: "100 %", 1.15: "115 %"})
+        self.tile_scale.setAccessibleName("Масштаб осей")
+        self.tile_scale.setToolTip("Размер подписей и толщина линий в плитках")
+        self.scale_row = row(label("Масштаб осей", "sub"), self.tile_scale)
+        side.addWidget(self.scale_row)
         self.stack = Panels("compare.stack", vertical=True)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setWidget(self.stack)
         self.scroll.setMinimumWidth(280)
+        self.tiles = QWidget(self)
+        self.tiles.hide()
+        self.tile_box = lay(self.tiles, spacing=6, vertical=True)
+        self.tile_rows = []
+        self.scroll.viewport().installEventFilter(self)
         body.addWidget(split("compare.main", [side, self.scroll], [310, 860], stretch=1), 1)
         self.status = label("", "sub", True)
         self.status.setProperty("keepText", True)
@@ -239,6 +353,7 @@ class CompareDialog(Dialog):
             self.origin.setCurrentIndex(saved["origin"])
             self.link.setChecked(saved["linked"])
             self.layout_mode.setCurrentIndex(saved["layout"])
+            self.tile_scale.setCurrentIndex(saved.get("tile_scale", 0))
             self._colors = saved["colors"].copy()
             for spec in saved["graphs"]:
                 self.create(*spec)
@@ -256,6 +371,7 @@ class CompareDialog(Dialog):
         self.origin.currentIndexChanged.connect(self.reload)
         self.link.toggled.connect(self.toggle_link)
         self.layout_mode.currentIndexChanged.connect(self.arrange)
+        self.tile_scale.currentIndexChanged.connect(self.scale_tiles)
         self.finished.connect(self.finish)
 
     def bind(self):
@@ -337,8 +453,9 @@ class CompareDialog(Dialog):
             mode = "raw"
         card = _PlotCard(self, ids, channel, mode, log, average)
         self.cards.append(card)
-        self.stack.addWidget(card)
-        card.show()
+        if self.layout_mode.currentData() != "tiles":
+            self.stack.addWidget(card)
+            card.show()
         self.activate(card)
         self.arrange()
         card.load()
@@ -364,6 +481,55 @@ class CompareDialog(Dialog):
         self.activate(self.cards[min(i, len(self.cards)-1)] if self.active is card else self.active)
         self.arrange()
 
+    def eventFilter(self, obj, event):
+        if (event.type() == QEvent.Resize and hasattr(self, "scroll") and obj is self.scroll.viewport()
+                and self.scroll.widget() is self.tiles and self.cards):
+            self.arrange_tiles()
+        return super().eventFilter(obj, event)
+
+    def reset_all(self):
+        self.zoom = None
+        for card in self.cards:
+            with QSignalBlocker(card.plot):
+                card.plot.reset_zoom()
+
+    def scale_tiles(self):
+        if self.layout_mode.currentData() == "tiles":
+            for card in self.cards:
+                card.plot.set_tiled(True, self.tile_scale.currentData())
+            self.arrange_tiles()
+
+    def arrange_tiles(self):
+        area = self.scroll.maximumViewportSize()
+        # The compact controls depend on font, language and DPI. Do not
+        # prefer a wider grid that forces a scrollbar when another fits.
+        card = self.cards[-1]
+        widgets = (card.title, card.channel, card.more)
+        width = 16 + sum(w.minimumSizeHint().width() for w in widgets)
+        height = 22 + card.fontMetrics().height() + max(w.minimumSizeHint().height() for w in widgets)
+        scale = max(.8, card.plot.base_axis * (self.tile_scale.currentData() or .75))
+        counts = _tile_counts(len(self.cards), area.width(), area.height(),
+                              max(width, round(84 * scale) + 100), height + round(56 * scale) + 33)
+        if tuple(map(len, self.tile_rows)) == counts and all(
+                c.parentWidget() is self.tiles for c in self.cards):
+            return
+        while self.tile_box.count():
+            line = self.tile_box.takeAt(0).layout()
+            while line.count():
+                line.takeAt(0)
+            line.deleteLater()
+        self.tile_rows = []
+        start = 0
+        for count in counts:
+            line = lay(spacing=6)
+            self.tile_box.addLayout(line, 1)
+            cards = self.cards[start:start+count]
+            self.tile_rows.append(cards)
+            for card in cards:
+                line.addWidget(card, 1)
+                card.show()
+            start += count
+
     def arrange(self):
         multiple = len(self.cards) > 1
         self.link.setEnabled(multiple)
@@ -372,6 +538,25 @@ class CompareDialog(Dialog):
         for card in self.cards:
             card.remove.setEnabled(multiple)
         layout = self.layout_mode.currentData()
+        tiled = layout == "tiles"
+        self.scale_row.setVisible(tiled)
+        target = self.tiles if tiled else self.stack
+        if self.scroll.widget() is not target:
+            old = self.scroll.takeWidget()
+            old.hide()
+            old.setParent(self)
+            self.scroll.setWidget(target)
+            target.show()
+        for card in self.cards:
+            card.set_tiled(tiled)
+        if tiled:
+            self.arrange_tiles()
+            return
+        self.tile_rows = []
+        for card in self.cards:
+            if card.parentWidget() is not self.stack:
+                self.stack.addWidget(card)
+                card.show()
         self.stack.setOrientation(Qt.Vertical if layout == "rows" else Qt.Horizontal)
         self.stack.key = f"panels/v1/compare.stack/{layout}/{len(self.cards)}"
         self.stack.setMinimumSize(0, 0)
@@ -514,21 +699,29 @@ class CompareDialog(Dialog):
         self.owner._comparison_state = dict(project=self.project, colors=self._colors.copy(),
                                             graphs=[c.spec() for c in self.cards], active=self.cards.index(self.active),
                                             origin=self.origin.currentIndex(), linked=self.link.isChecked(),
-                                            layout=self.layout_mode.currentIndex())
+                                            tile_scale=self.tile_scale.currentIndex(), layout=self.layout_mode.currentIndex())
 
     def snapshot(self):
         if not self.export.isEnabled():
             raise ValueError("Нет данных для выбранных каналов.")
-        horizontal = self.stack.orientation() == Qt.Horizontal
-        widths, heights = zip(*(c.plot.snapshot_size() for c in self.cards))
-        width, height = (sum(widths), max(heights)) if horizontal else (max(widths), sum(heights))
+        rows = self.tile_rows or ([self.cards] if self.stack.orientation() == Qt.Horizontal else [[c] for c in self.cards])
+        offsets = {}
+        width = height = 0
+        for row_cards in rows:
+            x = row_height = 0
+            for card in row_cards:
+                offsets[card] = x, height
+                w, h = card.plot.snapshot_size()
+                x += w
+                row_height = max(row_height, h)
+            width = max(width, x)
+            height += row_height
         if width * height > 50_000_000:
             raise ValueError("Слишком большой рисунок. Уменьшите окно или число графиков.")
         result = QImage(width, height, QImage.Format_RGB32)
         if result.isNull():
             raise ValueError("Недостаточно памяти для снимка графика.")
         result.fill(Qt.white)
-        offset = 0
         with QPainter(result) as painter:
             for card in self.cards:
                 title = card.channel.currentText() + "  ·  " + card.mode.currentText()
@@ -537,8 +730,7 @@ class CompareDialog(Dialog):
                 if self.a.raw.get("demo"):
                     title += "  ·  DEMO"
                 image = card.plot.snapshot(title)
-                painter.drawImage(offset if horizontal else 0, 0 if horizontal else offset, image)
-                offset += image.width() if horizontal else image.height()
+                painter.drawImage(*offsets[card], image)
         return result
 
     def save_png(self):
