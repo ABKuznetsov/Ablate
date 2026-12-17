@@ -5,9 +5,20 @@ from statistics import stdev
 
 from . import calibration as cal
 from . import reduction
-from .analysis import active_stages, background_off, processed_window, saved_baseline
+from .analysis import active_stages, background_off, local_method, processed_window, saved_baseline
 from .series import require
 from .standards import matched_key, reference_id
+
+
+def local_mean(a, i, channel):
+    """Whether subtraction actually uses this channel's arithmetic window mean."""
+    item = a.items[i]
+    method = local_method(item, channel)
+    if method:
+        return method == "mean"
+    return (a.settings.get("drift", {}).get("background", "local") == "local"
+            and item.get("background", "mean") == "mean"
+            and "background" not in active_stages(item, channel))
 
 
 def _identity(a, j):
@@ -116,10 +127,8 @@ class Budget:
         warnings = []
         parts = []
         for k in (i, j):
-            item = a.items[k]
             parts.append(ppm * self._relative(k, c, ic, "signal"))
-            local = (drift.get("background", "local") == "local" and item.get("background", "mean") == "mean"
-                     and not any("background" in active_stages(item, ch) for ch in (c, ic)))
+            local = all(local_mean(a, k, ch) for ch in (c, ic))
             parts.append(ppm * self._relative(k, c, ic, "bg") if local else None)
         if None in parts:
             warnings.append("Модель фона принята фиксированной.")

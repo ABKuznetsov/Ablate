@@ -62,6 +62,13 @@ class AnalysisDialog(Dialog):
                 box.currentIndexChanged.connect(self.draw)
             bar.addWidget(self.separate)
             self.separate.toggled.connect(self.draw)
+        else:
+            self._fft_chart = None
+            self.frequency_range = combo({"15": "0–15 Гц", "full": "Весь спектр"})
+            self.frequency_range.setAccessibleName("Диапазон частот")
+            self.frequency_range.setToolTip("В CSV сохраняется весь спектр до предела Найквиста.")
+            self.frequency_range.currentIndexChanged.connect(self._change_frequency_range)
+            bar.addWidget(self.frequency_range)
         bar.addWidget(self.log)
         bar.addStretch()
         bar.addWidget(button("", lambda: self.plot.zoom(0.67), "flat", "minus", "Уменьшить"))
@@ -118,7 +125,7 @@ class AnalysisDialog(Dialog):
         root.addWidget(split("analysis." + mode, [chart, details],
                              [420, 108 if self.profile else 172], vertical=True), 1)
         csv_hint = ("Профиль всех каналов с выбранным усреднением" if self.profile
-                    else "Спектр выбранного канала")
+                    else "В CSV сохраняется весь спектр до предела Найквиста.")
         self.csv_button = button("CSV", self.save_csv, symbol="download", hint=csv_hint)
         self.png_button = button("PNG", self.save_png, symbol="image", hint="Снимок текущего вида графика")
         root.addWidget(row(self.csv_button, self.png_button, None, button("Закрыть", self.accept)))
@@ -200,10 +207,15 @@ class AnalysisDialog(Dialog):
                 self.apply_button.setEnabled(False)
             else:
                 self.calc_text.clear()
+                self.frequency_range.setEnabled(False)
+                self._fft_chart = None
                 if self.trial is not None:
                     self.trial.setEnabled(False)
             return
         missing = chart.pop("missing", [])
+        if not self.profile:
+            self.frequency_range.setEnabled(not chart["error"])
+            chart["fft_limit"] = self._frequency_limit()
         self.plot.set_data(colors=self.owner.colors, **chart)
         self.png_button.setEnabled(not chart["error"])
         self.csv_button.setEnabled(self.profile or not chart["error"])
@@ -220,6 +232,15 @@ class AnalysisDialog(Dialog):
             self.plot_info.setText(info)
         else:
             self._fft_info(chart)
+
+    def _frequency_limit(self):
+        return 15.0 if self.frequency_range.currentData() == "15" else None
+
+    def _change_frequency_range(self):
+        if self._fft_chart and not self._fft_chart["error"]:
+            self._fft_chart["fft_limit"] = self._frequency_limit()
+            self.plot.set_data(colors=self.owner.colors, **self._fft_chart)
+            self._fft_preview()
 
     def _fft_info(self, chart):
         self._fft_chart = chart
@@ -240,15 +261,17 @@ class AnalysisDialog(Dialog):
 
     def _fft_preview(self):
         # Only the guide lines depend on a trial frequency. Reuse the measured spectrum.
-        f = self._fft_data
-        if f["error"]:
+        if not self._fft_chart or self._fft_chart["error"]:
             return
+        f = self._fft_data
         laser = self.item.get("laser")
         positions = f["harmonics"]
         text = (f"N = {f['n']}   ·   Максимум {shown(f['peak'])} Гц   ·   fs/N = {shown(f['resolution'], 4)} Гц"
                 f"   ·   Отклонение шага {shown(f['jitter']*100, 4)} %   ·   Линейный тренд удалён   ·   Окно Ханна")
-        note = ("При равномерной записи частоты выше fs/2 неотличимы от более низких. Частоту канала "
-                "задаёт полный цикл опроса. 1/dwell учитывает лишь время накопления на канале.")
+        note = ("Частоты выше fs/2 накладываются на более низкие. Для 15 Гц нужен шаг канала "
+                "меньше 33,33 мс (fs > 30 Гц). 1/dwell не учитывает весь цикл опроса.")
+        if f["nyquist"] > 15 and self._frequency_limit():
+            note = "Для частот выше 15 Гц выберите «Весь спектр»."
         if self.trial is not None:
             try:
                 laser = number(self.trial)

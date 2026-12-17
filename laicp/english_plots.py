@@ -1,5 +1,56 @@
 """Plot layouts, linked views, references and gallery controls."""
 EN = {
+    "Сравнить…": "Compare…",
+    "Открыть сравнение графиков и образцов": "Compare plots and samples",
+    "Вид сигнала": "Signal type",
+    "100 % — максимум в интервале сигнала после исключения отмеченных отсчётов и усреднения.":
+        "100% is the signal interval maximum after masking and optional averaging.",
+    "1 период лазера": "1 laser period",
+    "3 периода лазера": "3 laser periods",
+    "5 периодов лазера": "5 laser periods",
+    "10 периодов лазера": "10 laser periods",
+    "Добавить график": "Add plot",
+    "Удалить график": "Remove plot",
+    "График": "Plot",
+    "Связать X": "Link X",
+    "Друг под другом": "Stacked",
+    "Рядом": "Side by side",
+    "Сохранить PNG…": "Save PNG…",
+    "Из выделения": "From selection",
+    "Добавить выделенные в проекте": "Add the measurements selected in the project",
+    "Образцы на все графики": "Use samples on all plots",
+    "Снять": "Clear",
+    "Выберите образцы слева.": "Select samples on the left.",
+    "Подготовка графика…": "Preparing plot…",
+    "Слишком большой рисунок. Уменьшите окно или число графиков.":
+        "Image too large. Reduce the window size or the number of plots.",
+    "Время от начала сигнала, с (холостые — от начала записи)":
+        "Time from signal onset, s (blanks from start of acquisition)",
+    "Время от начала записи, с": "Time from start of acquisition, s",
+    "Проверьте шкалу времени и длину сигнала.": "Check the time scale and signal length.",
+    "Неизвестный вид графика.": "Unknown plot type.",
+    "Неверный номер измерения.": "Invalid measurement number.",
+    "Нет данных. Проверьте калибровку.": "No data. Check the calibration.",
+    "Для концентраций выберите усреднение по периодам лазера.":
+        "For concentrations, average over laser periods.",
+    "Новых": "New",
+    "Обновлений": "Updates",
+    "Новые плагины и обновления…": "New plugins and updates…",
+    "Выбрать плагины…": "Choose plugins…",
+    "Плагины…": "Plugins…",
+    "Выберите пакеты для установки в центре плагинов.": "Choose which packages to install in Plugin Center.",
+    "Установлена более новая версия плагина. Для возврата используйте откат.":
+        "A newer plugin version is installed. Use rollback to restore the previous version.",
+    "0–15 Гц": "0–15 Hz",
+    "Весь спектр": "Full spectrum",
+    "Диапазон частот": "Frequency range",
+    "Выше предела Найквиста": "Above the Nyquist limit",
+    "В CSV сохраняется весь спектр до предела Найквиста.": "CSV includes the full spectrum up to the Nyquist limit.",
+    "Частоты выше fs/2 накладываются на более низкие. Для 15 Гц нужен шаг канала меньше 33,33 мс (fs > 30 Гц). "
+    "1/dwell не учитывает весь цикл опроса.":
+        "Frequencies above fs/2 alias to lower frequencies. Measuring 15 Hz requires a channel interval below "
+        "33.33 ms (fs > 30 Hz). 1/dwell excludes the rest of the scan cycle.",
+    "Для частот выше 15 Гц выберите «Весь спектр».": "To view frequencies above 15 Hz, select “Full spectrum”.",
     "Использовано пар": "Pairs used",
     "не задано": "unspecified",
     "материал не указан": "no material specified",

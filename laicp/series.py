@@ -162,6 +162,11 @@ def validate(raw, settings):
         require(type(s.get("included", True)) is bool, "Некорректный признак включения в сводку.")
         background, periods = s.get("background", "mean"), s.get("periods", 0)
         require(type(background) is str and background in ("mean", "median", "off"), "Неизвестный метод расчёта фона.")
+        if "local_background" in s:
+            local = s["local_background"]
+            require(type(local) is dict and all(
+                c in raw["traces"][s["trace"]]["channels"] and method in ("mean", "median")
+                for c, method in local.items()), "Неизвестный метод расчёта фона.")
         require(type(s.get("despike", False)) is bool, "Недопустимый параметр удаления всплесков.")
         threshold = s.get("despike_threshold", DEFAULT_DESPIKE_THRESHOLD)
         require(type(threshold) is int and threshold in DESPIKE_THRESHOLDS,

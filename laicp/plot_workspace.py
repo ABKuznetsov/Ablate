@@ -2,8 +2,8 @@
 from dataclasses import replace
 
 from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtGui import QImage, QPainter
-from PySide6.QtWidgets import QCheckBox, QMenu, QScrollArea, QWidget
+from PySide6.QtGui import QAction, QImage, QPainter
+from PySide6.QtWidgets import QCheckBox, QScrollArea, QWidget
 
 from .controls import button, combo, label, lay, row
 from .dialogs import Dialog
@@ -35,8 +35,12 @@ def add_plot_menu(owner, menu):
     add("Закрепить для сравнения", lambda w: w.pin())
     add("Закрепить медиану группы", lambda w: w.pin(True))
     add("Снять закрепление", lambda w: w.unpin())
-    add("Блокировка масштаба X", lambda w: w.lock_x.toggle())
-    add("Блокировка масштаба Y", lambda w: w.lock_y.toggle())
+    owner.axis_locks = []
+    for axis in ("X", "Y"):
+        action = sub.addAction("Блокировка масштаба " + axis)
+        action.setCheckable(True)
+        action.setProperty("commandKey", "lock:" + axis)
+        owner.axis_locks.append(action)
 
 
 def _compact(box, title, size=6):
@@ -133,27 +137,14 @@ class PlotWorkspace(QWidget):
         self._count = 1
         self._detached = None
         self._tab = -1
-        self.layout_box = _compact(combo(LAYOUTS), "Количество графиков", 8)
-        self.layout_box.currentIndexChanged.connect(lambda: self.set_count(self.layout_box.currentData()))
+        self.layout_count = 1
         self.gallery_button = button("Галерея", lambda: self.show_gallery(not self._gallery), "flat", "panels")
-        self.pin_button = button("Закрепить", lambda: self.unpin() if self._pinned else self.pin(),
-                                 "flat", "ref", "Закрепить для сравнения")
-        self.pin_button.setCheckable(True)
-        self.pin_more = button("", lambda: None, "tiny", "down", "Выбрать способ сравнения")
-        menu = QMenu(self.pin_more)
-        menu.addAction("Закрепить для сравнения", lambda: self.pin())
-        menu.addAction("Закрепить медиану группы", lambda: self.pin(True))
-        menu.addAction("Снять закрепление", self.unpin)
-        self.pin_more.setMenu(menu)
-        self.lock_x, self.lock_y = QCheckBox("X"), QCheckBox("Y")
-        for box, name in ((self.lock_x, "Блокировка масштаба X"), (self.lock_y, "Блокировка масштаба Y")):
-            box.setAccessibleName(name)
-            box.setToolTip(name)
-            box.toggled.connect(self._lock)
-        self.external = button("↗", self.detach, "tiny", hint="Отдельное окно сигнала")
-        self.signal_tools = row(self.layout_box, self.pin_button, self.pin_more, spacing=3)
-        self.scale_tools = row(label("Фиксировать", "sub"), self.lock_x, self.lock_y, spacing=4)
-        self.toolbar = row(self.gallery_button, self.signal_tools, None, self.scale_tools, self.external, spacing=5)
+        self.gallery_button.setParent(self)
+        self.gallery_button.hide()
+        self.lock_x, self.lock_y = getattr(owner, "axis_locks", ()) or (QAction(self), QAction(self))
+        for action in (self.lock_x, self.lock_y):
+            action.setCheckable(True)
+            action.toggled.connect(self._lock)
         self.note = label("", "sub", True)
         self.note.setProperty("keepText", True)
         self.note.hide()
@@ -170,7 +161,6 @@ class PlotWorkspace(QWidget):
         self.panels[0].hide()
         self.bottom.hide()
         layout = lay(self, 0, 4, True)
-        layout.addWidget(self.toolbar)
         layout.addWidget(self.note)
         layout.addWidget(self.grid, 1)
         layout.addWidget(self.gallery, 1)
@@ -204,7 +194,6 @@ class PlotWorkspace(QWidget):
         self._gallery = False
         self.gallery.clear()
         self.gallery.canvas.current = -1
-        self.pin_button.setChecked(False)
         self.note.hide()
         self.lock_x.setChecked(False)
         self.lock_y.setChecked(False)
@@ -224,14 +213,9 @@ class PlotWorkspace(QWidget):
         gallery = tab == 0 and self._gallery
         full = tab == 1 and w.mode.currentData() in FULL_SIGNAL_STAGES
         editable = full and not w.separate.isChecked() and not w.heatmap.isChecked()
-        self._count = self.layout_box.currentData() if editable else 1
+        self._count = self.layout_count if editable else 1
         self.gallery_button.setVisible(tab == 0)
         self.gallery_button.setText(tr("Временная шкала" if gallery else "Галерея"))
-        self.signal_tools.setVisible(tab == 1)
-        self.layout_box.setEnabled(editable)
-        self.pin_button.setEnabled(editable or bool(self._pinned))
-        self.pin_more.setEnabled(editable)
-        self.scale_tools.setVisible(not gallery)
         self.lock_y.setEnabled(not w.separate.isChecked() and not w.heatmap.isChecked())
         self.note.setVisible(bool(self._pinned) and tab == 1)
         if not editable and self._pinned:
@@ -300,8 +284,7 @@ class PlotWorkspace(QWidget):
     def set_count(self, count):
         if count not in LAYOUTS:
             return
-        with QSignalBlocker(self.layout_box):
-            self.layout_box.setCurrentIndex(self.layout_box.findData(count))
+        self.layout_count = count
         self._signal()
         self.owner.view_change()
 
@@ -331,17 +314,14 @@ class PlotWorkspace(QWidget):
                     ids.setdefault(item["trace"], i)
             indices = list(ids.values())
             if len(indices) < 2:
-                self.pin_button.setChecked(bool(self._pinned))
                 w.message("Для медианы нужны два разных включённых измерения одного типа и роли.")
                 return
         self._pinned = tuple(indices)
         self._identity = tuple(item["trace"] for item in w.a.items)
-        self.pin_button.setChecked(True)
         w.draw()
 
     def unpin(self):
         self._pinned = ()
-        self.pin_button.setChecked(False)
         self.note.hide()
         self.owner.plot.set_reference(None)
 
@@ -414,16 +394,16 @@ class PlotWorkspace(QWidget):
         return out
 
     def state(self):
-        return dict(count=self.layout_box.currentData(), gallery=self._gallery,
+        return dict(count=self.layout_count, gallery=self._gallery,
                     scale=self.gallery.scale.currentData(), panels=[p.state() for p in self.panels])
 
     def restore(self, state):
         if not isinstance(state, dict):
             return
         count, scale = state.get("count"), state.get("scale")
-        with QSignalBlocker(self.layout_box), QSignalBlocker(self.gallery.scale):
+        with QSignalBlocker(self.gallery.scale):
             if type(count) is int and count in LAYOUTS:
-                self.layout_box.setCurrentIndex(self.layout_box.findData(count))
+                self.layout_count = count
             if isinstance(scale, str) and scale in SCALES:
                 self.gallery.scale.setCurrentIndex(self.gallery.scale.findData(scale))
         self._gallery = state.get("gallery") is True

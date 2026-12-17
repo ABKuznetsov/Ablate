@@ -204,6 +204,8 @@ def preview(a, doc, indices=None, manager=None, *, confirmed=False, progress=Non
                 item["despike_threshold"] = doc["despike"]["threshold"]
         if doc["background"]["mode"] in ("mean", "median", "off"):
             item["background"] = doc["background"]["mode"]
+            if item["background"] == "off":
+                item.pop("local_background", None)
         for channel in trace["channels"]:
             check()
             if len(keep) < 2:

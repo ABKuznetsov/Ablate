@@ -125,6 +125,9 @@ class StandardEditor(QWidget):
         self.add = button("Добавить", self.add_row, symbol="plus")
         self.remove = button("Убрать", self.remove_row, symbol="minus")
         body.addWidget(row(self.summary, None, self.series_button, self.add, self.remove))
+        self.missing = label("", "sub", True)
+        self.missing.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        body.addWidget(self.missing)
         self.grid = table(["Элемент / изотоп", "Содержание, ppm", "Неопределённость", "Каналы серии", "Статус"],
                           "standard-editor", (135, 125, 140, 110, 110))
         self.grid.setProperty("translateStatusColumns", [4])
@@ -165,7 +168,7 @@ class StandardEditor(QWidget):
     def set_record(self, record: dict, channels: list[str]):
         self._base = deepcopy(record)
         self._channels = list(dict.fromkeys(channels))
-        self.series_button.setVisible(not record)
+        self.series_button.setVisible(bool(self._channels))
         for field in (self.file_label, self.origin, self.file_details):
             field.setVisible(bool(record))
         for name, field in (("name", self.name), ("matrix", self.matrix),
@@ -226,7 +229,7 @@ class StandardEditor(QWidget):
     def fill_channels(self):
         keys = {k: v for k, v, _ in self._rows() if k}
         missing = self._missing_elements(keys)
-        if self._base or not missing:
+        if not missing:
             return
         first = self.grid.rowCount()
         with QSignalBlocker(self.grid):
@@ -306,14 +309,23 @@ class StandardEditor(QWidget):
         matches = {}
         values = {k: v for k, v, _ in rows if k and v is not None and 0 < v <= 1e6}
         keys = {k: v for k, v, _ in rows if k}
-        self.series_button.setEnabled(not self._base and bool(self._missing_elements(keys)))
+        self.series_button.setEnabled(bool(self._missing_elements(keys)))
+        missing = []
         for channel in self._channels:
-            key = matched_key(values, channel) or matched_key(keys, channel)
+            key = matched_key(values, channel)
+            if not key:
+                # Show what a draft row would cover without counting its empty cell.
+                missing.append(channel)
+                key = matched_key(keys, channel)
             if key:
                 matches.setdefault(key, []).append(channel)
-        count = sum(map(len, matches.values()))
-        self.summary.setText(f"Состав · {len(rows)}     Каналы · {count} из {len(self._channels)}"
-                             if self._base else f"Заполнено · {len(values)} из {len(rows)}")
+        count = len(self._channels) - len(missing)
+        summary = (f"Состав · {len(values)}" if self._base else f"Заполнено · {len(values)} из {len(rows)}")
+        if self._channels:
+            summary += f"     Каналы · {count} из {len(self._channels)}"
+        self.summary.setText(summary)
+        self.missing.setText("Нет значений · " + ", ".join(map(isotope, missing)) if missing else "")
+        self.missing.setVisible(bool(missing))
         with QSignalBlocker(self.grid):
             for r, (key, amount, uncertainty) in enumerate(rows):
                 self.grid.item(r, 0).setData(Qt.AccessibleTextRole, isotope(key) if key else "")
@@ -333,6 +345,12 @@ class StandardEditor(QWidget):
         lost = len(self._base.get("uncertainty", {})) - sum(u is not None for _, _, u in rows)
         if lost:
             self.warning.setText(f"При сохранении исходная неопределённость исчезнет. Затронуто строк — {lost}.")
+        elif missing and self._base and self.series_button.isEnabled():
+            self.warning.setText("«Каналы серии» добавит недостающие элементы. Сохраните дополнения "
+                                 "в своей копии. Пустые строки шаблона пропускаются.")
+        elif missing and self._base:
+            self.warning.setText("Заполните нужные строки и сохраните свою копию. "
+                                 "Пустые строки шаблона пропускаются.")
         elif not self._base and self._channels:
             self.warning.setText("«Каналы серии» добавит по строке на элемент. Пустые значения шаблона "
                                  "пропускаются. Для отдельного изотопа укажите массу, например ⁵⁷Fe.")
@@ -354,7 +372,12 @@ class StandardEditor(QWidget):
 
     def _state(self):
         return (self.name.text(), self.matrix.text(), self.source.text(), self._notes_text(),
-                tuple((k, v, u, self._details(r, k, v)) for r, (k, v, u) in enumerate(self._rows())))
+                tuple((k, v, u, self._details(r, k, v)) for r, (k, v, u) in enumerate(self._rows())
+                      if not self._empty_template(r)))
+
+    def _empty_template(self, r):
+        amount = self.grid.item(r, 1)
+        return bool(amount.data(Qt.ItemDataRole.UserRole)) and not amount.text().strip()
 
     @property
     def dirty(self) -> bool:
@@ -371,8 +394,7 @@ class StandardEditor(QWidget):
         if not result["name"]:
             raise ValueError("Укажите название стандарта.")
         for n, (key, value, error) in enumerate(self._rows(), 1):
-            amount = self.grid.item(n - 1, 1)
-            if amount.data(Qt.ItemDataRole.UserRole) and not amount.text().strip():
+            if self._empty_template(n - 1):
                 continue
             if not key:
                 raise ValueError(f"Строка {n}. Укажите элемент или изотоп, например Fe или ⁵⁷Fe.")

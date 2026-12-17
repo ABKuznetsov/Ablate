@@ -73,7 +73,7 @@ def _reference_check(a):
             return ("missing", "Проверьте канал и содержание ВС в эталоне для " + isotope(c),
                     "Check the IS channel and reference value for " + isotope(c))
         if auto:
-            return "warn", "Проверьте автопривязку", "Review automatic reference assignment"
+            return "warn", "Автопривязка действует · список не закреплён", "Auto-assigned · list not pinned"
         return None
 
     return check
@@ -83,7 +83,11 @@ def _incomplete(detail, values):
     missing = detail["missing"]
     suffix = " · " + _names(missing)
     state = "warn" if detail["state"] == "partial" else "missing"
+    count = f"{len(detail['required'])-len(missing)}/{len(detail['required'])}"
     for c in missing:
+        if reason := detail.get("reasons", {}).get(c):
+            if reason == "Сигнал ≤ фона":
+                return state, f"Готово {count} · {isotope(c)} ≤ фона", f"{count} calculated · {isotope(c)} ≤ background"
         row = values.get(c, {})
         if not row.get("gain_ok", True):
             return state, "Недоступна поправка дрейфа · " + isotope(c), "Drift correction unavailable · " + isotope(c)
@@ -129,7 +133,7 @@ def _quantitative(a, review, samples, index, rows):
         if issue:
             external[i] = issue
         if review and i in review.stale:
-            results[i] = "warn", "После изменений нужен пересчёт", "Recalculate after edits"
+            results[i] = "warn", "Нужен пересчёт серии", "Recalculate the series"
             continue
         if review and i in review.failed:
             results[i] = "missing", "Ошибка расчёта", "Calculation failed"
@@ -145,7 +149,7 @@ def _quantitative(a, review, samples, index, rows):
                 ppm = values.get(c, {}).get("ppm")
                 if c in targets and ppm is not None and any(ppm < rule.get(k, 0) for k in ("lod", "loq", "reporting")):
                     flags.add(i)
-        if detail and detail["warnings"]:
+        if detail and (detail["warnings"] or detail.get("background_notes")):
             flags.add(i)
         blocker = next((issues[i] for issues in (method, external, internal)
                         if i in issues and issues[i][0] == "missing"), None)
@@ -207,7 +211,7 @@ def inspect(a, review, kind, *, index=None, rows=None):
         if a.settings.get("protocol"):
             out["method"] = _step("ok", "В проекте есть протокол обработки", "Processing protocol recorded")
         else:
-            out["method"] = _step("todo", "Проверьте текущие настройки", "Review the current settings")
+            out["method"] = _step("todo", "Текущие настройки · протокол не сохранён", "Current settings · no saved protocol")
     profiles = [i for i in samples if a.items[i]["kind"] == "profile"]
     unknown = [i for i in profiles if not positive(a.items[i].get("speed"))]
     if not profiles:

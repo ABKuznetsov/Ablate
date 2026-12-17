@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QPlainTextEdit, QProgressBar
 
 from .dialogs import Dialog
+from .language import tr
 from . import CORE_VERSION, component_updates, components, core_manager, startup_updates, update_dialog
 from .controls import button, label, lay, row
 from .core_dialog import _WORKER, _version
@@ -58,8 +59,8 @@ def check_now(owner, source):
     notice.show()
 
 
-def offer_updates(owner, shell, core, core_notes="", *, app=None):
-    if not any((shell, core, app)) or owner._update_notice is not None or owner._core_dialog is not None:
+def offer_updates(owner, shell, core, core_notes="", *, app=None, plugins=()):
+    if not any((shell, core, app, plugins)) or owner._update_notice is not None or owner._core_dialog is not None:
         return
     notice = UpdateNotice(owner)
     notice.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
@@ -70,6 +71,8 @@ def offer_updates(owner, shell, core, core_notes="", *, app=None):
     if app is not None:
         # Accepting an installer closes the workbench. Offer the Core first.
         notice.pending.append(("app", app, app.summary))
+    if plugins:
+        notice.pending.append(("plugins", plugins, ""))
     notice.advance()
     notice.show()
 
@@ -153,6 +156,26 @@ class UpdateNotice(Dialog):
 
     def _offer(self, source, release, notes):
         self.source, self.release = source, release
+        if source == "plugins":
+            self.title.setText(tr("Новые плагины и обновления"))
+            new = sum(not offer.current for offer in release)
+            self.version.setText(f"{tr('Новых')}  {new}    ·    {tr('Обновлений')}  {len(release)-new}")
+            self.version.show()
+            lines = []
+            for offer in release:
+                before = offer.current + " → " if offer.current else tr("Новый") + "  ·  "
+                lines.append(f"{offer.title}   {before}{offer.asset.version}")
+            self.notes.setPlainText("\n".join(lines))
+            self.notes.show()
+            self.progress.hide()
+            self.message.setText(tr("Выберите пакеты для установки в центре плагинов."))
+            self.later.setText(tr("Позже"))
+            self.later.setEnabled(True)
+            self.install_button.setText(tr("Выбрать плагины…"))
+            self.install_button.show()
+            self.later.setFocus()
+            self.resize_default(520, 285)
+            return
         self.title.setText(_TITLES[source])
         current = CORE_VERSION if source == "core" else components.RUNNING.get(source)
         if not current:
@@ -184,6 +207,10 @@ class UpdateNotice(Dialog):
 
     def install(self):
         if self.future is not None or self.release is None or self.install_button.isHidden():
+            return
+        if self.source == "plugins":
+            self.accept()
+            self.owner.show_plugin_updates(self.release)
             return
         self.installing = True
         self._status("Загружаем и проверяем пакет. Дождитесь завершения установки.", working=True)

@@ -126,9 +126,19 @@ def background_off(item, channel):
     return item.get("background") == "off" and "background" not in active_stages(item, channel)
 
 
+def local_method(item, c):
+    """Return only an active per-channel choice, not the native default for an anchor."""
+    method = item.get("local_background", {}).get(c)
+    if method and item.get("background") != "off" and "background" not in active_stages(item, c):
+        return method
+    return None
+
+
 def set_background(item, mode):
     """An explicit bypass removes active background overrides, preserving filters."""
     item["background"] = mode
+    if mode == "off":
+        item.pop("local_background", None)
     if mode == "off" and item.get("extensions"):
         for channel in list(item["extensions"]):
             stages = active_stages(item, channel)
@@ -156,7 +166,6 @@ def processed_window(values, item, channel, key, indices):
 def raw_stats(trace, item):
     result = {}
     dwells = trace.get("metadata", {}).get("dwell_s")
-    background = median if item.get("background", "mean") == "median" else fmean
     threshold = item.get("despike_threshold", DEFAULT_DESPIKE_THRESHOLD)
     for c, values in trace["channels"].items():
         stages = active_stages(item, c)
@@ -177,6 +186,7 @@ def raw_stats(trace, item):
             require(len(data) >= 2, f"{c} · Оставьте минимум два отсчёта сигнала после исключений.")
         mean = fmean(data)
         model = stages.get("background", {}).get("model")
+        local = local_method(item, c)
         if background_off(item, c):
             blank, net, sd = None, mean, stdev(data)
         elif model is not None:
@@ -187,11 +197,14 @@ def raw_stats(trace, item):
             residuals = [v-b for v, b in zip(data, baseline, strict=True)]
             net, sd = fmean(residuals), stdev(residuals)
         else:
+            background = median if (local or item.get("background")) == "median" else fmean
             blank = stages["background"]["value"] if "background" in stages else background(bg_data)
             net, sd = mean - blank, stdev(data)
         result[c] = dict(bg=blank, bg_sd=stdev(bg_data), mean=mean, net=net, sd=sd, n=len(data),
                          replaced=len(indices), replaced_indices=indices,
                          rsd=100 * sd / net if net > 0 else None)
+        if local:
+            result[c]["local_background"] = local
         if blank is None:
             result[c]["status"] = "Без вычитания фона"
         elif "background" in stages and masks.has_mask(item, c):

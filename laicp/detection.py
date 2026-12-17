@@ -8,6 +8,7 @@ from . import reduction
 from .analysis import active_stages, background_off, raw_stats
 from .drift import enabled
 from .series import require
+from .uncertainty import local_mean
 
 
 _SOURCES = (
@@ -33,9 +34,10 @@ def _windows(a, i):
             for c, values in trace["channels"].items()}
 
     nb, ns = (item[k][1] - item[k][0] + 1 for k in ("bg", "signal"))
-    original = _simple(item) and not any(active_stages(item, c) for c in item.get("extensions", {}))
+    original = (_simple(item) and not item.get("local_background")
+                and not any(active_stages(item, c) for c in item.get("extensions", {})))
     stats = a.local_stats(i) if original else raw_stats(
-        a.trace(i), dict(item, background="mean", despike=False, extensions={}))
+        a.trace(i), dict(item, background="mean", despike=False, extensions={}, local_background={}))
     data = {}
     for c, r in stats.items():
         data[c] = {k: r[k] for k in ("bg", "bg_sd", "mean", "sd", "net")}
@@ -44,7 +46,7 @@ def _windows(a, i):
     return nb, ns, data
 
 
-def _restriction(a, i, role, j, ic):
+def _restriction(a, i, role, j, ic, c):
     if role == "blank":
         return "Холостая проба. Фон по всей записи, окна сигнала нет."
     if a.items[i].get("background") == "off" or (j is not None and a.items[j].get("background") == "off"):
@@ -57,7 +59,12 @@ def _restriction(a, i, role, j, ic):
         return "Для ppm нужны один назначенный эталон и один внутренний стандарт (ВС)."
     if a.items[i]["trace"] == a.items[j]["trace"]:
         return "Образец и эталон используют одну запись."
-    if enabled(a.settings.get("drift", {})) or not all(_simple(a.items[k]) for k in (i, j)):
+    if any(active_stages(a.items[k], channel) for k in (i, j) for channel in (c, ic)):
+        return "Для оценки в ppm нужны исходные окна без обработки плагинами."
+    # A regional background model may still have four explicit local means for this pair.
+    if (enabled(dict(a.settings.get("drift", {}), background="local"))
+            or any(a.items[k].get("despike") or not local_mean(a, k, channel)
+                   for k in (i, j) for channel in (c, ic))):
         return "Для оценки в ppm нужны локальные средние без фильтра и поправок в образце и эталоне."
     if not cal.internal_value(a, i, ic) or not a.references[j].get(ic):
         return "Укажите концентрацию ВС в образце и эталоне."
@@ -69,8 +76,6 @@ def _ppm(a, i, j, ic, sample, reference, row):
     c = row["channel"]
     if c == ic:
         return "Концентрация ВС задана."
-    if any(active_stages(a.items[k], channel) for k in (i, j) for channel in (c, ic)):
-        return "Для оценки в ppm нужны исходные окна без обработки плагинами."
     if ic not in sample or ic not in reference or c not in reference:
         return "В образце или эталоне отсутствует канал аналита или ВС."
     if not a.references[j].get(c):
@@ -132,11 +137,13 @@ def detection_report(a, index: int) -> dict:
     nb, ns, sample = _windows(a, index)
     references = {}
     individual = role == "sample" and bool(item.get("element_references"))
-    rows = []
+    rows, restrictions = [], {}
     for c, local in sample.items():
         ids = cal.assigned(a, index, c)
         ref = ids[0] if role == "sample" and len(ids) == 1 else None
-        restricted = _restriction(a, index, role, ref, ic)
+        restricted = _restriction(a, index, role, ref, ic, c)
+        if restricted:
+            restrictions[restricted] = None
         if not restricted and ref not in references:
             references[ref] = _windows(a, ref)[2]
         threshold = 3 * local["bg_sd"]
@@ -175,7 +182,7 @@ def detection_report(a, index: int) -> dict:
             "Дрейф, неоднородность профиля и автокорреляция могут искажать оценку.",
         ])
     if not references:
-        notes.append(_restriction(a, index, role, j, ic))
+        notes.extend(restrictions)
     else:
         notes.extend([
             "Порог в ppm пересчитан по коэффициенту одной калибровочной пары при измеренном уровне ВС.",

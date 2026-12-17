@@ -96,8 +96,16 @@ class Drift:
                 item = self.a.items[i]
                 model = saved_baseline(item, c)
                 # The anchor is at the background interval, not at the later signal.
-                value = (fmean(model[window(item["bg"])]) if model is not None
-                         else self.a.local_stats(i)[c]["bg"])
+                if model is not None:
+                    value = fmean(model[window(item["bg"])])
+                else:
+                    local = self.a.local_stats(i)[c]
+                    value = local["bg"]
+                    if "local_background" in local:
+                        # A one-record subtraction must not change neighbours' interpolation.
+                        values = self.a.trace(i)["channels"][c]
+                        method = median if item.get("background") == "median" else fmean
+                        value = method(processed_window(values, item, c, "bg", local["replaced_indices"]))
                 if value is not None:
                     nodes.setdefault(self.centres[i][0], value)
         return sorted(nodes.items())
@@ -111,6 +119,8 @@ class Drift:
         if plugin is not None:
             if "model" in plugin:
                 return plugin["model"][start_index:start_index + len(t)], ""
+            return [local["bg"]]*len(t), ""
+        if "local_background" in local:
             return [local["bg"]]*len(t), ""
         mode = self.config.get("background", "local")
         if mode in ("robust", "poisson"):
@@ -155,8 +165,9 @@ class Drift:
             slope = line([x for x, y in zip(t, net) if y is not None],
                          [y for y in net if y is not None])["slope"]
             net = [y-slope*(x-t[0]) if y is not None else None for x, y in zip(t, net)]
-        bg = local["bg"] if local["bg"] is None or "background" in active_stages(s, c) else fmean(
-            b for b, y in zip(base, net) if y is not None)
+        bg = local["bg"]
+        if bg is not None and "local_background" not in local and "background" not in active_stages(s, c):
+            bg = fmean(b for b, y in zip(base, net) if y is not None)
         return net, bg, slope, warning
 
     def _centre(self, i, c):
@@ -207,9 +218,15 @@ class Drift:
         row = dict(local, bg_local=local["bg"], net_before=local["net"], bg=bg, net=net, sd=sd,
                    rsd=100*sd/net if net > 0 else None, gain=gain, gain_ok=not error,
                    level_slope=slope, status=" · ".join(filter(None, (local.get("status"), warning, error))))
+        if any(text in warning for text in ("Выброс фона · для этого канала использованы соседние окна",
+                                            "Выбросов в окне фона", "Исключено всплесков фона")):
+            row["background_warning"] = warning
         mode = self.config.get("background")
         if bg is not None and mode in ("robust", "poisson", "series"):
             times = self.a.trace(i)["time"]
+            if "local_background" in local:
+                row["background_curve"] = [[times[0], bg], [times[-1], bg]]
+                return row
             plugin = active_stages(self.a.items[i], c).get("background")
             if plugin is not None:
                 if "model" in plugin:

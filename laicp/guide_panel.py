@@ -102,10 +102,20 @@ class GuidePanel(QWidget):
             jump.setAccessibleName(tr("Перейти к измерению"))
             jump.activated.connect(lambda idx, box=jump: self.jump(box.itemData(idx)))
             details.addWidget(jump)
-            action = _text(button(step["button" + suffix], lambda k=key: self.run(k)))
+            caption = step["button" + suffix]
+            if key == "concentrations":
+                caption = "Calculate series" if self.english else "Рассчитать серию"
+            action = _text(button(caption, lambda k=key: self.run(k)))
             action.setToolTip(action.text())
             action.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             details.addWidget(action)
+            if key == "external":
+                hint = ("Automatic assignment works for calculations. Pin the current list to keep it fixed for the series."
+                        if self.english else "Для расчёта достаточно автопривязки. «Закрепить» зафиксирует список эталонов для проб серии.")
+                self.auto_hint = _text(label(hint, "sub", True))
+                self.check_references = _text(button(tr("Проверить привязку…"), self.check_assignments))
+                details.addWidget(self.auto_hint)
+                details.addWidget(self.check_references)
             col.addWidget(more)
             layout.addWidget(card)
             self.cards[key] = (card, toggle, title, state, more, why, jump, action)
@@ -170,6 +180,9 @@ class GuidePanel(QWidget):
             if not active:
                 continue
             why.setVisible(mode == "learn")
+            if key == "external":
+                self.auto_hint.setVisible(state == "warn")
+                self.check_references.setVisible(state == "warn")
             ids = status["indices"]
             jump.setVisible(bool(ids))
             with QSignalBlocker(jump):
@@ -181,6 +194,11 @@ class GuidePanel(QWidget):
             action.setEnabled(key == "import" or bool(w.a.items) and
                               (key != "profiles" or bool(self.candidates("profile"))))
         self.snapshot = w.a
+
+    def check_assignments(self):
+        if self.owner.a is getattr(self, "snapshot", None) and self.status.get("external", {}).get("state") == "warn":
+            self.owner.confirm_references()
+        self.schedule()
 
     def jump(self, index):
         if index is not None and self.owner.a is self.snapshot:
@@ -218,6 +236,8 @@ class GuidePanel(QWidget):
         elif key == "method":
             w.protocol_action.trigger()
         elif key in ("results", "concentrations"):
+            if key == "concentrations":
+                w.results_panel.set_view("ppm")
             w.show_results()
         elif key == "qa":
             w.qa_action.trigger()

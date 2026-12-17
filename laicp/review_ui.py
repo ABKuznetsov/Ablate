@@ -233,7 +233,7 @@ class ReviewActions:
         menu.addAction(tr("Методика…"), lambda: self.open_protocol(eligible)).setEnabled(bool(eligible))
         menu.addAction(tr("Привязка эталонов…"), lambda: self.bind_standards(samples)).setEnabled(bool(samples))
         menu.addAction(tr("Эталоны по элементам…"), lambda: self.analysis_tool("elements", samples)).setEnabled(bool(samples))
-        menu.addAction(tr("Сравнить измерения…"), lambda: self.analysis_tool("compare", eligible)).setEnabled(len(eligible)>1)
+        menu.addAction(tr("Сравнить измерения…"), lambda: self.analysis_tool("compare", ids))
         menu.addAction(tr("Уточнить интервалы…"), lambda: self.analysis_tool("refine", eligible)).setEnabled(bool(eligible))
         menu.addAction(tr("Фильтр по каналам…"), lambda: self.analysis_tool("filter", eligible)).setEnabled(bool(eligible))
         self.group_actions(menu, ids)

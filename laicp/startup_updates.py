@@ -9,7 +9,7 @@ from time import monotonic, time
 from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtWidgets import QApplication
 
-from . import CORE_VERSION, component_updates, components, core_manager, core_updates
+from . import CORE_VERSION, component_updates, components, core_manager, core_updates, plugin_catalogue
 from .core_loader import version_key as _pin_key
 
 
@@ -95,8 +95,26 @@ def _program(sources, results, generation):
     if "app" in sources:
         Thread(target=_check, args=("app", results, generation, version),
                name="ablate-update-app", daemon=True).start()
-    if "shell" in sources:
-        _check("shell", results, generation, version)
+    layers = sources & {"shell", "plugins"}
+    if not layers:
+        return
+    try:
+        # The shell and both plugin formats share one GitHub manifest.
+        catalog = component_updates._manifest("layers.json")
+    except Exception:
+        for source in layers:
+            results.put((source, None, "", False))
+        return
+    for source in ("shell", "plugins"):
+        if source not in layers or generation != _generation:
+            continue
+        try:
+            release = (component_updates.check_layer("shell", version, _catalog=catalog)
+                       if source == "shell" else plugin_catalogue.discover(catalog=catalog))
+        except Exception:
+            results.put((source, None, "", False))
+        else:
+            results.put((source, release, "", True))
 
 
 def _stamp(source):
@@ -151,7 +169,7 @@ class _CheckTimer(QTimer):
             if not enabled():
                 self.stop()
                 return
-            sources = {"shell", "core"}
+            sources = {"shell", "core", "plugins"}
             if (os.name == "nt" and sys.platform == "win32"
                     and callable(getattr(component_updates, "check_app", None))):
                 sources.add("app")
@@ -188,15 +206,20 @@ class _CheckTimer(QTimer):
         settings = QSettings("SCI", "Ablate")
         for source in self.success:
             release, _ = self.answers[source]
-            settings.setValue(_stamp(source), f"{int(time())}|{release.version if release else ''}")
+            version = release.version if release and source != "plugins" else ""
+            settings.setValue(_stamp(source), f"{int(time())}|{version}")
         shell, _ = self.answers.get("shell", (None, ""))
         app, _ = self.answers.get("app", (None, ""))
         shell, app = _preferred(shell, app, self.recent)
         core, notes = self.answers.get("core", (None, ""))
-        if app is not None:
-            self.parent().offer_updates(None, core, notes, app=app)
-        elif shell is not None or core is not None:
-            self.parent().offer_updates(shell, core, notes)
+        plugins, _ = self.answers.get("plugins", (None, ""))
+        options = {}
+        if app:
+            options["app"] = app
+        if plugins:
+            options["plugins"] = plugins
+        if shell or core or options:
+            self.parent().offer_updates(shell, core, notes, **options)
 
 
 def attach(window):

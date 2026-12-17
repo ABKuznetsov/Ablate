@@ -59,7 +59,7 @@ def sheet(a, view, options=None):
     require(view in VIEWS and type(options) is dict, "Неизвестный лист результатов.")
     included = [i for i, item in enumerate(a.items) if item.get("included", True)]
     samples = [i for i in included if _role(a, i) == "sample"]
-    ids, missing, coverage = [], {}, {}
+    ids, missing, coverage, cell_notes = [], {}, {}, {}
     readiness = {key: [] for key in ("calculated", "partial", "not_calculated", "qc_warning")}
     if view in ("ppm", "net"):
         ppm = view == "ppm"
@@ -72,12 +72,16 @@ def sheet(a, view, options=None):
             results = {} if role == "blank" else a.results(i)
             values = [results.get(c, {}).get(view) for c in channels]
             for col, channel in enumerate(channels, 4):
+                row = results.get(channel, {})
+                if row.get("status"):
+                    cell_notes[f"{len(ids)}-{col}"] = row["status"]
                 if channel not in a.trace(i)["channels"]:
                     missing[f"{len(ids)}-{col}"] = "Нет канала"
                 elif role == "blank":
                     missing[f"{len(ids)}-{col}"] = "Холостая проба"
-                elif results.get(channel, {}).get(view) is None:
-                    missing[f"{len(ids)}-{col}"] = ("Без калибровки" if ppm and not a.references else "Не рассчитано")
+                elif row.get(view) is None:
+                    missing[f"{len(ids)}-{col}"] = (review.missing_reason(a, i, channel, row) if ppm
+                                                    else "Не рассчитано")
             if ppm:
                 assigned = (a.references[i] if i in a.references else calibration.selected_internals(a, i))
                 comment = ", ".join(c for c, r in results.items() if c in assigned and r["ppm"] is not None)
@@ -85,7 +89,11 @@ def sheet(a, view, options=None):
                     detail = coverage[str(i)] = review.coverage(a, i, results)
                     readiness[detail["state"]].append(i)
             else:
-                comment = " ".join(dict.fromkeys(r["status"] for r in results.values() if r.get("status")))
+                warnings = defaultdict(list)
+                for c, r in results.items():
+                    if r.get("status"):
+                        warnings[r["status"]].append(c)
+                comment = " · ".join(", ".join(keys) + " · " + msg for msg, keys in warnings.items())
             rows.append([i + 1, item["name"], _KINDS[item["kind"]], _ROLES[role], *values, comment])
             ids.append([i])
         note = ("Концентрации эталонов и ВС — заданные значения. Для холостых проб ppm не рассчитываются."
@@ -159,7 +167,8 @@ def sheet(a, view, options=None):
                 rows.append([i + 1, *next(details)])
                 ids.append([i])
         note = "Исходные и скорректированные величины по каждому каналу включённых измерений."
-    return dict(view=view, rows=rows, ids=ids, note=note, missing=missing, coverage=coverage, **readiness)
+    return dict(view=view, rows=rows, ids=ids, note=note, missing=missing, coverage=coverage,
+                cell_notes=cell_notes, **readiness)
 
 
 def display_rows(report):

@@ -5,6 +5,7 @@ from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPalette, QP
 from PySide6.QtSvg import QSvgRenderer
 
 _PATHS = {
+  'compare':'M3 4v16h18M5 14l4-7 5 7 6-10M5 18l5-4 4 3 6-6',
   'settings':'M9 4 10 2h4l1 2 2 1 2-.4 2 3.5-1.6 1.8v4.2l1.6 1.8-2 3.5-2-.4-2 1-1 2h-4l-1-2-2-1-2 .4-2-3.5 1.6-1.8V9.9L3 8.1l2-3.5L7 5ZM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z',
   'panels':'M2 4h20v16H2ZM8 4v16M16 4v16M10 12h4m-3-2-2 2 2 2m2-4 2 2-2 2',
   'periodic':'M2 4h4v6h12V4h4v15H2zM2 14h20M6 10v9M10 10v9M14 10v9M18 10v9M7 22h12',
@@ -150,6 +151,10 @@ def theme(text_scale=100, button_scale=100, palette=None):
     hover, alt = c["hover"], c["alt"]
     bg_ink, sig_ink = (_ink(hue, alt, text) for hue in ("#58669c", "#047d70"))
     warning = _mix(base, "#df9717", .18)
+    mask_red = "#ff929d" if _luminance(base) < _luminance(text) else "#b12136"
+    mask_hover = _mix(base, mask_red, .17)
+    mask_ink = _ink(mask_red, mask_hover, text)
+    mask_label = _on_color(mask_ink, "#310810")
     return f"""
     QMainWindow, QDialog, QWidget#body, QScrollArea > QWidget > QWidget {{background:{bg}}}
     QWidget {{color:{c['window_text']};font-size:{f(13)}px;
@@ -164,6 +169,10 @@ def theme(text_scale=100, button_scale=100, palette=None):
     QFrame#calibrationPane {{background:{bg};border:1px solid {_mix(border,accent,.54)};border-radius:7px}}
     QFrame#calibrationPane QTableWidget, QFrame#calibrationPane QListWidget {{
         background:{base};border:1px solid {border};border-radius:4px}}
+    QFrame#comparePane {{background:{base};border:1px solid {border};border-radius:7px}}
+    QFrame#comparePane[active="true"] {{border:1px solid {accent}}}
+    QPushButton#compare {{color:{accent_text};border:1px solid {_mix(border,accent,.65)};background:{hover}}}
+    QPushButton#compare:hover {{border-color:{accent};background:{_mix(base,accent,.19)}}}
     QFrame#guideStep {{background:{base};border:1px solid {border};border-radius:6px}}
     QPushButton#guideTitle {{color:{accent_text};text-align:left;background:transparent;
         border:none;padding:1px 0px;font-weight:600}}
@@ -207,6 +216,15 @@ def theme(text_scale=100, button_scale=100, palette=None):
     QPushButton:disabled,QPushButton#bar:disabled,QToolButton:disabled,QMenu::item:disabled,
     QMenuBar::item:disabled,QCheckBox:disabled,QLabel:disabled {{color:{c['disabled']}}}
     QPushButton#primary:disabled,QPushButton#blue:disabled {{color:{muted};background:{alt};border-color:{border}}}
+    QPushButton#excludeRange {{
+        color:{mask_ink};background:{_mix(base,mask_red,.07)};font-weight:600;
+        border:1px solid {mask_ink};border-left-width:{b(3)}px;padding:{b(4)}px {b(5)}px}}
+    QPushButton#excludeRange:hover {{background:{mask_hover}}}
+    QPushButton#excludeRange:checked,QPushButton#excludeRange:pressed {{
+        color:{mask_label};background:{mask_ink}}}
+    QPushButton#excludeRange:focus {{border-style:dashed}}
+    QPushButton#excludeRange:checked:focus {{border-color:{mask_label}}}
+    QPushButton#excludeRange:disabled {{color:{muted};background:{alt};border-color:{border}}}
     QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTextEdit, QTextBrowser, QPlainTextEdit {{
         background:{base};color:{text};border:1px solid {border};border-radius:4px;padding:{b(4)}px {b(6)}px;min-height:{b(19)}px}}
     QLineEdit:focus,QComboBox:focus,QSpinBox:focus,QDoubleSpinBox:focus,

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from .adapter import CoreAnalysis, article_package
-from .analysis import FULL_SIGNAL_STAGES, active_stages, background_off, set_background
+from .analysis import FULL_SIGNAL_STAGES, active_stages, background_off, local_method, set_background
 from .background import segments
 from . import calibration as cal
 from .integration import WindowPreview, edit_interval, plan
@@ -222,7 +222,8 @@ class Shell:
                 and a.settings.get("drift", {}).get("background") in ("robust", "poisson", "series")):
             # Two integrations on one acquisition can use different plugin models.
             shared = (kind == "timeline" and a.settings["drift"]["background"] in ("robust", "poisson")
-                      and not any(s.get("extensions") or s.get("background") == "off" for s in a.items))
+                      and not any(s.get("extensions") or s.get("local_background") or s.get("background") == "off"
+                                  for s in a.items))
             models = a.overlays if shared else {}
             missing = set(keys).difference(models)
             models.update({c: {} for c in missing})
@@ -241,9 +242,10 @@ class Shell:
             local = a.settings.get("drift", {}).get("background", "local") == "local"
             if kind != "timeline":
                 fits = a.trends(i)
-                rows = a.results(i) if local and item.get("role") != "blank" else {}
+                rows = a.results(i) if (local or item.get("local_background")) and item.get("role") != "blank" else {}
                 out["trends"] = {c: _applied_overlay(
-                    item, c, fits[c], tr["time"], rows.get(c, {}).get("bg")) for c in keys}
+                    item, c, fits[c], tr["time"], rows.get(c, {}).get("bg") if local or local_method(item, c) else None)
+                    for c in keys}
             else:
                 fits = a.background_fits()
                 models = {c: {} for c in keys}
@@ -253,7 +255,7 @@ class Shell:
                     shift = s["start"] - times[0]
                     for c in models.keys() & fits[j].keys():
                         fit = fits[j][c]
-                        constant = fit.get("local_level") if local else None
+                        constant = fit.get("local_level") if local or local_method(a.items[j], c) else None
                         parts = _applied_overlay(a.items[j], c, {"bg": fit}, times, constant)
                         for k, fit in parts.items():
                             models[c][f"{j}-{k}"] = dict(fit, time=[t+shift for t in fit["time"]])
@@ -336,6 +338,29 @@ class Shell:
         """Only change the series baseline and the relevant window statistic."""
         return self.processing_draft(i, background, None, 0, same_kind, model,
                                      pool=pool, background_only=True, targets=targets)
+
+    def local_background_draft(self, i, channels, method):
+        """Preview an explicit per-channel decision on one integration, keeping series nodes intact."""
+        self.session.check_index(i)
+        current = self.session.analysis
+        settings = self.session.history.settings
+        item = settings["items"][i]
+        require(item.get("role") != "blank" and method in ("mean", "median", None)
+                and isinstance(channels, (list, tuple)) and channels
+                and all(isinstance(c, str) and c in current.trace(i)["channels"] for c in channels),
+                "Выберите каналы одного измерения.")
+        overrides = item.setdefault("local_background", {})
+        for c in channels:
+            if method is None:
+                overrides.pop(c, None)
+                continue
+            require(item.get("background") != "off", "Сначала включите вычитание фона.")
+            require("background" not in active_stages(item, c), "Для выбранного канала действует фон плагина.")
+            overrides[c] = method
+        if not overrides:
+            item.pop("local_background", None)
+        validate(self.session.raw, settings)
+        return ProcessingDraft(current, current.fork(settings), i, [i], 0)
 
     def commit_processing(self, draft):
         require(draft.ready and self.session.analysis is draft.original,

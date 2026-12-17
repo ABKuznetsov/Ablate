@@ -69,9 +69,9 @@ _ALIASES = {
     "georem": ("georem-id", "georem id", "georem-id.", "georem number"),
 }
 _FIELD = {alias: key for key, aliases in _ALIASES.items() for alias in aliases}
-_SCALE = {**dict.fromkeys(("ppm", "mg/kg", "ug/g", "мг/кг", "мкг/г"), 1),
+_SCALE = {**dict.fromkeys(("ppm", "mg/kg", "ug/g", "мг/кг", "мкг/г", "г/т", "g/t"), 1),
           **dict.fromkeys(("ppb", "ug/kg", "ng/g", "мкг/кг", "нг/г"), Decimal("0.001")),
-          **dict.fromkeys(("%", "%m/m", "wt%", "wt.%", "mass%", "масс.%"), 10000)}
+          **dict.fromkeys(("%", "%m/m", "wt%", "wt.%", "mass%", "масс.%", "мас.%", "мас%", "масс%"), 10000)}
 
 
 def _text(x):
@@ -89,6 +89,7 @@ def _scale(s):
 
 def _split_unit(title):
     # A bare element in the documented wide template denotes ppm.
+    title = re.sub(r"(?i)\b(масс?\.?|mass|wt\.?)\s+%", r"\1%", title)
     match = re.fullmatch(r"(.+?)(?:\s*[\[(, _]\s*)([^\]()\s]+)[\])]?", title)
     if match and _scale(match[2]) is not None:
         return match[1], _scale(match[2])
@@ -142,10 +143,13 @@ def _columns(header):
 
 def _table(rows, origin):
     preamble = []
+    from_georem = False
     for i, header in enumerate(rows):
         fields, wide, implied = _columns(header)
         long = "key" in fields and "value" in fields
-        item = long and _heading(header[fields["key"]]) == "item" and "unit" in fields
+        georem = "georem" in fields or from_georem
+        item = long and ((_heading(header[fields["key"]]) == "item" and "unit" in fields)
+                         or (georem and (implied or "unit" in fields)))
         if ("name" in fields and (long or ("key" not in fields and any(c for _, c, _ in wide)))) or item:
             if long and not implied and "unit" not in fields:
                 raise ValueError("Для концентрации нужен столбец единиц или явное обозначение ppm.")
@@ -157,8 +161,8 @@ def _table(rows, origin):
                     elif len(line) == 1 and not re.search(r"georem|preferred values", line[0], re.I):
                         name = re.sub(r"^(?:sample name|material|srm|standard)\s*:\s*", "", line[0], flags=re.I)
                 name = name or PureWindowsPath(origin).stem
-            georem = "georem" in fields or any("georem" in " ".join(line).casefold() for line in preamble)
             return i, fields, wide, implied, name, georem
+        from_georem = from_georem or "georem" in " ".join(header).casefold()
         preamble.append([v for v in header if v])
     raise ValueError("Нужны столбцы «Стандарт», «Элемент», «ppm» или таблица «Стандарт», «Fe», «Cu»…")
 

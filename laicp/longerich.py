@@ -64,6 +64,7 @@ def estimates(a, i, c, budget):
 
 def sheets(a, i, meta):
     from . import calibration as cal
+    from .reporting import local_rows
     from .series import require
     from .uncertainty import Budget
 
@@ -135,11 +136,15 @@ def sheets(a, i, meta):
             ["Расчёт", "C = R пробы / S. Для нескольких пригодных пар Ablate берёт медиану C."],
             ["Погрешности", "Абсолютные вклады в ppm. u — корень из суммы квадратов учтённых вкладов. "
              "2u при k = 2 не гарантирует 95 % охват. Пустая ячейка означает пропущенный вклад."],
-            ["Предпосылки", "Учтена ковариация каналов в каждом окне. Отсчёты, окна, заданные составы и записи "
+            ["Предпосылки", "Ковариацию каналов учитывали в окне сигнала и при локальном среднем фона обоих каналов. "
+             "Отсчёты, окна, заданные составы и записи "
              "считаются независимыми. Возможны автокорреляция, неоднородность и систематические эффекты."],
             ["Распространение", "https://www.nist.gov/pml/nist-technical-note-1297/nist-tn-1297-appendix-law-propagation-uncertainty"]])
     drift = a.settings.get("drift", {})
-    meta.append(["Фон", "off" if item.get("background") == "off" else drift.get("background", "local")])
+    overrides = list(local_rows(a, [i, *refs]))
+    meta.append(["Модель фона серии" if overrides else "Фон",
+                 "off" if item.get("background") == "off" else drift.get("background", "local")])
+    meta.extend(overrides)
     if not pointwise and any(a.items[k].get("masks") for k in [i, *refs]):
         meta.append(["Исключения", "В каждой паре усредняются только общие отсчёты аналита и ВС, минимум два."])
     if drift.get("background") == "poisson":

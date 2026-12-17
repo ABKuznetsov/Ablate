@@ -129,13 +129,20 @@ def _window_level(values, method):
         limit = 5 * scale
     clean = [y for y in values if abs(y-mid) <= limit]
     level = median(clean) if method == "median" else fmean(clean)
-    return level, len(values)-len(clean), 1.4826*mad/sqrt(len(clean))
+    # With many zeros, MAD can vanish even when a few positive readings are
+    # reproducible. Retain the empirical CPS scale without inventing a dwell time.
+    sparse = None
+    if 2*clean.count(0) >= len(clean) and min(clean) >= 0:
+        nonzero = [v for v in clean if v > 0]
+        sparse = len(clean), len(nonzero), median(nonzero) if nonzero else None
+    return level, len(values)-len(clean), 1.4826*mad/sqrt(len(clean)), sparse
 
 
 def robust_nodes(a, centres, channel):
     """Identify isolated, displaced windows against a local Theil-Sen line."""
     windows = {}
     diagnostics = {}
+    sparse = {}
     for i, item in enumerate(a.items):
         if item.get("role") == "blank" or not item.get("included", True) or background_off(item, channel):
             continue
@@ -144,7 +151,9 @@ def robust_nodes(a, centres, channel):
             continue
         raw = a.trace(i)["channels"][channel]
         values = processed_window(raw, item, channel, "bg", a.local_stats(i)[channel]["replaced_indices"])
-        level, n, uncertainty = _window_level(values, item.get("background", "mean"))
+        level, n, uncertainty, sample = _window_level(values, item.get("background", "mean"))
+        if sample:
+            sparse[t] = (*sample, a.local_stats(i)[channel]["bg_observed"]["step"])
         windows[t] = (level, uncertainty)
         if n:
             diagnostics[t] = f"Выбросов в окне фона — {n}"
@@ -158,11 +167,21 @@ def robust_nodes(a, centres, channel):
             at_t = [z + slope*(t-x) for x,z in neighbors]
             estimate = median(at_t)
             noise = median(windows[x][1] for x,_ in neighbors)
+            if t in sparse:
+                size, occupied, typical, step = sparse[t]
+                # Floor for the outlier screen only. A single ordinary reading
+                # should not cause rejection against all-zero neighbours. Use
+                # adjacent positive levels to keep a gross spike from defining
+                # its own noise scale. No pulse total or LOD is inferred here.
+                levels = [sparse[x][2] for x, _ in neighbors if x in sparse and sparse[x][2]]
+                amplitude = step or (median(levels) if levels else typical)
+                if amplitude:
+                    noise = max(noise, amplitude*sqrt(max(1, occupied))/size)
             scale = max(1.4826*median(abs(v-estimate) for v in at_t), noise, 1e-10*max(1,abs(estimate)))
             prev, nxt = points[j-1][1], points[j+1][1]
             if ((y-prev)*(y-nxt) > 0 and abs(y-estimate) > 5*scale
                     and min(abs(y-prev), abs(y-nxt)) > 3*scale):
-                diagnostics[t] = "Окно фона исключено как выброс"
+                diagnostics[t] = "Выброс фона · для этого канала использованы соседние окна"
                 continue
         kept.append((t,y))
     return kept, diagnostics

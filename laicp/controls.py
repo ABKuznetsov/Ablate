@@ -228,6 +228,7 @@ class Calibration(Dialog):
 
         self.materials = {j: name.strip() for j, name in calibration.materials(cal).items()}
         self.sources = dict(cal.get("library", {}))
+        self._reviewed_channels = {}
         self.references = list(self.materials)
         self.known = {j: {c: _Concentration(v, self.unit) for c, v in ppm.items()}
                       for j, ppm in calibration.references(cal).items()}
@@ -566,6 +567,7 @@ class Calibration(Dialog):
         for j in group:
             self.materials[j], self.known[j] = name, values
         self.sources[name] = doc
+        self._reviewed_channels[name] = set(keys)
         self.note.hide()
         self.refresh_references(group)
 
@@ -581,7 +583,22 @@ class Calibration(Dialog):
         if other is not None:
             name = self.materials[other]
             source, target = self.known[j], self.known[other]
-            if source and target and source != target:
+            record = self.sources.get(name)
+            additions = {}
+            if record:
+                # Only a newly measured channel can inherit a value here.
+                # A blank in an already reviewed column may be deliberate.
+                seen = self._reviewed_channels.get(name, set())
+                keys = [c for c in self.a.trace(j)["channels"] if c not in seen and c not in target]
+                if keys:
+                    from .standard_library import match
+                    try:
+                        additions = {c: _Concentration(v, self.unit) for c, v in match(record, keys).items()}
+                    except (ValueError, OSError) as exc:
+                        box.setCurrentText(self.materials[j])
+                        self.error(str(exc))
+                        return
+            if source and (target or record) and source != (target | additions):
                 answer = QMessageBox.question(
                     self, "Состав материала",
                     f"Для «{name}» уже задан другой состав. Заменить значения спектра "
@@ -591,7 +608,9 @@ class Calibration(Dialog):
                 if answer != QMessageBox.StandardButton.Yes:
                     box.setCurrentText(self.materials[j])
                     return
-            if not target:
+            if record:
+                target.update(additions)
+            elif not target:
                 target.update(source)
             self.known[j] = target
         else:
@@ -599,6 +618,7 @@ class Calibration(Dialog):
             self.known[j] = self.known[j].copy()
         if name and other is None and self.materials[j] in self.sources:
             self.sources[name] = self.sources[self.materials[j]]
+            self._reviewed_channels[name] = self._reviewed_channels[self.materials[j]].copy()
         self.materials[j] = name
         self.refresh_compositions()
 
@@ -620,6 +640,10 @@ class Calibration(Dialog):
             group = groups.setdefault(key, [])
             group.append(j)
             self.known[j] = self.known[group[0]]
+            if name in self.sources:
+                seen = self._reviewed_channels.setdefault(name, set())
+                seen.update(self.a.trace(j)["channels"])
+                seen.update(self.known[j])
             channels.update(self.a.trace(j)["channels"])
             channels.update(self.known[j])
         self.groups = list(groups.values())

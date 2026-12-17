@@ -1,160 +1,557 @@
-"""Overlay one channel across measurements without editing or resampling the project."""
-from PySide6.QtCore import QTimer
-from PySide6.QtGui import QColor, QIcon, QPixmap
-from PySide6.QtWidgets import QListWidget, QListWidgetItem
+"""Independent, read-only plots with an editable selection of measurements per plot."""
+from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 
-from .dialogs import Dialog
-from . import calibration
+from PySide6.QtCore import QEvent, QIODevice, QSaveFile, QSignalBlocker, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QLineEdit, QListView, QListWidget,
+                               QListWidgetItem, QScrollArea, QSizePolicy, QStyledItemDelegate)
+
+from . import calibration, folders, units
+from .comparison_data import compare, _display_grid, overlay
 from .controls import button, combo, label, lay, row
-from .core_dialog import _WORKER
+from .dialogs import Dialog
 from .language import tr
-from .masks import with_gaps
-from .panels import split
+from .navigation import bound_x
+from .panels import Panels, split
 from .plot import Plot
-from .series import require
+from .shell import KINDS, PERIODS, ROLES, SIGNAL_STAGES, Shell
 from .style import PALETTE, isotope
 
 
-def _display_grid(x, t, values):
-    """Linear segments on the union of native time grids. Never cross a masked point."""
-    if x == t:
-        return values
-    j, result = 0, []
-    for time in x:
-        while j < len(t) and t[j] < time:
-            j += 1
-        if j < len(t) and t[j] == time:
-            value = values[j]
-        elif 0 < j < len(t) and values[j-1] is not None and values[j] is not None:
-            f = (time-t[j-1]) / (t[j]-t[j-1])
-            value = (1-f)*values[j-1] + f*values[j]
+_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ablate-compare")
+
+
+def _swatch(color):
+    block = QPixmap(11, 11)
+    block.fill(QColor(color))
+    return QIcon(block)
+
+
+class _CheckRow(QStyledItemDelegate):
+    """The name as well as the checkbox toggles a curve. Keep native keyboard events."""
+    def editorEvent(self, event, model, option, index):
+        if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+            state = Qt.Unchecked if index.data(Qt.CheckStateRole) == Qt.Checked.value else Qt.Checked
+            return model.setData(index, state.value, Qt.CheckStateRole)
+        return super().editorEvent(event, model, option, index)
+
+
+class _PlotCard(QFrame):
+    def __init__(self, dialog, indices, channel, mode, log, average):
+        super().__init__()
+        self.dialog = dialog
+        self.setObjectName("comparePane")
+        self.indices = tuple(indices)
+        self.average = average
+        self.future = self.report = None
+        self.timer = QTimer(self, interval=40)
+        self.timer.timeout.connect(self.poll)
+        self.plot = Plot()
+        self.plot.intervals_locked = True
+        self.title = button("", self.activate, "bar")
+        self.title.setCheckable(True)
+        self.title.setProperty("keepText", True)
+        self.channel = combo(dialog.channels, channel)
+        self.channel.setAccessibleName("Канал")
+        self.mode = combo(dialog.modes(), mode)
+        self.mode.setProperty("keepText", True)
+        self.mode.setAccessibleName("Вид сигнала")
+        self.mode.setSizeAdjustPolicy(self.mode.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.mode.setMinimumContentsLength(11)
+        self.mode.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.log = QCheckBox("Лог Y")
+        self.log.setChecked(log)
+        self.log.setToolTip("Логарифмическая шкала скрывает неположительные значения")
+        self.remove = button("", lambda: dialog.remove_graph(self), "flat", "trash", "Удалить график")
+        fit = button("", self.plot.reset_zoom, "flat", "fit", "Вписать график")
+        self.legend = QListWidget()
+        self.legend.setProperty("keepText", True)
+        self.legend.setFlow(QListView.LeftToRight)
+        self.legend.setWrapping(False)
+        self.legend.setSelectionMode(QListWidget.NoSelection)
+        self.legend.setHorizontalScrollMode(QListWidget.ScrollPerPixel)
+        self.legend.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.legend.setFrameShape(QFrame.NoFrame)
+        self.legend.setFixedHeight(self.fontMetrics().height() + 26)
+        layout = lay(self, 8, 3, True)
+        layout.addWidget(row(self.title, self.channel, self.mode, self.log, fit, self.remove, spacing=4))
+        layout.addWidget(self.legend)
+        layout.addWidget(self.plot, 1)
+        self.plot.installEventFilter(self)
+        self.legend.viewport().installEventFilter(self)
+        self.plot.logToggleRequested.connect(self.log.toggle)
+        self.plot.viewportChanged.connect(lambda: dialog.link_zoom(self))
+        self.plot.cursorChanged.connect(lambda x: dialog.link_cursor(self, x))
+        for box in (self.mode, self.channel):
+            box.currentIndexChanged.connect(self.configure)
+        self.log.toggled.connect(self.toggle_log)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.MouseButtonPress:
+            self.activate()
+        return super().eventFilter(obj, event)
+
+    def activate(self):
+        self.dialog.activate(self)
+
+    def configure(self):
+        if self.mode.currentData() == "ppm" and isinstance(self.average, int):
+            self.average = 0
+        self.activate()
+        self.load()
+
+    def toggle_log(self):
+        self.activate()
+        if self.report:
+            self.draw()
+
+    def spec(self):
+        return self.indices, self.channel.currentData(), self.mode.currentData(), self.log.isChecked(), self.average
+
+    def update_modes(self):
+        current = self.mode.currentData()
+        with QSignalBlocker(self.mode):
+            self.mode.clear()
+            for code, text in self.dialog.modes().items():
+                self.mode.addItem(text, code)
+            if self.mode.findData(current) < 0 and current.startswith("ratio:"):
+                self.mode.addItem(tr("Отношение к ВС") + " · " + isotope(current.partition(":")[2]), current)
+            self.mode.setCurrentIndex(max(0, self.mode.findData(current)))
+
+    def cancel(self):
+        self.timer.stop()
+        if self.future is not None:
+            self.future.cancel()
+            self.future = None
+
+    def load(self):
+        self.cancel()
+        self.report = None
+        self.mode.setToolTip(self.mode.currentText())
+        if self.indices:
+            periods = int(self.average[1:]) if isinstance(self.average, str) else 0
+            self.future = _WORKER.submit(compare, self.dialog.shell, self.indices, self.channel.currentData(),
+                                         self.mode.currentData(), align=self.dialog.origin.currentData() == "aligned",
+                                         unit=self.dialog.unit, periods=periods, smooth=0 if periods else self.average)
+            self.timer.start()
+        self.draw()
+
+    def poll(self):
+        if self.future is None or not self.future.done():
+            return
+        self.timer.stop()
+        job, self.future = self.future, None
+        try:
+            self.report = job.result()
+        except Exception as exc:
+            self.report = {"series": {}, "skipped": {}, "error": str(exc) or "Нет данных для выбранных каналов."}
+        self.draw()
+
+    def draw(self):
+        data = self.report or {}
+        skipped = data.get("skipped", {})
+        names = {i: self.dialog.sample_name(i) for i in self.indices}
+        self.legend.clear()
+        for i, name in names.items():
+            color = "#969696" if i in skipped else self.dialog.color(i)
+            entry = QListWidgetItem(_swatch(color), name + ("  ⚠" if i in skipped else ""), self.legend)
+            entry.setToolTip(name + ("\n" + tr(skipped[i]) if i in skipped else ""))
+        if data.get("series"):
+            values = {str(i): y for i, y in data["series"].items()}
+            self.plot.set_data(data["x"], values, {str(i): self.dialog.color(i) for i in data["series"]},
+                               data["xlabel"], data["ylabel"], self.log.isChecked(),
+                               series_labels={str(i): names[i] for i in data["series"]})
+            self.dialog.restore_zoom(self)
         else:
-            value = None
-        result.append(value)
-    return result
-
-
-def overlay(a, indices, channel, mode, aligned, ratios=None):
-    traces, skipped = {}, {}
-    for i in indices:
-        trace, item = a.trace(i), a.items[i]
-        blank = item.get("role") == "blank"
-        if channel not in trace["channels"]:
-            skipped[i] = "Нет канала"
-            continue
-        if blank and (aligned or mode != "raw"):
-            skipped[i] = "У холостой пробы нет окна сигнала."
-            continue
-        values = trace["channels"][channel]
-        if mode == "relative":
-            values = with_gaps(item, channel, values)
-            lo, hi = item["signal"]
-            maximum = max((v for v in values[lo:hi+1] if v is not None), default=0)
-            if maximum <= 0:
-                skipped[i] = "Нет положительного максимума."
-                continue
-            values = [None if v is None else v / maximum * 100 for v in values]
-        elif mode.startswith("ratio:"):
-            internal = mode.partition(":")[2]
-            if calibration.primary(a, i) != internal:
-                skipped[i] = "Другой ВС или нет привязки."
-                continue
-            values = ratios["traces"][i].get(channel)
-            if not values or all(v is None for v in values):
-                skipped[i] = "Нет допустимых отношений."
-                continue
-        t = trace["time"]
-        if aligned:
-            start = t[item["signal"][0]]
-            t = [v - start for v in t]
-        traces[i] = t, values
-    grid = sorted({v for t, _ in traces.values() for v in t})
-    require(len(grid)*len(traces) <= 3_000_000, "Слишком много разных шкал времени. Сократите выбор.")
-    return grid, {i: _display_grid(grid, t, y) for i, (t, y) in traces.items()}, skipped
+            error = "Выберите образцы слева." if not self.indices else "Подготовка графика…"
+            error = data.get("error") or next(iter(skipped.values()), error)
+            self.plot.set_data([], {}, {}, "", "", error=error)
+        self.dialog.update_status()
 
 
 class CompareDialog(Dialog):
     def __init__(self, owner, indices):
         super().__init__(owner)
-        self.a = owner.session.analysis
-        self.indices = tuple(dict.fromkeys(indices))
-        self.future = self.ratios = None
+        self.owner = owner
+        self.cards = []
+        self.active = None
+        self.zoom = None
+        self._colors = {}
         self.setWindowTitle("Сравнение измерений")
-        self.resize(min(1080, self.screen().availableGeometry().width()-36), 590)
-        body = lay(self, 14, 10, True)
-        channels = {c: isotope(c) for i in self.indices for c in self.a.trace(i)["channels"]}
-        self.channel = combo(channels, owner.channel if owner.channel in channels else None)
-        modes = {"raw": "Исходный сигнал, CPS", "relative": "Относительная интенсивность, %"}
-        for i in self.indices:
-            internal = calibration.primary(self.a, i)
-            if internal:
-                modes["ratio:"+internal] = tr("Отношение к ВС") + " · " + isotope(internal)
-        self.mode = combo(modes)
-        self.origin = combo({"aligned": "Совместить начало сигнала", "native": "Исходное время"})
-        body.addWidget(row(label("Канал", "heading"), self.channel, self.mode, None, self.origin))
-        self.plot = Plot()
-        self.legend = QListWidget()
-        self.legend.setMinimumWidth(108)
-        body.addWidget(split("compare.main", [self.plot, self.legend], [810, 228]), 1)
+        self.setWindowFlag(Qt.WindowMaximizeButtonHint)
+        area = self.screen().availableGeometry()
+        self.resize(min(1200, area.width()-36), min(800, area.height()-50))
+        self.bind()
+        self.channels = {c: isotope(c) for i in range(len(self.a.items)) for c in self.a.trace(i)["channels"]}
+        body = lay(self, 12, 8, True)
+        self.add = button("Добавить график", self.add_graph, "primary", "plus")
+        self.origin = combo({"native": "Исходное время", "aligned": "Совместить начало сигнала"})
+        self.layout_mode = combo({"rows": "Друг под другом", "columns": "Рядом"})
+        self.link = QCheckBox("Связать X")
+        self.link.setChecked(True)
+        self.export = button("Сохранить PNG…", self.save_png, "", "save")
+        body.addWidget(row(self.add, self.origin, self.layout_mode, self.link, None, self.export))
+        side = lay(vertical=True)
+        self.average = combo({})
+        self.average.setAccessibleName("Усреднение")
+        self.average.setProperty("keepText", True)
+        self.average.currentIndexChanged.connect(self.change_average)
+        self.heading = label("", "heading")
+        self.heading.setProperty("keepText", True)
+        side.addWidget(self.heading)
+        self.search = QLineEdit()
+        self.search.setClearButtonEnabled(True)
+        self.search.setPlaceholderText("Найти измерение")
+        side.addWidget(self.search)
+        self.all = button("Все", lambda: self.bulk(True), "flat")
+        self.clear = button("Снять", lambda: self.bulk(False), "flat")
+        self.selection = button("Из выделения", self.add_selection, "flat", hint="Добавить выделенные в проекте")
+        self.selection.setVisible(hasattr(owner, "selected_indices"))
+        side.addWidget(row(self.all, self.clear, None, self.selection, spacing=2))
+        self.samples = QListWidget()
+        self.samples.setItemDelegate(_CheckRow(self.samples))
+        self.samples.setProperty("keepText", True)
+        self.samples.setAlternatingRowColors(True)
+        self.samples.setUniformItemSizes(True)
+        side.addWidget(self.samples, 1)
+        self.copy_button = button("Образцы на все графики", self.copy_samples)
+        side.addWidget(self.copy_button)
+        side.addWidget(row(label("Усреднение", "sub"), self.average))
+        self.stack = Panels("compare.stack", vertical=True)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setWidget(self.stack)
+        self.scroll.setMinimumWidth(280)
+        body.addWidget(split("compare.main", [side, self.scroll], [310, 860], stretch=1), 1)
         self.status = label("", "sub", True)
-        body.addWidget(self.status)
-        body.addWidget(row(None, button("Закрыть", self.accept)))
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.poll)
-        for box in (self.channel, self.mode, self.origin):
-            box.currentIndexChanged.connect(self.draw)
-        self.draw()
+        self.status.setProperty("keepText", True)
+        footer = row(self.status, button("Закрыть", self.accept))
+        footer.layout().setStretch(0, 1)
+        body.addWidget(footer)
+        self.samples.itemChanged.connect(self.select)
+        self.search.textChanged.connect(self.filter)
+        self.populate()
+        ids = tuple(dict.fromkeys(i for i in indices if 0 <= i < len(self.a.items)))
+        saved = getattr(owner, "_comparison_state", None)
+        if saved and saved["project"] == self.project:
+            self.origin.setCurrentIndex(saved["origin"])
+            self.link.setChecked(saved["linked"])
+            self.layout_mode.setCurrentIndex(saved["layout"])
+            self._colors = saved["colors"].copy()
+            for spec in saved["graphs"]:
+                self.create(*spec)
+            self.activate(self.cards[saved["active"]])
+            self.include(ids)
+        else:
+            channel = getattr(owner, "channel", None)
+            mode = owner.mode.currentData() if hasattr(owner, "mode") else "raw"
+            log = hasattr(owner, "log") and owner.log.isChecked()
+            control = getattr(owner, "periods" if mode == "ppm" else "signal_average", None)
+            average = (control.currentData() or 0) if control is not None else 0
+            if mode == "ppm" and average:
+                average = "p" + str(average)
+            self.create(ids, channel, mode, log, average)
+        self.origin.currentIndexChanged.connect(self.reload)
+        self.link.toggled.connect(self.toggle_link)
+        self.layout_mode.currentIndexChanged.connect(self.arrange)
+        self.finished.connect(self.finish)
 
-    def poll(self):
-        if not self.future.done():
-            return
-        self.timer.stop()
-        job, self.future = self.future, None
-        try:
-            self.ratios = job.result()
-        except Exception as exc:
-            if self.mode.currentData().startswith("ratio:"):
-                self.status.setText(tr(str(exc)))
-            return
-        self.draw()
+    def bind(self):
+        session = copy(self.owner.session)
+        self.a = session.analysis
+        self.project = self.identity(self.a)
+        self.unit = getattr(self.owner, "unit", "ppm")
+        session.analysis = self.a.fork(self.a.settings)
+        self.shell = Shell(session)
 
-    def draw(self):
-        c, mode = self.channel.currentData(), self.mode.currentData()
-        aligned = self.origin.currentData() == "aligned"
-        self.legend.clear()
-        if mode.startswith("ratio:") and self.ratios is None:
-            self.status.setText(tr("Расчёт отношений к ВС…"))
-            self.plot.set_data([], {}, {}, "", "", error="Расчёт отношений к ВС…")
-            if self.future is None:
-                worker = self.a.fork(self.a.settings)
-                self.future = _WORKER.submit(worker.series_signals, "ratio", 0, 0)
-                self.timer.start(60)
+    @staticmethod
+    def identity(a):
+        return id(a.raw), tuple(s["trace"] for s in a.items)
+
+    def modes(self):
+        result = {k: tr(v).replace("ppm", units.title(self.unit)) for k, v in SIGNAL_STAGES.items() if k != "ratio"}
+        for i in range(len(self.a.items)):
+            if internal := calibration.primary(self.a, i):
+                result["ratio:"+internal] = tr("Отношение к ВС") + " · " + isotope(internal)
+        if not any(k.startswith("ratio:") for k in result):
+            result["ratio"] = tr("Отношение к ВС")
+        result["relative"] = tr("Относительная интенсивность, %")
+        return result
+
+    def color(self, i):
+        if i not in self._colors:
+            n = len(self._colors)
+            self._colors[i] = PALETTE[n] if n < len(PALETTE) else QColor.fromHsv(n*137 % 360, 185, 183).name()
+        return self._colors[i]
+
+    def sample_name(self, i):
+        item = self.a.items[i]
+        kind = tr(KINDS[item["kind"]])
+        role = item["role"]
+        if role == "blank":
+            kind = tr(ROLES[role])
+        elif role == "reference":
+            kind += " · " + tr(ROLES[role])
+        return f"№{i+1}  {item['name']}  ·  {kind}"
+
+    def populate(self):
+        with QSignalBlocker(self.samples):
+            self.samples.clear()
+            for i in range(len(self.a.items)):
+                name = self.sample_name(i)
+                item = QListWidgetItem(name, self.samples)
+                item.setSizeHint(self.samples.fontMetrics().size(Qt.TextSingleLine, name) + QSize(56, 10))
+                item.setData(Qt.UserRole, i)
+                item.setToolTip(name)
+                item.setCheckState(Qt.Unchecked)
+        self.filter()
+
+    def filter(self):
+        query = self.search.text().casefold().split()
+        for i in range(self.samples.count()):
+            item = self.samples.item(i)
+            item.setHidden(any(word not in item.text().casefold() for word in query))
+
+    def averages(self, card):
+        choices = {0: tr("Без усреднения")}
+        if card.mode.currentData() != "ppm":
+            choices.update({n: tr("3 отсчёта" if n == 3 else f"{n} отсчётов") for n in (3, 5, 11, 21)})
+        if isinstance(card.average, str) or any(self.a.items[i].get("laser") for i in card.indices):
+            choices.update({"p"+str(n): tr(text + " лазера") for n, text in PERIODS.items() if n})
+        return choices
+
+    def change_average(self):
+        self.active.average = self.average.currentData()
+        self.active.load()
+
+    def create(self, ids, channel, mode, log, average):
+        if channel not in self.channels:
+            channel = next(iter(self.channels))
+        modes = self.modes()
+        if mode == "ratio" and mode not in modes:
+            mode = next(("ratio:" + internal for i in ids if (internal := calibration.primary(self.a, i))),
+                        next(k for k in modes if k.startswith("ratio:")))
+        if mode not in modes:
+            mode = "raw"
+        card = _PlotCard(self, ids, channel, mode, log, average)
+        self.cards.append(card)
+        self.stack.addWidget(card)
+        card.show()
+        self.activate(card)
+        self.arrange()
+        card.load()
+
+    def add_graph(self):
+        ids, current, mode, log, average = self.active.spec()
+        # Prefer an unused channel measured on every selected sample.
+        common = set(self.channels)
+        for i in ids:
+            common.intersection_update(self.a.trace(i)["channels"])
+        used = {c.channel.currentData() for c in self.cards}
+        channel = next((k for k in self.channels if k in common and k not in used), current)
+        self.create(ids, channel, mode, log, average)
+
+    def remove_graph(self, card):
+        if len(self.cards) == 1:
+            return
+        i = self.cards.index(card)
+        self.cards.remove(card)
+        card.cancel()
+        card.setParent(None)
+        card.deleteLater()
+        self.activate(self.cards[min(i, len(self.cards)-1)] if self.active is card else self.active)
+        self.arrange()
+
+    def arrange(self):
+        multiple = len(self.cards) > 1
+        self.link.setEnabled(multiple)
+        self.layout_mode.setEnabled(multiple)
+        self.copy_button.setEnabled(multiple)
+        for card in self.cards:
+            card.remove.setEnabled(multiple)
+        layout = self.layout_mode.currentData()
+        self.stack.setOrientation(Qt.Vertical if layout == "rows" else Qt.Horizontal)
+        self.stack.key = f"panels/v1/compare.stack/{layout}/{len(self.cards)}"
+        self.stack.setMinimumSize(0, 0)
+        self.stack.setMinimumSize(self.stack.minimumSizeHint())
+        self.stack.initialize([500] * len(self.cards))
+        QTimer.singleShot(0, self, self.scroll_to_active)
+
+    def scroll_to_active(self):
+        if self.active:
+            self.scroll.ensureWidgetVisible(self.active, 0, 0)
+
+    def activate(self, card):
+        self.active = card
+        for n, other in enumerate(self.cards, 1):
+            other.title.setText(f"{tr('График')} {n}")
+            active = card is other
+            other.title.setChecked(active)
+            if other.property("active") != active:
+                other.setProperty("active", active)
+                other.style().unpolish(other)
+                other.style().polish(other)
+        self.show_selection()
+        self.update_status()
+
+    def show_selection(self):
+        with QSignalBlocker(self.average):
+            self.average.clear()
+            for code, text in self.averages(self.active).items():
+                self.average.addItem(text, code)
+            self.average.setCurrentIndex(max(0, self.average.findData(self.active.average)))
+            self.average.setEnabled(self.average.count() > 1)
+        ids = set(self.active.indices)
+        self.heading.setText(f"{tr('Образцы')}  ·  {self.active.title.text()}  ({len(ids)})")
+        with QSignalBlocker(self.samples):
+            for i in range(self.samples.count()):
+                item = self.samples.item(i)
+                item.setCheckState(Qt.Checked if i in ids else Qt.Unchecked)
+                item.setIcon(_swatch(self.color(i)) if i in ids else QIcon())
+
+    def select(self):
+        self.replace(i for i in range(self.samples.count()) if self.samples.item(i).checkState() == Qt.Checked)
+
+    def bulk(self, checked):
+        visible = {i for i in range(self.samples.count()) if not self.samples.item(i).isHidden()}
+        if checked:
+            self.include(sorted(visible))
+        else:
+            self.replace(i for i in self.active.indices if i not in visible)
+
+    def add_selection(self):
+        self.include(self.owner.selected_indices() or [self.owner.index])
+
+    def include(self, indices):
+        self.replace((*self.active.indices, *indices))
+
+    def replace(self, indices):
+        ids = tuple(dict.fromkeys(i for i in indices if 0 <= i < len(self.a.items)))
+        if self.active.indices != ids:
+            self.active.indices = ids
+            self.show_selection()
+            self.active.load()
+
+    def copy_samples(self):
+        for card in self.cards:
+            if card.indices != self.active.indices:
+                card.indices = self.active.indices
+                card.load()
+
+    def link_cursor(self, source, x):
+        for card in self.cards:
+            if card is not source:
+                card.plot.linked_cursor(x if self.link.isChecked() else None)
+
+    def toggle_link(self, checked):
+        self.link_cursor(None, None)
+        self.zoom = None
+        if checked:
+            self.link_zoom(self.active)
+
+    def link_zoom(self, source):
+        if self.link.isChecked() and not source.plot._error:
+            self.zoom = source.plot._zoom
+            for card in self.cards:
+                if card is not source:
+                    self.restore_zoom(card)
+
+    def restore_zoom(self, card):
+        if self.link.isChecked() and not card.plot._error:
+            region = self.zoom
+            if region:
+                region = bound_x(region[0], region[1]-region[0], card.plot._extent)
+            card.plot.linked_zoom(region)
+
+    def update_status(self):
+        self.export.setEnabled(bool(self.cards) and all(c.report and not c.plot._error for c in self.cards))
+        data = self.active.report or {}
+        count = f"{len(data.get('series', {}))} / {len(self.active.indices)}"
+        missing = data.get("skipped", {})
+        if missing:
+            note = tr("Пропущено") + "  ·  " + "   ".join(dict.fromkeys(map(tr, missing.values())))
+        elif self.active.plot._error:
+            note = tr(self.active.plot._error)
+        elif self.active.mode.currentData() == "relative":
+            note = tr("100 % — максимум в интервале сигнала после исключения отмеченных отсчётов и усреднения.")
+        else:
+            note = tr("Между отсчётами линии интерполированы только для отображения.")
+        self.status.setText(f"{count}  ·  {note}")
+
+    def reload(self):
+        self.zoom = None
+        for card in self.cards:
+            card.load()
+
+    def sync_project(self):
+        a = self.owner.session.analysis
+        unit = getattr(self.owner, "unit", "ppm")
+        if a is self.a and self.unit == unit:
+            return
+        if self.identity(a) != self.project:
+            self.reject()
+            self.owner._comparison_state = None
+            return
+        self.bind()
+        self.populate()
+        self.show_selection()
+        for card in self.cards:
+            card.update_modes()
+            card.load()
+
+    def sync_language(self):
+        self.populate()
+        self.activate(self.active)
+        for card in self.cards:
+            card.update_modes()
+            card.draw()
+
+    def finish(self):
+        for card in self.cards:
+            card.cancel()
+        self.owner._comparison_state = dict(project=self.project, colors=self._colors.copy(),
+                                            graphs=[c.spec() for c in self.cards], active=self.cards.index(self.active),
+                                            origin=self.origin.currentIndex(), linked=self.link.isChecked(),
+                                            layout=self.layout_mode.currentIndex())
+
+    def snapshot(self):
+        if not self.export.isEnabled():
+            raise ValueError("Нет данных для выбранных каналов.")
+        horizontal = self.stack.orientation() == Qt.Horizontal
+        widths, heights = zip(*(c.plot.snapshot_size() for c in self.cards))
+        width, height = (sum(widths), max(heights)) if horizontal else (max(widths), sum(heights))
+        if width * height > 50_000_000:
+            raise ValueError("Слишком большой рисунок. Уменьшите окно или число графиков.")
+        result = QImage(width, height, QImage.Format_RGB32)
+        if result.isNull():
+            raise ValueError("Недостаточно памяти для снимка графика.")
+        result.fill(Qt.white)
+        offset = 0
+        with QPainter(result) as painter:
+            for card in self.cards:
+                title = card.channel.currentText() + "  ·  " + card.mode.currentText()
+                if card.average:
+                    title += "  ·  " + self.averages(card)[card.average]
+                if self.a.raw.get("demo"):
+                    title += "  ·  DEMO"
+                image = card.plot.snapshot(title)
+                painter.drawImage(offset if horizontal else 0, 0 if horizontal else offset, image)
+                offset += image.width() if horizontal else image.height()
+        return result
+
+    def save_png(self):
+        path, _ = QFileDialog.getSaveFileName(self, tr("Сохранить PNG…"),
+                                              str(folders.last("figures") / "comparison.png"), "PNG (*.png)")
+        if not path:
             return
         try:
-            x, values, missing = overlay(self.a, self.indices, c, mode, aligned, self.ratios)
-        except ValueError as exc:
-            self.plot.set_data([], {}, {}, "", "", error=str(exc))
+            image = self.snapshot()
+            target = QSaveFile(path)
+            if not (target.open(QIODevice.WriteOnly) and image.save(target, "PNG") and target.commit()):
+                raise OSError(target.errorString())
+            folders.remember("figures", path)
+            self.status.setText(path)
+        except (ValueError, OSError) as exc:
             self.status.setText(tr(str(exc)))
-            return
-        series, colors = {}, {}
-        for j, i in enumerate(self.indices):
-            key = f"№{i+1}"
-            name = key + " · " + self.a.items[i]["name"]
-            if i in missing:
-                name += "\n" + tr(missing[i])
-            else:
-                series[key] = values[i]
-                colors[key] = PALETTE[j % len(PALETTE)]
-            swatch = QPixmap(13, 13)
-            swatch.fill(QColor(colors.get(key, "#ababab")))
-            item = QListWidgetItem(QIcon(swatch), name, self.legend)
-            item.setToolTip(name)
-        xlabel = "Время от начала сигнала, с" if aligned else "Время, с"
-        ylabel = {"raw": "Интенсивность, CPS", "relative": "Относительная интенсивность, %"}.get(
-            mode, "Отношение к ВС")
-        self.plot.set_data(x, series, colors, xlabel, ylabel)
-        note = {"raw": "Показаны исходные отсчёты, включая исключённые участки.",
-                "relative": "100 % — максимум исходных CPS в окне сигнала каждой записи без исключённых отсчётов."}
-        self.status.setText(f"{len(values)} / {len(self.indices)}  ·  "
-                            + tr(note.get(mode, "Отношение чистых сигналов после поправок. ВС должен быть положительным."))
-                            + " " + tr("Между отсчётами линии интерполированы только для отображения."))

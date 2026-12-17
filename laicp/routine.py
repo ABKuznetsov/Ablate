@@ -98,7 +98,14 @@ class Routine:
         self.refresh()
 
     def analysis_tool(self, name, indices=None):
-        from .compare_dialog import CompareDialog
+        if name == "compare":
+            from .compare_dialog import CompareDialog
+            if self.a.items:
+                ids = indices if indices is not None else self.selected_indices() or [self.index]
+                if self._comparison:
+                    self._comparison.include(ids)
+                self.show_tool("_comparison", lambda: CompareDialog(self, ids))
+            return
         from .laser_dialog import LaserDialog
         from .refine_dialog import RefineDialog, FilterDialog
         from .inspection_dialog import InspectionDialog
@@ -109,14 +116,14 @@ class Routine:
         else:
             ids = indices if indices is not None else self.selected_indices() or [self.index]
             ids = [i for i in ids if self.a.items[i].get("role") != "blank"]
-            if not ids or name == "compare" and len(ids) < 2:
+            if not ids:
                 self.message("Выберите измерения в списке с помощью Ctrl или Shift.")
                 return
             if name == "elements":
                 from .element_dialog import ElementDialog
                 dlg = ElementDialog(self, ids)
             else:
-                dlg = {"compare": CompareDialog, "filter": FilterDialog, "refine": RefineDialog}[name](self, ids)
+                dlg = {"filter": FilterDialog, "refine": RefineDialog}[name](self, ids)
         if dlg.exec() and name == "elements":
             self.refresh()
         dlg.deleteLater()

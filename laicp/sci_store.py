@@ -13,6 +13,10 @@ _OVERLAP_SHA256 = "d9396a2d49acaaa8e4f9d9d718b5c03c3d558dcfa4c7aab72388ec907578d
 _OVERLAP_SIGNER = "e39215960e5b225448e1428a46e57d8d884a0d4fc3627da551c1b58594449c7c"
 
 
+def _version(obj):
+    return tuple(map(int, obj.version.split(".")))
+
+
 def _write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, delete=False) as f:
@@ -36,6 +40,18 @@ class Store:
     def _reserved(self, name):
         return self.bundled is not None and name == _OVERLAP
 
+    def _has_base(self, name):
+        # A Shell update does not add files to a 0.6 installation. Keep
+        # the publisher pin there, but do not invent an installed revision.
+        return self._reserved(name) and self.bundled.is_file()
+
+    def _check_base(self, name, obj):
+        if self._reserved(name):
+            require(obj.fingerprint == _OVERLAP_SIGNER, "Обновление подписано другим ключом.")
+            require(_version(obj) >= (1, 0, 0), "Обновление старее комплектной версии.")
+            if obj.version == "1.0.0":
+                require(obj.sha256 == _OVERLAP_SHA256, "SHA-256 пакета изменился.")
+
     def folder(self, name):
         require(pkg.valid_id(name))
         folder = self.root / name
@@ -44,14 +60,14 @@ class Store:
 
     def ids(self):
         names = {d.name for d in self.root.glob("*") if pkg.valid_id(d.name) and (d / "active.json").is_file()}
-        if self.bundled is not None and self.bundled.is_file():
+        if self._has_base(_OVERLAP):
             names.add(_OVERLAP)
         return sorted(names)
 
     def _index(self, name):
         path = self.folder(name) / "active.json"
         if not path.exists():
-            if self._reserved(name):
+            if self._has_base(name):
                 # The read-only base revision needs no per-user files or policy changes.
                 return dict(signer=_OVERLAP_SIGNER, current=_OVERLAP_SHA256, previous="")
             return {}
@@ -65,7 +81,7 @@ class Store:
 
     def _read(self, name, pin, version):
         require(pin and pin[version], "Нет сохранённой версии плагина.")
-        if self._reserved(name) and pin[version] == _OVERLAP_SHA256:
+        if self._has_base(name) and pin[version] == _OVERLAP_SHA256:
             path = self.bundled
             require(path.resolve() == path and path.is_file(), "Проверьте встроенный пакет «Наложения изотопов».")
         else:
@@ -74,6 +90,7 @@ class Store:
         require(pkg.digest(blob) == pin[version], "SHA-256 пакета изменился.")
         obj = pkg.parse(blob)
         require(obj.manifest["id"] == name and obj.fingerprint == pin["signer"], "Изменился ключ автора.")
+        self._check_base(name, obj)
         return obj, blob
 
     def current(self, name):
@@ -86,15 +103,18 @@ class Store:
         obj = pkg.parse(blob)
         name = obj.manifest["id"]
         require(obj.fingerprint == trusted, "Сверьте отпечаток ключа с автором.")
+        self._check_base(name, obj)
         folder = self.folder(name)
         index = self._index(name)
         require(not index or index["signer"] == trusted, "Обновление подписано другим ключом.")
         old = index.get("current", "")
-        if self._reserved(name):
-            require(old != obj.sha256, "Эта версия плагина уже установлена.")
+        if old:
+            current, _ = self._read(name, index, "current")
+            require(obj.version != current.version, "Эта версия плагина уже установлена.")
+            require(_version(obj) > _version(current),
+                    "Установлена более новая версия плагина. Для возврата используйте откат.")
         _write(folder / (obj.sha256 + ".sciplugin"), blob)
-        if old != obj.sha256:
-            _write(folder / "active.json", pkg.encode(dict(signer=trusted, current=obj.sha256, previous=old)))
+        _write(folder / "active.json", pkg.encode(dict(signer=trusted, current=obj.sha256, previous=old)))
         return obj
 
     def rollback(self, name):
@@ -104,7 +124,7 @@ class Store:
         _write(self.folder(name) / "active.json", pkg.encode(index))
 
     def remove(self, name):
-        require(not self._reserved(name), "Встроенный плагин можно отключить в Центре плагинов.")
+        require(not self._has_base(name), "Встроенный плагин можно отключить в Центре плагинов.")
         folder = self.folder(name)
         (folder / "active.json").unlink(missing_ok=True)
         for f in folder.iterdir():

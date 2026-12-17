@@ -2,20 +2,20 @@
 from pathlib import Path
 import re
 
-from PySide6.QtCore import QIODevice, QSaveFile, QSignalBlocker, QUrl
+from PySide6.QtCore import QIODevice, QSaveFile, QSignalBlocker, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QInputDialog, QLineEdit,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QHeaderView, QInputDialog, QLineEdit,
                                QMenu, QMessageBox, QPlainTextEdit, QScrollArea, QTableWidgetItem, QWidget)
 
 from .dialogs import Dialog
 from . import folders
 from .controls import button, combo, label, lay, row, table
-from .notation import plain
+from .notation import isotope, plain
 from .panels import split
 from .standard_editor import StandardEditor
 from .standard_import import normalize_key
 from .standard_library import CATALOGUES, Entry, GEOREM_URL, StandardLibrary, read_data, read_file
-from .standards import pack, reference_id
+from .standards import matched_key, pack, reference_id
 
 
 _LINKS = {
@@ -54,9 +54,9 @@ class LibraryDialog(Dialog):
         super().__init__(parent)
         self.setWindowTitle("Библиотека эталонов")
         available = self.screen().availableGeometry()
-        self.resize(min(1060, available.width()-30), min(670, available.height()-50))
+        self.resize(min(1160, available.width()-30), min(700, available.height()-50))
         self.lib = library or StandardLibrary()
-        self.raw, self.channels = raw, channels
+        self.raw, self.channels = raw, list(dict.fromkeys(channels))
         self.current = self.selected_record = None
         self.snapshot = initial
         col = lay(self, 14, 10, True)
@@ -77,12 +77,25 @@ class LibraryDialog(Dialog):
         l = lay(left, vertical=True)
         self.search = QLineEdit(placeholderText="Поиск по названию, источнику или составу")
         self.search.setClearButtonEnabled(True)
+        self.exact_isotope = QCheckBox("Только изотоп")
+        self.exact_isotope.setToolTip("При поиске ⁵⁷Fe показывать только карточки с ⁵⁷Fe. "
+                                      "По умолчанию подходит и содержание Fe.")
         self.filter = combo({"": "Все источники", "user": "Мои эталоны · USER", "nist": "Сертификаты NIST",
                              "geo": "GeoReM", **CATALOGUES, "iolite": "Iolite", "imported": "Импортированные"})
-        self.filter.setSizeAdjustPolicy(self.filter.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        l.addWidget(self.search)
-        l.addWidget(self.filter)
-        self.list = table(["Материал", "Источник"], "reference-library", (132, 112))
+        self.coverage = combo({"": "Любое покрытие", "all": "Все каналы серии", "any": "Есть совпадения",
+                               "partial": "Часть каналов", "none": "Нет совпадений"})
+        self.coverage.setAccessibleName("Покрытие каналов серии")
+        self.coverage.setVisible(bool(self.channels))
+        for box in (self.filter, self.coverage):
+            box.setSizeAdjustPolicy(box.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        l.addWidget(row(self.search, self.exact_isotope))
+        l.addWidget(row(self.filter, self.coverage))
+        self.list = table(["Материал", "Источник", "Элементов", "Каналы"], "reference-library",
+                          (143, 105, 78, 70), (0, 1))
+        self.list.horizontalHeaderItem(2).setToolTip("Число разных элементов в составе")
+        self.list.horizontalHeaderItem(3).setToolTip("Каналы серии с указанным содержанием")
+        self.list.setColumnHidden(3, not self.channels)
+        self.list.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.list.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         l.addWidget(self.list, 1)
         self.count = label("", "sub", True)
@@ -92,7 +105,7 @@ class LibraryDialog(Dialog):
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.editor)
         scroll.setMinimumWidth(280)
-        col.addWidget(split("library.main", [left, scroll], [355, 661], stretch=1), 1)
+        col.addWidget(split("library.main", [left, scroll], [434, 669], stretch=1), 1)
         self.note = label("", "sub", True)
         self.use = button("Назначить спектрам", self.assign, "primary")
         self.use.setVisible(choose)
@@ -101,7 +114,9 @@ class LibraryDialog(Dialog):
         footer.layout().setStretch(0, 1)
         col.addWidget(footer)
         self.search.textChanged.connect(self.filter_entries)
+        self.exact_isotope.toggled.connect(self.filter_entries)
         self.filter.currentIndexChanged.connect(self.filter_entries)
+        self.coverage.currentIndexChanged.connect(self.filter_entries)
         self.list.currentCellChanged.connect(self.change_entry)
         self.editor.edited.connect(self.status)
         self.reload(reference_id(initial) if initial else None)
@@ -110,8 +125,11 @@ class LibraryDialog(Dialog):
         self.entries = self.lib.entries(self.raw)
         if self.snapshot and all(e.uid != reference_id(self.snapshot) for e in self.entries):
             self.entries.insert(0, Entry("snapshot", self.snapshot))
-        with QSignalBlocker(self.list), QSignalBlocker(self.filter), QSignalBlocker(self.search):
+        with (QSignalBlocker(self.list), QSignalBlocker(self.filter), QSignalBlocker(self.search),
+              QSignalBlocker(self.coverage), QSignalBlocker(self.exact_isotope)):
             self.filter.setCurrentIndex(0)
+            self.coverage.setCurrentIndex(0)
+            self.exact_isotope.setChecked(False)
             self.search.clear()
             self.list.setRowCount(len(self.entries))
             row_index = 0
@@ -138,15 +156,28 @@ class LibraryDialog(Dialog):
                     tags.add("iolite")
                 keys = set(rec["values"])
                 elements = {key.rstrip("0123456789") for key in keys}
-                text = _compact(rec["name"] + src + plain(rec["matrix"]) + kind)
-                self.index.append((text, tags, keys | elements))
-                for j, text in enumerate((rec["name"], kind)):
+                name = _compact(rec["name"])
+                # The instrument labels the same material “NIST 610” rather than “NIST SRM 610”.
+                alias = re.sub(r"nistsrm(?=[0-9])", "nist", name)
+                text = " ".join((name, alias, _compact(src), _compact(plain(rec["matrix"])), _compact(kind)))
+                missing = [c for c in self.channels if not matched_key(keys, c)]
+                count = len(self.channels) - len(missing)
+                self.index.append((text, tags, keys, elements, count))
+                for j, text in enumerate((rec["name"], kind, str(len(elements)), f"{count}/{len(self.channels)}")):
                     cell = QTableWidgetItem(text)
                     if user and j == 1:
                         font = cell.font()
                         font.setBold(True)
                         cell.setFont(font)
-                    cell.setToolTip("\n".join(filter(None, (rec["name"], src, rec["origin"]))))
+                    if j >= 2:
+                        cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    if j == 2:
+                        cell.setToolTip(", ".join(sorted(elements)))
+                    elif j == 3:
+                        cell.setToolTip("Нет значений · " + ", ".join(map(isotope, missing)) if missing
+                                        else "Все каналы серии")
+                    else:
+                        cell.setToolTip("\n".join(filter(None, (rec["name"], src, rec["origin"]))))
                     self.list.setItem(i, j, cell)
                 if uid and entry.uid == uid:
                     row_index = i
@@ -160,10 +191,24 @@ class LibraryDialog(Dialog):
         key = normalize_key(search)
         if not key and search.islower():
             key = normalize_key(re.sub("[a-z]+", lambda m: m[0].capitalize(), search))
+        mass = bool(key and key[-1].isdigit())
+        self.exact_isotope.setEnabled(mass)
+        exact = mass and self.exact_isotope.isChecked()
+        coverage = self.coverage.currentData()
+        total = len(self.channels)
         matrix = _compact(plain(search))
         n = 0
-        for i, (text, tags, keys) in enumerate(self.index):
-            visible = kind in tags and (q in text or matrix in text or key in keys)
+        for i, (text, tags, keys, elements, count) in enumerate(self.index):
+            # A request for ⁵⁷Fe may use Fe, never a different mass or a number in a material name.
+            if mass:
+                match = key in keys if exact else bool(matched_key(keys, key))
+            elif key:
+                match = key in elements
+            else:
+                match = q in text or matrix in text
+            covered = (not coverage or coverage == "all" and count == total or coverage == "any" and count > 0
+                       or coverage == "partial" and 0 < count < total or coverage == "none" and count == 0)
+            visible = kind in tags and match and covered
             self.list.setRowHidden(i, not visible)
             n += visible
         self.count.setText(f"Показано {n} из {len(self.index)}")

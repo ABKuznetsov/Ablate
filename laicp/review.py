@@ -15,12 +15,42 @@ def sample(a, i):
     return i not in a.references and a.items[i].get("role", "sample") == "sample"
 
 
+def missing_reason(a, i, c, row):
+    """Explain one empty concentration cell without vetoing other channels."""
+    if a.items[i].get("role") == "blank":
+        return "Холостая проба"
+    if i in a.references:
+        return "Не задано"
+    if not a.references:
+        return "Без калибровки"
+    if not row.get("gain_ok", True):
+        return "Недоступна поправка чувствительности."
+    if c in cal.selected_internals(a, i):
+        return "Не задано содержание ВС"
+    if not cal.selected_internals(a, i):
+        return "Внутренний стандарт не выбран"
+    # If some cards lack the element, prioritise a reason from a usable
+    # coefficient. A negative mean alone need not describe a masked pair.
+    issues = set(row.get("pair_issues", {}).values())
+    if "Чистый сигнал аналита в образце ≤ 0." in issues:
+        return "Сигнал ≤ фона" if row.get("bg") is not None else "Чистый сигнал ≤ 0"
+    if "Чистый сигнал ВС в образце ≤ 0." in issues:
+        return "Сигнал ВС ≤ 0"
+    if issues == {"Укажите концентрации аналита и ВС в эталоне."}:
+        return "Проверьте состав эталона"
+    if len(issues) == 1:
+        return next(iter(issues))
+    if not cal.assigned(a, i, c):
+        return "Нет внешнего эталона"
+    return "Не рассчитано"
+
+
 def coverage(a, i, rows):
     """Assess calculated analytes only. Assigned values never satisfy a required result."""
     measured = a.trace(i)["channels"]
     internal = set(cal.selected_internals(a, i))
     required = list(a.settings.get("required_analytes") or [c for c in measured if c not in internal])
-    missing, notes = [], []
+    missing, notes, reasons, advisories = [], [], {}, []
     for c in required:
         row = rows.get(c, {})
         value = row.get("ppm")
@@ -32,15 +62,21 @@ def coverage(a, i, rows):
             notes.append(f"{c} · Канал выбран как ВС")
         elif not sample(a, i) or type(value) not in (int, float) or not isfinite(value):
             missing.append(c)
+            if row:
+                reasons[c] = missing_reason(a, i, c, row)
         if row.get("status"):
-            notes.append(c + " · " + row["status"])
+            # Replacing a background anchor is a channel-level advisory. It
+            # never invalidates a numeric result or hides a separate failure.
+            target = advisories if row.get("background_warning") == row["status"] else notes
+            target.append(c + " · " + row["status"])
     if len(missing) == len(required):
         state = "not_calculated"
     elif missing:
         state = "partial"
     else:
         state = "qc_warning" if notes else "calculated"
-    return dict(required=required, missing=missing, state=state, warnings=notes)
+    return dict(required=required, missing=missing, state=state, warnings=notes, reasons=reasons,
+                background_notes=advisories)
 
 
 def coverage_text(detail):
@@ -58,8 +94,12 @@ COVERAGE_HEADERS = ["Полнота расчёта", "Требуемые ана�
 def coverage_cells(detail):
     if not detail:
         return [""] * len(COVERAGE_HEADERS)
+    grouped = {}
+    for c, reason in detail.get("reasons", {}).items():
+        grouped.setdefault(reason, []).append(c)
+    notes = [", ".join(keys) + " · " + reason for reason, keys in grouped.items()]
     return [LABELS[detail["state"]], ", ".join(detail["required"]), ", ".join(detail["missing"]),
-            " · ".join(detail["warnings"])]
+            " · ".join([*notes, *detail["warnings"], *detail.get("background_notes", [])])]
 
 
 def coverage_table(a):

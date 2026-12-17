@@ -5,7 +5,7 @@ from math import isfinite
 from statistics import fmean
 
 from . import calibration as cal, limits, longerich, masks, reduction, units
-from .analysis import Analysis, active_stages
+from .analysis import Analysis, active_stages, local_method
 from .notation import isotope
 from .series import require, validate
 from .standards import matched_key, value_info
@@ -174,6 +174,7 @@ def calculation(a, index, channel, unit="ppm"):
         sensitivity = ("Медиана откликов / линейная интерполяция" if data.get("gain_ok", True)
                        else "Поправка недоступна")
     local = {"mean": "Среднее", "median": "Медиана", "off": "Без вычитания фона"}
+    override = local_method(item, c)
     native = trace["channels"][c]
     for key, text in (("bg", "Фон"), ("signal", "Сигнал")):
         lo, hi = item[key]
@@ -183,7 +184,8 @@ def calculation(a, index, channel, unit="ppm"):
                  ["Число отсчётов", data["n"], ""], ["Заменено", data["replaced"], ""],
                  ["Среднее после фильтрации", data["mean"], "CPS"],
                  ["Модель фона серии", BACKGROUNDS[drift.get("background", "local")], ""],
-                 ["Локальный фон", local[item.get("background", "mean")], ""],
+                 ["Локальный фон канала" if override else "Локальный фон",
+                  local[override or item.get("background", "mean")], ""],
                  ["Применённый фон", data["bg"], "CPS"],
                  ["Эталон дрейфа", drift.get(item["kind"], ""), ""],
                  ["Модель дрейфа чувствительности", sensitivity, ""],
@@ -209,6 +211,9 @@ def calculation(a, index, channel, unit="ppm"):
         pairs = list(longerich.estimates(a, i, c, Budget(a, i)))
         for p in pairs:
             j, ic = p["j"], p["ic"]
+            for k, ch in ((i, ic), (j, c), (j, ic)):
+                if method := local_method(a.items[k], ch):
+                    rows.append(["Локальный фон канала", local[method], f"№{k+1} · {isotope(ch)}"])
             rows.extend([["Внешний эталон", _reference(a, j), ""],
                          ["Внутренний стандарт", isotope(ic), ""],
                          ["Сигнал аналита в паре", p["terms"][0], "CPS"],

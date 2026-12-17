@@ -16,6 +16,8 @@ def background_comparison(a, index, channel):
     for model, statistic in (("local", "mean"), ("local", "median"), ("linear", "mean"),
                              ("series", "mean"), ("robust", "mean"), ("poisson", "mean")):
         settings = dict(a.settings, items=[dict(s, background=statistic) for s in a.items])
+        for item in settings["items"]:
+            item.pop("local_background", None)
         config = dict(settings.get("drift", {}), background=model)
         if model != "poisson":
             config.pop("pool", None)

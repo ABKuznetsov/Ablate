@@ -47,11 +47,13 @@ def _strings():
     from .english_groups import EN as groups
     from .english_inspection import EN as inspection
     from .english_plots import EN as plots
+    from .english_plugins import EN as plugins
+    from .english_coverage import EN as coverage
     from .english_workspace import EN as workspace
     result = {}
     for group in (preferences, science, io, shell, _EXTRA, review, stages, protocol, results,
                   limits, reduction, method, qa, paste, masks, required, builder, contracts, overlap, periodic,
-                  groups, inspection, plots, workspace):
+                  groups, inspection, plots, workspace, plugins, coverage):
         for raw, value in group.items():
             source, translated = raw.strip(), value.strip()
             if (_RUSSIAN.search(source) and translated and not _MARKUP.search(source)

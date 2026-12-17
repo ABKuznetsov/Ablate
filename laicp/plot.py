@@ -193,6 +193,7 @@ class Plot(_Graph):
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._x = []
         self._xlabel = ""
+        self._fft_limit = None
         self._zoom = None
         self._yview = self._yrange = None
         self._curve_axis = None
@@ -214,7 +215,8 @@ class Plot(_Graph):
                  xlabel: str, ylabel: str, log: bool = False, windows: dict | None = None,
                  markers: list | None = None, error: str | None = None,
                  segments=None, active=None, separate=False, trends: dict | None = None,
-                 heatmap=False, shared_scale=False, masks=None):
+                 heatmap=False, shared_scale=False, masks=None,
+                 series_labels: dict[str, str] | None = None, fft_limit: float | None = None):
         self._cancel_title_click()
         self._y_title_rect = QRectF()
         self.cancel_pick(restore=False)
@@ -222,7 +224,10 @@ class Plot(_Graph):
         if (self._xlabel != xlabel or getattr(self, "_ylabel", None) != ylabel
                 or getattr(self, "_log", None) != log):
             self._fixed_y = None
-        if self._xlabel != xlabel or self._x != x:
+        if self._fft_limit != fft_limit:
+            self._fft_limit = fft_limit
+            self._zoom = self._yview = None
+        elif self._xlabel != xlabel or self._x != x:
             if self._lock_x and self._xlabel == xlabel and len(x) > 1 and len(self._x) > 1:
                 left, right = self._limits
                 self._zoom = bound_x(left, right - left, (x[0], x[-1]))
@@ -257,6 +262,10 @@ class Plot(_Graph):
             length = max(metrics.horizontalAdvance(s["name"]) for s in self._segments)
             self._top = min(155, length) + 22
         self._x, self._series, self._colors = x, series, colors
+        # Sample names are project data. Never localize them or parse them as
+        # isotope codes, even when a name happens to look like one.
+        self._series_labels = {key: " ".join(name.splitlines()).replace("\t", " ")
+                               for key, name in (series_labels or {}).items() if key in series and name.strip()}
         self._size_for_axes()
         self._xlabel, self._ylabel, self._log = xlabel, ylabel, log
         self._windows = {k: list(windows[k]) for k in _ZONES} if windows else {}
@@ -322,11 +331,18 @@ class Plot(_Graph):
 
     @property
     def _extent(self):
-        return self._x[0], self._x[-1]
+        # The interaction range never extends past the last Fourier bin.
+        end = self._x[-1]
+        return self._x[0], min(end, self._fft_limit) if self._fft_limit else end
 
     @property
     def _limits(self):
+        if self._fft_limit and self._zoom is None:
+            return self._x[0], self._fft_limit
         return self._zoom or self._extent
+
+    def _over_data(self, pos):
+        return self._area.contains(pos) and (not self._fft_limit or self._at(pos) <= self._x[-1])
 
     def _px(self, x):
         a, b = self._limits
@@ -353,7 +369,7 @@ class Plot(_Graph):
 
     def zoom(self, factor: float):
         if not self._error:
-            self._scale(factor, sum(self._limits) / 2)
+            self._scale(factor, sum(self._zoom or self._extent) / 2)
 
     def focus_window(self, key):
         """Zoom to one integration interval with room for both handles."""
@@ -369,9 +385,9 @@ class Plot(_Graph):
     def _scale(self, factor, center):
         if self._lock_x or factor <= 0 or self._handle or self._moving or self._pan or self._pick_start is not None:
             return
-        a, b = self._limits
+        a, b = self._zoom or self._extent
         width = (b - a) / factor
-        if width >= self._x[-1] - self._x[0]:
+        if width >= self._extent[1] - self._extent[0]:
             self.reset_zoom()
             return
         left, right = bound_x(center - (center - a) / factor, width, self._extent)
@@ -382,7 +398,7 @@ class Plot(_Graph):
             self.viewportChanged.emit()
 
     def wheelEvent(self, event):
-        if self._error or not self._area.contains(event.position()):
+        if self._error or not self._over_data(event.position()):
             event.ignore()
             return
         delta = event.angleDelta().y() or event.pixelDelta().y()
@@ -606,7 +622,7 @@ class Plot(_Graph):
                 if label.contains(pos):
                     self.measurementSelected.emit(index)
                     return
-        elif ((self._area.contains(pos) or handle or zone)
+        elif ((self._over_data(pos) or handle or zone)
               and (self._yrange is not None or self._segments)):
             self._pan = pos, self._limits, self._yrange, self._zoom, self._yview
             self._pan_button = event.button()
@@ -759,7 +775,7 @@ class Plot(_Graph):
     def _move_hover(self, pos):
         """Invalidate only the previous and new crosshair and tooltip bands."""
         old = self._hover
-        pos = pos if pos is not None and self._area.contains(pos) else None
+        pos = pos if pos is not None and self._over_data(pos) else None
         if old is None and pos is None:
             return
         if (old is not None and pos is not None and old.y() == pos.y()
@@ -781,12 +797,36 @@ class Plot(_Graph):
             dirty |= QRegion(visible.left(), y-4, visible.width(), height+8)
         self.update(dirty)
 
+    def _series_label(self, key):
+        return self._series_labels.get(key) or _isotope(key)
+
+    def _legend_layout(self):
+        """Return aligned column count, pitch and header height in logical pixels."""
+        if self._series_labels:
+            font = self.font()
+            font.setPixelSize(12)
+            font.setWeight(QFont.Weight.Normal)
+            metrics = QFontMetrics(font)
+            longest = max(metrics.horizontalAdvance(self._series_label(k)) for k in self._series)
+            space = self.width() - 32
+            # One long acquisition name should not force all the other
+            # samples into a single column on a wide plot.
+            target = min(300, max(84, 36 + longest))
+            columns = min(len(self._series), max(1, space // target))
+            pitch = space // columns
+        else:
+            columns, pitch = max(1, (self.width()-24) // 84), 84
+        return columns, pitch, 36 + 21 * math.ceil(len(self._series) / columns)
+
+    def snapshot_size(self) -> tuple[int, int]:
+        """Pixel dimensions including the title and legend, before allocating the 3× image."""
+        return 3 * self.width(), 3 * (self.height() + self._legend_layout()[2])
+
     def snapshot(self, title):
         """Redraw the displayed viewport at 3x, without hover or application chrome."""
         if self._error:
             raise ValueError(self._error)
-        columns = max(1, (self.width()-24) // 84)
-        top = 36 + 21 * math.ceil(len(self._series) / columns)
+        columns, pitch, top = self._legend_layout()
         if self.width() * (self.height()+top) > 14_000_000:
             raise ValueError("Для такого размера снимка выберите меньше каналов.")
         image = QImage(self.width()*3, (self.height()+top)*3, QImage.Format.Format_RGB32)
@@ -802,11 +842,14 @@ class Plot(_Graph):
             p.drawText(14, 20, p.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, self.width()-28))
             _font(p, 12)
             for n, key in enumerate(self._series):
-                x, y = 16 + 84 * (n % columns), 38 + 21 * (n // columns)
+                x, y = 16 + pitch * (n % columns), 38 + 21 * (n // columns)
                 p.setPen(QPen(self._color(key), 2 * self._line_width))
                 p.drawLine(x, y, x+17, y)
                 p.setPen(QColor("#263752"))
-                p.drawText(x+22, y+4, _isotope(key))
+                name = self._series_label(key)
+                if self._series_labels:
+                    name = p.fontMetrics().elidedText(name, Qt.ElideRight, pitch - 34)
+                p.drawText(x+22, y+4, name)
             p.translate(0, top)
             # A full-resolution export must not replace the reduced screen cache.
             previous = self._curve_axis, self._prepared, self._layer
@@ -882,6 +925,8 @@ class Plot(_Graph):
         a, b = self._limits
         start = max(0, bisect_left(self._x, a) - 1)
         stop = min(len(self._x), bisect_right(self._x, b) + 1)
+        if self._fft_limit and self._fft_limit < self._x[-1]:
+            stop = min(stop, bisect_right(self._x, self._fft_limit))
         # The joined timeline alone gets a screen-space envelope. Narrowing the
         # viewport restores detail from the original arrays, never a prior level.
         width = max(1., area.width())
@@ -994,7 +1039,7 @@ class Plot(_Graph):
         for j, (key, points) in enumerate(curves.items()):
             top = area.top() + height*j
             p.setPen(self._color(key).darker(140))
-            p.drawText(QRectF(25*self._space, top, 58*self._space, height), _CENTER, _isotope(key))
+            self._draw_lane_label(p, key, top, height)
             limits = self._prepared[key][2]
             if not limits:
                 continue
@@ -1022,6 +1067,13 @@ class Plot(_Graph):
             p.drawImage(QRectF(area.left(), top, area.width(), max(1., height-1)), line)
         p.restore()
 
+    def _draw_lane_label(self, p, key, top, height):
+        area = QRectF(25*self._space, top, 58*self._space, height)
+        name = self._series_label(key)
+        if self._series_labels:
+            name = p.fontMetrics().elidedText(name, Qt.ElideRight, int(area.width()))
+        p.drawText(area, _CENTER, name)
+
     def _draw_lanes(self, p, curves):
         """One independently scaled Y axis per channel, all sharing the same time map."""
         area = self._area
@@ -1036,7 +1088,7 @@ class Plot(_Graph):
                 _line(p, 25, top, area.right(), top, "#c8d3df", False)
             p.setPen(self._color(key).darker(140))
             self._axis_font(p, 13, True)
-            p.drawText(QRectF(25*self._space, top, 58*self._space, height), _CENTER, _isotope(key))
+            self._draw_lane_label(p, key, top, height)
             ys = list(self._prepared[key][2])
             self._axis_font(p, 11)
             p.setPen(QColor("#536478"))
@@ -1256,6 +1308,28 @@ class Plot(_Graph):
                 self.setCursor(Qt.CursorShape.PointingHandCursor)
         p.restore()
 
+    def _draw_frequency_limit(self, p, marked):
+        area = self._area
+        edge = self._px(self._x[-1])
+        zone = QRectF(edge, area.top(), area.right() - edge, area.height())
+        p.fillRect(zone, QColor("#eef1f5"))
+        _line(p, edge, area.top(), edge, area.bottom(), "#8391a4")
+        _font(p, 12, True)
+        p.setPen(QColor("#536478"))
+        text = tr("Выше предела Найквиста")
+        limit = "fs/2 = " + _tick(float(f"{self._x[-1]:.5g}")) + tr(" Гц")
+        metrics = p.fontMetrics()
+        width = metrics.horizontalAdvance(limit) + 10
+        if zone.width() >= max(width, metrics.horizontalAdvance(text) + 10):
+            p.drawText(zone, _CENTER, text + "\n" + limit)
+        elif zone.width() >= width:
+            p.drawText(zone, _CENTER, limit)
+        else:
+            # A limit just below 15 Hz leaves too little room inside the band.
+            box = QRectF(area.right() - width, 4, width, 23)
+            p.drawText(box, _CENTER, limit)
+            marked.append(box)
+
     def _draw_axes(self, p, lo, hi, py):
         r = self._area
         a, b = self._limits
@@ -1270,17 +1344,22 @@ class Plot(_Graph):
         for v in (() if self._separate else ticks):
             y = py(v)
             self._y_tick(p, r, y, 10**v if self._log else v, rotated_title=True)
-        for v in _linear(a, b, max(2, r.width() / (85 * self._space))):
+        xticks = _linear(a, b, max(2, r.width() / (85 * self._space)))
+        if self._fft_limit and self._zoom is None:
+            xticks = [v for v in xticks if r.right() - self._px(v) > 40 * self._space] + [b]
+        for v in xticks:
             x = self._px(v)
             if self._grid:
                 _line(p, x, r.top(), x, r.bottom(), "#e4ebf1")
             self._x_tick(p, r, x, v)
+        marked = []
+        if self._fft_limit and b > self._x[-1] and not math.isclose(b, self._x[-1], rel_tol=1e-12):
+            self._draw_frequency_limit(p, marked)
         _line(p, r.left(), r.top(), r.left(), r.bottom(), _AXIS, False)
         _line(p, r.left(), r.bottom(), r.right(), r.bottom(), _AXIS, False)
         p.setPen(QColor("#33475b"))
         self._x_title(p, r, self._xlabel)
         _font(p, 12, True)
-        marked = []
         for i, (value, label) in enumerate(self._markers):
             x = self._px(value)
             if not r.left() <= x <= r.right():
@@ -1395,6 +1474,18 @@ class Plot(_Graph):
                                              max(32, self.width()//2 - 60))
             title = name + "   ·   " + title
         w = max(148 if rows else 66, p.fontMetrics().horizontalAdvance(title) + 20)
+        entries = [(key, self._series_label(key), "—" if val is None else f"{val:.5g}") for key, val in rows]
+        if self._series_labels and entries:
+            _font(p)
+            metrics = p.fontMetrics()
+            values = max(metrics.horizontalAdvance(text) for _, _, text in entries)
+            names = max(metrics.horizontalAdvance(name) for _, name, _ in entries)
+            # Reserve a separate, right-aligned column for the widest number.
+            w = min(self.width() - 4, max(w, min(420, 47 + names + values)))
+            entries = [(key, metrics.elidedText(name, Qt.ElideRight, max(0, w - 47 - values)), text)
+                       for key, name, text in entries]
+            _font(p, 12, True)
+            title = p.fontMetrics().elidedText(title, Qt.ElideRight, w - 20)
         h = 30 + len(rows) * 19
         x = max(2, x - w - 12) if x + w + 12 > self.width() else x + 12
         visible = self.visibleRegion().boundingRect()
@@ -1405,14 +1496,13 @@ class Plot(_Graph):
         p.setPen(QColor("#1e3448"))
         p.drawText(QPointF(x + 10, y + 19), title)
         _font(p)
-        for i, (key, val) in enumerate(rows):
+        for i, (key, name, text) in enumerate(entries):
             row = y + 34 + i * 19
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(self._color(key))
             p.drawEllipse(QPointF(x + 13, row), 4, 4)
             p.setPen(QColor("#33475b"))
-            p.drawText(QPointF(x + 25, row + 4), _isotope(key))
-            text = "—" if val is None else f"{val:.5g}"
+            p.drawText(QPointF(x + 25, row + 4), name)
             p.drawText(QPointF(x + w - p.fontMetrics().horizontalAdvance(text) - 10, row + 4), text)
 
     def _draw_tip(self, p):

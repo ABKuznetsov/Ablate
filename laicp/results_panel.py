@@ -63,6 +63,11 @@ class _Grid(QAbstractTableModel):
             if type(val) in (float, int):
                 return Qt.AlignRight | Qt.AlignVCenter
             return None
+        if role == Qt.ToolTipRole:
+            note = self.report.get("cell_notes", {}).get(f"{n}-{col}")
+            if note:
+                value = str(val) if val is not None else language.tr(self.report["missing"].get(f"{n}-{col}", "—"))
+                return self.headerData(col, Qt.Horizontal, Qt.DisplayRole) + "  " + value + "\n" + language.tr(note)
         if val is None:
             reason = self.report.get("missing", {}).get(f"{n}-{col}")
             if reason:
@@ -101,7 +106,10 @@ class ResultsPanel(QWidget):
         self.unit_box.setMaximumWidth(110)
         self.unit_box.setAccessibleName("Единицы концентрации")
         self.unit_box.activated.connect(lambda: owner.change_unit(self.unit_box.currentData()))
-        col.addWidget(row(self.views, self.unit_box, self.status))
+        self.review_bg = button("", self.review_background, symbol="warning")
+        self.review_bg.setProperty("keepText", True)
+        self.review_bg.hide()
+        col.addWidget(row(self.views, self.unit_box, self.status, self.review_bg))
         self.stack = QStackedWidget()
         col.addWidget(self.stack, 1)
         page = QWidget()
@@ -290,8 +298,18 @@ class ResultsPanel(QWidget):
         self.note.clear()
         self.tools.bar.setEnabled(False)
 
+    def review_background(self):
+        from .local_background_dialog import open_background
+        open_background(self.owner, from_results=True)
+
     def refresh(self):
+        from .local_background_dialog import affected
         a, view = self.owner.a, self.view
+        alerts = affected(a)
+        self.review_bg.setVisible(bool(alerts))
+        if alerts:
+            self.review_bg.setText(language.tr("Проверить фон") + f" · {len(alerts)}")
+            self.review_bg.setToolTip(language.tr("Измерения") + "  " + ", ".join(f"№{i+1}" for i in alerts))
         if a is not self.a:
             self._clear()
             self.cache.clear()
@@ -372,7 +390,14 @@ class ResultsPanel(QWidget):
             report = dict(report, rows=units.headers_and_rows(report["rows"], unit),
                           note=report["note"].replace("ppm", units.title(unit)))
         self.report, self.checkpoint = report, checkpoint
-        self.hint.setText(notation.channels(report["note"]))
+        hint = language.tr(notation.channels(report["note"]))
+        if report.get("coverage"):
+            details = report["coverage"].values()
+            total = sum(len(d["required"]) for d in details)
+            done = total - sum(len(d["missing"]) for d in details)
+            if total:
+                hint = language.tr("Каналов рассчитано") + f"  {done}/{total}   ·   " + hint
+        self.hint.setText(hint)
         if len(report["rows"]) < 2:
             self.note.setText("На листе нет данных для экспорта.")
             return

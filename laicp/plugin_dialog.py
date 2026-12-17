@@ -1,9 +1,9 @@
 """Standalone plugin inventory, application preferences and revision-bound previews."""
 from platform import python_version
 
-from PySide6.QtCore import QSignalBlocker, QSize, Qt, QTimer, qVersion
+from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QTimer, qVersion
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QLineEdit, QListWidget,
+from PySide6.QtWidgets import (QBoxLayout, QCheckBox, QComboBox, QGridLayout, QLineEdit, QListWidget,
                                QListWidgetItem, QMessageBox, QScrollArea, QSlider, QSpinBox, QStackedWidget, QWidget)
 from pcc.qt import Methods, Panel, Permissions
 
@@ -24,6 +24,31 @@ _OVERLAP_PACKAGE = "isotope-overlap-1.0.0.sciplugin"
 _OVERLAP_SHA256 = "d9396a2d49acaaa8e4f9d9d718b5c03c3d558dcfa4c7aab72388ec907578d2c5"
 
 
+class _PluginHeader(QWidget):
+    """Keep translated commands legible at large font sizes and narrow widths."""
+    def __init__(self, actions, language):
+        super().__init__()
+        self.groups = (row(*actions, None), row(None, label("Язык интерфейса", "sub"), language))
+        layout = lay(self)
+        for group in self.groups:
+            layout.addWidget(group)
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        hint.setWidth(max(w.minimumSizeHint().width() for w in self.groups))
+        return hint
+
+    def event(self, event):
+        if event.type() in (QEvent.Resize, QEvent.LayoutRequest, QEvent.Show) and hasattr(self, "groups"):
+            layout = self.layout()
+            needed = sum(w.minimumSizeHint().width() for w in self.groups) + layout.spacing()
+            direction = QBoxLayout.TopToBottom if self.width() < needed else QBoxLayout.LeftToRight
+            if direction != layout.direction():
+                layout.setDirection(direction)
+                self.updateGeometry()
+        return super().event(event)
+
+
 class PluginCenter(LayerActions, Dialog):
     def __init__(self, owner):
         super().__init__(owner)
@@ -39,10 +64,13 @@ class PluginCenter(LayerActions, Dialog):
         self.plugins.changed.connect(self.sync_menu)
         self.note = self.plugins.message
         self.close_button = self.plugins.close_button
+        self.offers_dialog = None
+        self.offered_versions = None
         self.prepare_jobs(self.plugins)
         lay(self, 0).addWidget(self.plugins)
         self.plugins.add.setEnabled(self.installed)
         self.plugins.add.setText("Установить пакет данных (.whl)…")
+        self.plugins.check.setText("Каталог пакетов данных (.whl)…")
         if not self.installed:
             self.plugins.add.setToolTip("Установка пакетов доступна в установленном Ablate.")
         menu = self.plugins.packages.menu()
@@ -69,14 +97,73 @@ class PluginCenter(LayerActions, Dialog):
         footer.insertWidget(footer.indexOf(self.close_button), self.passport)
         self.paste = button("Вставить Python", lambda: self.plugin_action("paste", ""), "primary", "plugins")
         self.translation = button("Языковой пакет из JSON…", lambda: self.plugin_action("language", ""))
-        header = row(self.paste, self.translation, None, label("Язык интерфейса", "sub"), self.language)
-        layout.insertWidget(0, header)
+        self.check_button = button("Проверить обновления…", self.check_updates)
+        self.header = _PluginHeader((self.paste, self.translation, self.check_button), self.language)
+        layout.insertWidget(0, self.header)
         self.plugins.table.currentCellChanged.connect(self.method_info)
         self.plugins.table.cellDoubleClicked.connect(lambda r, c: self.show_method() if c == 0 else None)
         self.plugins.changed.connect(self.method_info)
         self.method_info()
         area = self.screen().availableGeometry()
         self.resize(min(900, area.width()-30), min(400, area.height()-70))
+
+    def is_busy(self):
+        return super().is_busy() or (self.offers_dialog is not None and self.offers_dialog.is_busy())
+
+    def reject(self):
+        if self.is_busy():
+            return
+        if self.offers_dialog is not None:
+            self.offers_dialog.reject()
+        super().reject()
+
+    def check_updates(self):
+        from . import plugin_catalogue
+        if self.offers_dialog is not None:
+            self.offers_dialog.raise_()
+            return
+        self.start_job(plugin_catalogue.discover, self.show_offers)
+
+    def show_offers(self, offers):
+        """Use a startup snapshot or a fresh check, without a second network request."""
+        from . import plugin_catalogue
+        from .plugin_offers import PluginOffers
+        if self.offers_dialog is not None:
+            self.offers_dialog.raise_()
+            return self.offers_dialog
+        if self.is_busy():
+            return
+        try:
+            offers = plugin_catalogue.pending(offers)
+            self.offered_versions = {offer.asset.id: offer.asset.version for offer in offers}
+            if self.plugins.catalog is not None:
+                self.plugins.set_catalog(None)
+            self._display_versions()
+            if not offers:
+                self.note.setText("Новых плагинов и обновлений нет.")
+                return
+            dialog = PluginOffers(self, offers)
+        except Exception as exc:
+            self.note.setText(str(exc) or "Не удалось выполнить операцию.")
+            return
+        self.offers_dialog = dialog
+        dialog.finished.connect(self._offers_closed)
+        dialog.open()
+        return dialog
+
+    def _offers_closed(self):
+        dialog, self.offers_dialog = self.offers_dialog, None
+        dialog.deleteLater()
+
+    def _display_versions(self):
+        # A combined release check covers both formats, while PCC's legacy
+        # one-click installer only accepts wheels. Keep their actions separate.
+        if self.offered_versions is None:
+            return
+        from .language import tr
+        for key in self.plugins.installed:
+            cell = self.plugins.table.item(self.plugins.row_index[key], 4)
+            cell.setText(self.offered_versions.get(key) or tr("Нет обновлений"))
 
     def _package_action(self, menu, title, command):
         from PySide6.QtGui import QAction
@@ -141,6 +228,7 @@ class PluginCenter(LayerActions, Dialog):
         self.refresh_languages()
 
     def sync_menu(self):
+        self._display_versions()
         self.owner.sync_plugin_menu()
         self.refresh_languages()
         if not self.note.text():
@@ -152,6 +240,7 @@ class PluginCenter(LayerActions, Dialog):
         self.sync_menu()
 
     def show_catalog(self, assets):
+        self.offered_versions = None
         self.plugins.set_catalog(assets)
         self.note.setText(f"Совместимых пакетов в каталоге · {len(assets)}")
         self.method_info()
@@ -316,9 +405,9 @@ class Preferences(Dialog):
         self.check_on_startup.setChecked(startup_updates.enabled())
         self.check_on_startup.toggled.connect(startup_updates.set_enabled)
         options.addWidget(self.check_on_startup)
-        options.addWidget(label("Раз в сутки после запуска Ablate проверяет оболочку и установщик на GitHub, "
-                                "а Scientific Core на PyPI. Перед установкой вы увидите список изменений "
-                                "и сможете отложить обновление.", "sub", True))
+        options.addWidget(label("Раз в сутки при запуске Ablate проверяет новые плагины и обновления оболочки, "
+                                "установщика и плагинов на GitHub, а Scientific Core на PyPI. "
+                                "Вы сами выбираете, что и когда установить.", "sub", True))
         content = QWidget()
         group = lay(content, 0, 0, True)
         group.addWidget(card)

@@ -3,7 +3,7 @@ from collections import Counter
 import json
 
 from . import calibration as cal
-from .analysis import active_stages
+from .analysis import active_stages, local_method
 from .drift import material
 from .longerich import DOI
 from .protocol import fingerprint
@@ -15,13 +15,31 @@ _MODELS = {
     "local": "Вычитали постоянный уровень своего фонового окна.",
     "linear": "На окно сигнала продолжали линейную регрессию фонового окна по времени.",
     "series": "Фон интерполировали между окнами одного типа. Вне опор оставляли локальный уровень.",
-    "robust": "Для каждого канала строили устойчивую модель по фоновым окнам серии.",
+    "robust": "Строили устойчивую модель по фоновым окнам серии.",
     "poisson": "Для совместимых каналов с редким счётом суммировали импульсы и делили на суммарную "
                "экспозицию. Для остальных использовали устойчивую модель серии.",
 }
 _KINDS = {"spot": "Точки", "profile": "Профили"}
 _QC = ("Проект не хранит назначение независимой контрольной пробы и результат её проверки. "
        "Для оценки правильности приложите отдельный отчёт QA/QC.")
+
+
+def local_channels(item):
+    """Only explicit choices actually applied in this revision."""
+    if item.get("role") == "blank":
+        return {}
+    return {c: method for c in sorted(item.get("local_background", {}))
+            if (method := local_method(item, c))}
+
+
+def local_choices(item):
+    return ", ".join(f"{c}={method}" for c, method in local_channels(item).items())
+
+
+def local_rows(a, indices):
+    for i in indices:
+        if choices := local_choices(a.items[i]):
+            yield [f"Локальный фон · №{i+1}", choices]
 
 
 def _range(values, unit):
@@ -101,6 +119,8 @@ def _method_rows(a, result_label, unit):
                     backgrounds["постоянный фон плагина вместо модели"] += 1
                 elif s.get("background") == "off":
                     backgrounds["без вычитания фона"] += 1
+                elif method := local_method(s, c):
+                    backgrounds["локальная медиана канала" if method == "median" else "локальное среднее канала"] += 1
                 else:
                     backgrounds["медиана" if s.get("background") == "median" else "среднее"] += 1
         for key, counts in (("Фильтр", filters), ("Локальный фон", backgrounds)):
@@ -110,10 +130,12 @@ def _method_rows(a, result_label, unit):
                                  "В отношениях использовали общие отсчёты аналита и ВС.")
         config = a.settings.get("drift", {})
         model = config.get("background", "local")
+        overrides = list(local_rows(a, signals))
         if any(key in backgrounds for key in ("среднее", "медиана")):
-            yield "Модель фона", _MODELS[model]
+            yield "Модель фона по умолчанию" if overrides else "Модель фона", _MODELS[model]
             if model == "poisson":
                 yield "Окон для редкого счёта", str(config.get("pool", DEFAULT_COUNT_POOL) or "Вся серия")
+        yield from overrides
         if config.get("level_spots") and len(signals) > len(profiles):
             yield "Точки", "Из чистого сигнала вычитали линейный тренд относительно начала окна."
         for kind, name in _KINDS.items():
@@ -216,6 +238,8 @@ def journal(a):
             status = "Интервалы" if all(item[k] == mark[k] for k in ("bg", "signal")) else "Интервалы изменены"
             yield [status, i+1, item["name"], "", mark["id"] + " · " + mark["input_sha256"],
                    mark["version"], mark["sha256"]]
+        for c, method in local_channels(item).items():
+            yield ["Локальный фон", i+1, item["name"], c, method]
         for mask in item.get("masks", []):
             yield ["Маска", i+1, item["name"], ", ".join(mask["channels"]) or "Все",
                    f"Индексы от нуля {mask['start']}–{mask['end']}. {mask.get('note', '')}".strip()]

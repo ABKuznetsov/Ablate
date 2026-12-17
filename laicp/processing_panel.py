@@ -105,6 +105,8 @@ class ProcessingPanel(QWidget):
                                hint="Применить модель фона к серии и оценку в окне к выбранной записи "
                                     "или группе. Настройки фильтра и усреднения остаются прежними.")
         self.apply_bg.setAccessibleName("Применить фон")
+        self.individual_bg = button("Фон измерения…", self.open_background)
+        self.individual_bg.setToolTip("Выбрать локальный фон отдельных каналов без смены модели серии.")
         self.bg = combo({"mean": "Среднее", "median": "Медиана", "off": "Без вычитания"})
         # Linear and count models hide the statistic selector. Keep the same
         # measurement-level opt-out available without changing the series model.
@@ -162,6 +164,7 @@ class ProcessingPanel(QWidget):
         bg.addWidget(self.calculation)
         bg.addWidget(self.show_bg)
         bg.addWidget(self.apply_bg)
+        bg.addWidget(self.individual_bg)
         bg.addWidget(button("Сравнить модели фона…", self.compare_background, "flat"))
         col.addWidget(panel)
         col.addWidget(self.spikes)
@@ -264,6 +267,10 @@ class ProcessingPanel(QWidget):
             layout.addWidget(cmd)
         self.plugin_commands.setVisible(bool(commands))
 
+    def open_background(self):
+        from .local_background_dialog import open_background
+        open_background(self.owner)
+
     def compare_background(self):
         from .inspection_dialog import BackgroundComparison
         dialog = BackgroundComparison(self.owner)
@@ -311,6 +318,16 @@ class ProcessingPanel(QWidget):
             self.channel.addItem(isotope(c), c)
         self.channel.setCurrentIndex(self.channel.findData(w.channel))
         self.rows = w.rows
+        from .local_background_dialog import warnings
+        flagged = warnings(w.rows)
+        overrides = [c for c, entry in w.rows.items() if entry.get("local_background")]
+        caption = tr("Проверить фон") + f" · {len(flagged)}" if flagged else tr("Фон измерения…")
+        self.individual_bg.setText(caption)
+        from .style import set_symbol
+        set_symbol(w.background_alert, "warning" if flagged else "check")
+        w.background_alert.setVisible(bool(flagged or overrides))
+        w.background_alert.setText(caption if flagged else tr("Локальный фон") + f" · {len(overrides)}")
+        w.background_alert.setToolTip(", ".join(map(isotope, flagged or overrides)))
         self.apply.setEnabled(False)
         self.reset.setEnabled(False)
         self.display()
@@ -377,7 +394,9 @@ class ProcessingPanel(QWidget):
             cell.setToolTip(shown(value, 10))
         if not message:
             if result.get("status") and result["status"] != self.method.text():
-                message = result["status"]
+                message = isotope(c) + " · " + tr(result["status"])
+                if result.get("net", 0) <= 0:
+                    message += "\n" + tr("Чистый сигнал неположителен. Проверьте фоновое окно.")
             elif result.get("replaced"):
                 message = "Проверьте узкие пики. Они могут быть реальными включениями."
             elif result.get("net", 0) <= 0:
@@ -427,6 +446,9 @@ class ProcessingPanel(QWidget):
             calculation = f"Модель в центре · {shown(result['bg_model'], 5)} CPS"
             if observed and observed.get("step") and observed["zeros"]*2 >= observed["samples"]:
                 text = "Много нулей. Проверьте режим «Редкий счёт · Пуассон»."
+        if result and result.get("local_background"):
+            text = tr("Локальное среднее" if result["local_background"] == "mean" else "Локальная медиана")
+            calculation = isotope(self.channel.currentData()) + f" · {shown(result['bg'], 5)} CPS"
         self.method.setText(text)
         self.calculation.setText(calculation)
         self.calculation.setVisible(bool(calculation))

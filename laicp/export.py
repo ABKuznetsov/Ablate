@@ -7,7 +7,7 @@ import re
 from statistics import fmean, stdev
 
 from . import calibration as cal
-from .analysis import active_stages
+from .analysis import active_stages, local_method
 from .figure import figure
 from .series import DEFAULT_COUNT_POOL, DEFAULT_DESPIKE_THRESHOLD, require
 from .timeline import timeline
@@ -33,11 +33,12 @@ def _require_profile(a, index):
 
 
 def results_table(a):
+    extra = ["Локальный фон канала"] if any(s.get("local_background") for s in a.items) else []
     yield ["Анализ", "Файл", "Роль", "Канал", "Фон, CPS", "Среднее, CPS", "Чистый, CPS",
            "SD, CPS", "RSD, %", "Отношение к ВС", "Концентрация, ppm", "Источник ppm",
            "Тип измерения", "Выбран для калибровки", "Канал отношения", "Пар для ppm",
            "Фон до, CPS", "Чистый до, CPS", "Множитель дрейфа", "Предупреждение",
-           "2SE, CPS", "N сигнала", "Заменено в обоих окнах"]
+           "2SE, CPS", "N сигнала", "Заменено в обоих окнах", *extra]
     for i, item in enumerate(a.items):
         if not item.get("included", True):
             continue
@@ -48,7 +49,7 @@ def results_table(a):
         if role == "blank":
             for c, values in trace["channels"].items():
                 yield [*prefix, c, None, fmean(values), None, stdev(values), None, None, None, "", *suffix,
-                       None, None, None, None, None, "", None, None, None]
+                       None, None, None, None, None, "", None, None, None, *([None] if extra else [])]
             continue
         for c, row in a.results(i).items():
             source = "Задано" if i in a.references or c in cal.selected_internals(a, i) else "Расчёт"
@@ -59,7 +60,7 @@ def results_table(a):
                    source if row["ppm"] is not None else "", *suffix, cal.primary(a, i), n,
                    row.get("bg_local", row["bg"]), row.get("net_before", row["net"]), row.get("gain", 1.),
                    row.get("status", ""), row["two_se"], row.get("n", item["signal"][1] - item["signal"][0] + 1),
-                   row["replaced"]]
+                   row["replaced"], *([local_method(item, c)] if extra else [])]
 
 
 def pairs_table(a):
@@ -141,10 +142,11 @@ def drift_table(a):
     for c, rows in summary["rows"].items():
         for r in rows:
             blank = r["role"] == "blank"
+            method = None if blank else local_method(a.items[r["index"]], c)
             detail = []
             if counting:
-                d = {} if blank else a.stats(r["index"])[c].get("count_background", {})
-                detail = [None if blank or r["bg"] is None else settings.get("pool", DEFAULT_COUNT_POOL) or "Вся серия",
+                d = {} if blank or method else a.stats(r["index"])[c].get("count_background", {})
+                detail = [None if blank or method or r["bg"] is None else settings.get("pool", DEFAULT_COUNT_POOL) or "Вся серия",
                           *(d.get(key) for key in ("windows", "counts", "exposure", "upper95", "excluded"))]
             yield [r["index"]+1, r["name"], _KINDS[r["kind"]], _ROLES[r["role"]], c,
                    "Прибор" if summary["clock"] else "Условная", r["bg_time"], None if blank else r["time"],
@@ -152,7 +154,8 @@ def drift_table(a):
                    None if blank else r["bg_after"], r["signal_slope"], r["signal_after"],
                    r["bg_r2"], r["signal_r2"], "Да" if r["control"] else "Нет",
                    None if blank else r["gain"], r["status"],
-                   "" if blank else "off" if r["bg"] is None else settings.get("background", "local"),
+                   "" if blank else "off" if r["bg"] is None else
+                   "local:" + method if method else settings.get("background", "local"),
                    "" if blank else settings.get(r["kind"], ""), "Да" if not blank and r["kind"] == "spot"
                    and settings.get("level_spots") else "Нет", r.get("bg_model"), r["material"], r["internal"],
                    r["ratio_before"], r["ratio"], r["sensitivity_before"], r["sensitivity"],
@@ -190,12 +193,14 @@ def profiles_table(a, selected=None, periods=0):
 
 
 def method_table(a, unit="ppm"):
+    from .reporting import local_choices
+    extra = ["Локальный фон по каналам"] if any(s.get("local_background") for s in a.items) else []
     yield ["Анализ", "Файл", "Фон от, с", "Фон до, с", "Сигнал от, с", "Сигнал до, с",
            "Отсчётов сигнала", "Границы предложены автоматически", "Лазер, Гц", "Скорость, мкм/с",
            "ВС", "ВС, " + title(unit), "Эталон", "Синтетические данные", "Роль", "Тип измерения",
            "Выбран для калибровки", "Прибор", "Дата и время измерения",
            "Фон", "Фильтр Хампеля", "Периодов в окне", "В сводке", "Материал", "Все ВС в " + title(unit),
-           "Порог Хампеля, × 1,4826 MAD", "Нормализация"]
+           "Порог Хампеля, × 1,4826 MAD", "Нормализация", *extra]
     for i, s in enumerate(a.items):
         trace = a.trace(i)
         meta = trace.get("metadata", {})
@@ -222,7 +227,7 @@ def method_table(a, unit="ppm"):
                "" if role == "blank" else ", ".join(f"{c} {convert(cal.internal_value(a, i, c), unit) or '—'}"
                                                      for c in cal.selected_internals(a, i)),
                s.get("despike_threshold", DEFAULT_DESPIKE_THRESHOLD) if role != "blank" and s.get("despike") else None,
-               a.reduction if role != "blank" else None]
+               a.reduction if role != "blank" else None, *([local_choices(s)] if extra else [])]
 
 
 def masks_table(a):
@@ -278,6 +283,7 @@ def fft_table(a, i, c):
 
 def status_table(a, result_label, unit):
     """Distinguish the saved protocol from subsequent edits to individual settings."""
+    from .reporting import local_rows
     yield ["Параметр", "Значение"]
     yield ["Статус результатов", result_label]
     yield ["Серия", a.settings["name"]]
@@ -285,6 +291,7 @@ def status_table(a, result_label, unit):
     yield ["Единицы концентрации в таблицах", title(unit)]
     yield ["Включено измерений", sum(item.get("included", True) for item in a.items)]
     yield ["Модель фона серии", a.settings.get("drift", {}).get("background", "local")]
+    yield from local_rows(a, range(len(a.items)))
     yield ["Эталоны калибровки", ", ".join(str(i + 1) for i in a.references)]
     yield ["Внутренние стандарты", ", ".join(a.internals)]
     saved = a.settings.get("protocol")

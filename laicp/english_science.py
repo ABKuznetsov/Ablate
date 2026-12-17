@@ -71,6 +71,7 @@ EN = {
     "Устойчивый фон серии — ": "Robust series background — ",
     "Исключено всплесков фона — ": "Background spikes excluded — ",
     "Выбросов в окне фона — ": "Outliers in background window — ",
+    "Выброс фона · для этого канала использованы соседние окна": "Background outlier · nearby windows used for this channel",
     "Окно фона исключено как выброс": "Background window excluded as an outlier",
 
     # calibration.py

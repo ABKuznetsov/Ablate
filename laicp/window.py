@@ -130,6 +130,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.ui_language = appearance.language()
         self._languages = {}
         self._periodic_dialog = None
+        self._comparison = self._comparison_state = None
         self._periodic_id = None
         self.guide = self.empty_guide = None
         self.guide_packs = {}
@@ -387,6 +388,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.action(export_menu, "Рисунок, таблицы и проект · ZIP…", self.package)
         self.plugin_menu = self.menuBar().addMenu("Плагины")
         self.plugin_action = self.action(self.plugin_menu, "Центр плагинов…", self.open_plugin_center)
+        self.plugin_updates_action = self.action(self.plugin_menu, "Новые плагины и обновления…",
+                                                 self.show_plugin_updates)
         self.sync_plugin_menu()
         help_menu = self.menuBar().addMenu("Справка")
         self.action(help_menu, "Методы расчёта", self.help, "F1")
@@ -401,6 +404,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         updates = help_menu.addMenu("Проверить обновления")
         for component, caption in (("app", "Программа…"), ("shell", "Оболочка…"), ("core", "Scientific Core…")):
             self.action(updates, caption, lambda source=component: self.check_updates(source))
+        self.action(updates, "Плагины…", self.show_plugin_updates)
         self.core_action = self.action(help_menu, "Управление версиями…", self.open_core_dialog)
         popup = QMenu(self.exports)
         popup.addActions(export_menu.actions())
@@ -559,7 +563,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                           button("", lambda: self.plot.zoom(1.5), "tiny", "plus", "Увеличить"),
                           button("", self.plot.reset_zoom, "tiny", "fit", "Весь диапазон"), spacing=2)
         self.drift_b = button("Коррекция дрейфа", self.drift, "flat", "cal", "До и после коррекции · Ctrl+D")
-        col.addWidget(row(self.tabs, None, self.graph_tools, self.drift_b, spacing=2))
+        tab_row = row(self.tabs, None, self.graph_tools, self.drift_b, spacing=2)
+        col.addWidget(tab_row)
         self.legend = QScrollArea()
         self.legend.setWidgetResizable(True)
         self.legend.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -580,8 +585,18 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.mode.currentIndexChanged.connect(self.view_change)
         self.axis.currentIndexChanged.connect(self.draw)
         self.average_label = label("Усреднение", "sub")
+        self.compare_button = button("Сравнить…", lambda: self.analysis_tool("compare"), "compare",
+                                     "compare", "Открыть сравнение графиков и образцов")
         self.profile_opts = row(self.mode, self.average_label, self.signal_average, self.periods, self.axis,
-                                self.heat_scale, self.heat_key, None)
+                                self.compare_button, self.heat_scale, self.heat_key, None)
+        self.mode.setMinimumContentsLength(9)
+        self.mode.setSizeAdjustPolicy(self.mode.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.mode.setMinimumWidth(128)
+        self.mode.setMaximumWidth(315)
+        self.mode.currentTextChanged.connect(self.mode.setToolTip)
+        self.mode.setToolTip(self.mode.currentText())
+        self.profile_opts.layout().setStretch(0, 3)
+        self.profile_opts.layout().setStretch(self.profile_opts.layout().count()-1, 2)
         self.trend_channel = combo({})
         self.trend_role = combo({"sample": "Образцы", "reference": "Стандарты", "all": "Все измерения"})
         self.trend_kind = combo({"": "Точки и профили", "spot": "Точки", "profile": "Профили"})
@@ -617,6 +632,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         scroll.setWidget(self.plot)
         self.plot_scroll = scroll
         self.plots = PlotWorkspace(self, scroll)
+        tab_row.layout().insertWidget(1, self.plots.gallery_button)
         self.trend_plot = DriftPlot()
         self.trend_plot.selected.connect(self.select_region)
         self.trend_plot.activated.connect(self.open_measurement)
@@ -763,10 +779,15 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                                f"QPushButton:checked {{background:{color};border-color:{color};color:white;}}")
             self.pick_buttons[key] = pick
         b.addWidget(row(*self.pick_buttons.values(), spacing=4))
-        self.pick_buttons["mask"] = button("Исключить участок", lambda: self.pick_window("mask"), "flat")
+        self.pick_buttons["mask"] = button("Исключить участок", lambda: self.pick_window("mask"), "excludeRange")
         self.pick_buttons["mask"].setCheckable(True)
         self.mask_list = button("", self.edit_masks, "flat")
         b.addWidget(row(self.pick_buttons["mask"], self.mask_list))
+        self.background_alert = button("", lambda: self.processor.open_background(), symbol="warning")
+        self.background_alert.setProperty("keepText", True)
+        self.background_alert.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.background_alert.hide()
+        b.addWidget(self.background_alert)
         self.inputs = {}
         self.durations = {}
         self.counts = {}
@@ -987,6 +1008,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                 guide.retranslate()
         if self.statusBar().currentMessage() and hasattr(self, "_status_source"):
             self.message(self._status_source)
+        if self._comparison:
+            self._comparison.sync_language()
         self.update_graph_settings("language")
 
     def update_graph_settings(self, key):
@@ -1136,6 +1159,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             a = self.a
             self.update_storage()
             self.update_availability()
+            if self._comparison:
+                self._comparison.sync_project()
             if not a.items:
                 self.show_empty()
                 return
@@ -1325,6 +1350,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.plots.gallery.refresh()
 
     def fill_table(self):
+        from .language import tr
         t = self.table
         self.result_title.setText(self.item["name"])
         self.rows = self.a.results(self.index)
@@ -1352,10 +1378,13 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                     cell.setIcon(QIcon(marker))
                     if data.get("status"):
                         cell.setText(txt + "  ⚠")
-                        cell.setToolTip(data["status"])
+                        cell.setToolTip(tr(data["status"]))
                 else:
                     cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                    cell.setToolTip(str(value) if value is not None else "Нет расчёта")
+                    if key == "ppm" and value is None:
+                        cell.setToolTip(tr(review.missing_reason(self.a, self.index, c, data)))
+                    else:
+                        cell.setToolTip(str(value) if value is not None else tr("Нет расчёта"))
                 t.setItem(j, k, cell)
         t.setCurrentCell(list(self.rows).index(self.channel), 0)
         self.show_calc()
@@ -1681,7 +1710,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         if self.blank:
             text = f"Среднее  {shown(r['mean'])} CPS\nSD  {shown(r['sd'])} CPS"
         else:
-            method = "медиана" if self.item.get("background") == "median" else "среднее"
+            method = "медиана" if r.get("local_background", self.item.get("background")) == "median" else "среднее"
             text = (f"Среднее   {shown(r['mean'])}\n− Фон ({method})  {shown(r['bg'])}\n"
                     f"= {shown(r['net'])} CPS")
             if r["bg"] is None:
@@ -1693,6 +1722,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                         f"   ·   Коэффициент   × {shown(r['gain'])}\nПосле   {shown(r['net'])} CPS")
                 if r.get("status"):
                     text += "\n" + r["status"]
+            if r.get("local_background"):
+                text += "\n" + ("Локальное среднее" if r["local_background"] == "mean" else "Локальная медиана")
             ic = cal.primary(self.a, self.index)
             if ic:
                 text += f"\nКанал / {isotope(ic)}   {shown(r['ratio'])}"
@@ -2091,7 +2122,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             if self._update_notice is not None:
                 self._update_notice.reject()
             for dialog in (self._preview_dialog, self._preferences, self._periodic_dialog, self._plugin_dialog,
-                           self._core_dialog, self._extra_plot):
+                           self._core_dialog, self._extra_plot, self._comparison):
                 if dialog:
                     dialog.reject()
             self.processor.stop()
@@ -2254,6 +2285,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         return True
 
     def changed_series(self, path=None, imported=False):
+        if self._comparison:
+            self._comparison.reject()
+        self._comparison_state = None
         self.path = path
         self.saved = None if imported else self.session.history.revision
         if not self.a.items:
@@ -2341,6 +2375,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         packs, buttons, periodic, guides = {}, [], None, {}
         self.plugin_menu.clear()
         self.plugin_menu.addAction(self.plugin_action)
+        self.plugin_menu.addAction(self.plugin_updates_action)
         separator = self.plugin_menu.addSeparator()
         separator.setVisible(False)
         try:
@@ -2476,9 +2511,17 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         from .update_notice import check_now
         check_now(self, source)
 
-    def offer_updates(self, shell, core, core_notes="", *, app=None):
+    def show_plugin_updates(self, offers=None):
+        self.open_plugin_center()
+        if self._plugin_dialog:
+            if offers is None:
+                self._plugin_dialog.check_updates()
+            else:
+                self._plugin_dialog.show_offers(offers)
+
+    def offer_updates(self, shell, core, core_notes="", *, app=None, plugins=()):
         from .update_notice import offer_updates
-        offer_updates(self, shell, core, core_notes, app=app)
+        offer_updates(self, shell, core, core_notes, app=app, plugins=plugins)
 
     def open_core_dialog(self):
         from .update_dialog import ComponentsDialog

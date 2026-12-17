@@ -19,6 +19,7 @@ MICROANALYSIS = BUILTIN.with_name("microanalysis.json")
 GEOREM_URL = "https://georem.earth/sample_query_pref.asp"
 CATALOGUES = {
     "usgs": "USGS",
+    "jochum": "Jochum et al. (2011)",
     "chromite": "Хромиты",
     "uqac": "UQAC",
     "nim": "NIM China",
@@ -128,9 +129,16 @@ class StandardLibrary:
                 add("project", doc)
         for doc in read_file(BUILTIN):
             add("nist" if doc["source"].startswith("NIST ·") else "iolite", doc)
+        # Ship the additional compositions inside the Shell. A Shell-only upgrade
+        # keeps the original host JSON and the project's existing calibration pins.
+        from . import glass_matrix, reference_glasses
+        for doc in reference_glasses.records():
+            add("jochum", doc)
         for doc in read_file(MICROANALYSIS):
             key = doc["source"].split()[0].lower()
             add("chromite" if key == "wang" else key, doc)
+            if key == "usgs" and (extended := glass_matrix.extend(doc)):
+                add("usgs", extended)
         return list(entries.values())
 
     def _store(self, records, category):
