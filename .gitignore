@@ -11,3 +11,6 @@
 output/
 Plugins/*/bundled.txt
 *.license
+/installer/
+/examples/
+/docs/

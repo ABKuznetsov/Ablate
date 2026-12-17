@@ -1,0 +1,232 @@
+"""Qt view of the enabled data-only workflow guides. No project edits or plugin callbacks."""
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtWidgets import QComboBox, QScrollArea, QSizePolicy, QWidget
+
+from . import workflow_inspector
+from .controls import button, frame, label, lay, row
+from .language import tr
+from .style import colors, icon
+
+
+def _choice():
+    box = QComboBox()
+    box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+    box.setMinimumContentsLength(8)
+    box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+    box.setProperty("keepText", True)
+    return box
+
+
+def _text(widget):
+    widget.setProperty("keepText", True)
+    return widget
+
+
+class GuidePanel(QWidget):
+    """Only the currently visible panel reads the project's review snapshot."""
+    def __init__(self, owner, packs):
+        super().__init__()
+        self.owner = owner
+        self.setObjectName("rightBody")
+        self.sources = [(key, pack["guide"], scenario, pack["title"])
+                        for key, pack in packs.items() for scenario in pack["guide"]["scenarios"]]
+        self.task, self.mode = _choice(), _choice()
+        self.task.setAccessibleName(tr("Задача"))
+        self.mode.setAccessibleName(tr("Режим гида"))
+        self.cards = {}
+        self.status = {}
+        self.expanded = None
+        self.heading = label("Задача", "heading")
+        self.summary = _text(label("", "teal", True))
+        self.area = QScrollArea()
+        self.area.setWidgetResizable(True)
+        self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        layout = lay(self, 8, 6, True)
+        layout.addWidget(row(self.heading, None, self.mode))
+        layout.addWidget(self.task)
+        layout.addWidget(self.summary)
+        layout.addWidget(self.area, 1)
+        self.pending = QTimer(self, singleShot=True)
+        self.pending.timeout.connect(self.refresh)
+        self.task.currentIndexChanged.connect(self.change_task)
+        self.mode.currentIndexChanged.connect(self.change_mode)
+        self.retranslate()
+
+    def retranslate(self):
+        self.english = self.owner.ui_language != "ru"
+        suffix = "_en" if self.english else ""
+        with QSignalBlocker(self.task), QSignalBlocker(self.mode):
+            saved, mode = self.task.currentIndex(), self.mode.currentIndex()
+            self.task.clear()
+            self.mode.clear()
+            multiple = len({entry[0] for entry in self.sources}) > 1
+            for key, _, scenario, title in self.sources:
+                text = (title + " · " if multiple else "") + scenario["title" + suffix]
+                self.task.addItem(text, key + "/" + scenario["id"])
+            self.task.setCurrentIndex(max(0, saved))
+            for key, title in (("work", "Рабочий"), ("learn", "Обучение"), ("issues", "Диагностика")):
+                self.mode.addItem(tr(title), key)
+            self.mode.setCurrentIndex(max(0, mode))
+        self.change_task()
+
+    def change_task(self):
+        self.task.setToolTip(self.task.currentText())
+        _, guide, self.scenario, _ = self.sources[self.task.currentIndex()]
+        page = QWidget()
+        layout = lay(page, 0, 5, True)
+        self.cards.clear()
+        self.status.clear()
+        self.expanded = None
+        suffix = "_en" if self.english else ""
+        for n, key in enumerate(self.scenario["steps"], 1):
+            step = guide["steps"][key]
+            card = frame("guideStep")
+            col = lay(card, 7, 3, True)
+            title = f"{n}   " + step["title" + suffix]
+            toggle = _text(button("", lambda k=key: self.toggle(k), "guideTitle"))
+            toggle.setToolTip(title)
+            toggle.setAccessibleName(title)
+            toggle.setCursor(Qt.PointingHandCursor)
+            toggle.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            state = _text(label("", "sub", True))
+            col.addWidget(toggle)
+            state.mark = label()
+            state.mark.setFixedSize(15, 15)
+            col.addWidget(row(state.mark, state, spacing=4))
+            more = QWidget()
+            details = lay(more, 0, 5, True)
+            why = _text(label(step["why" + suffix], "", True))
+            details.addWidget(why)
+            details.addWidget(_text(label(step["how" + suffix], "", True)))
+            jump = _choice()
+            jump.setAccessibleName(tr("Перейти к измерению"))
+            jump.activated.connect(lambda idx, box=jump: self.jump(box.itemData(idx)))
+            details.addWidget(jump)
+            action = _text(button(step["button" + suffix], lambda k=key: self.run(k)))
+            action.setToolTip(action.text())
+            action.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            details.addWidget(action)
+            col.addWidget(more)
+            layout.addWidget(card)
+            self.cards[key] = (card, toggle, title, state, more, why, jump, action)
+        layout.addStretch()
+        self.area.setWidget(page)
+        self.refresh()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.schedule()
+
+    def schedule(self):
+        if self.isVisible():
+            self.pending.start(0)
+
+    def change_mode(self):
+        self.expanded = None
+        self.refresh()
+
+    def toggle(self, key):
+        self.expanded = "" if self.expanded == key else key
+        self.render()
+
+    def refresh(self):
+        self.pending.stop()
+        if not self.isVisible():
+            return
+        w = self.owner
+        self.status = workflow_inspector.inspect(w.a, w.review, self.scenario["kind"],
+                                                index=w.index, rows=w.rows)
+        if self.expanded is None or (self.mode.currentData() == "issues" and self.expanded
+                                     and self.status[self.expanded]["state"] == "ok"):
+            self.expanded = next((k for k in self.cards if self.status[k]["state"] != "ok"), "")
+        self.render()
+
+    def render(self):
+        if not self.status:
+            return
+        w, mode = self.owner, self.mode.currentData()
+        n = sum(self.status[k]["state"] == "ok" for k in self.cards)
+        palette = colors()
+        light = palette["strong"] == "#ffffff"
+        symbols = {"ok": ("check", "#007765" if light else "#66d3bf"),
+                   "warn": ("warning", "#915200" if light else "#efba61"),
+                   "missing": ("error", "#b3284d" if light else "#ff8e9d"),
+                   "todo": ("pending", palette["muted"])}
+        marks = {s: icon(*values).pixmap(15, 15) for s, values in symbols.items()}
+        arrows = {key: icon(key) for key in ("down", "right")}
+        self.summary.setText(tr("Готово") + f"   {n} / {len(self.cards)}")
+        for key, (card, toggle, title, line, details, why, jump, action) in self.cards.items():
+            status = self.status[key]
+            state = status["state"]
+            card.setVisible(mode != "issues" or state != "ok")
+            active = key == self.expanded
+            toggle.setIcon(arrows["down" if active else "right"])
+            toggle.setText(title.replace("&", "&&"))
+            line.mark.setPixmap(marks[state])
+            line.setText(status["en" if self.english else "text"])
+            line.setAccessibleName(tr({"ok": "Готово", "missing": "Нет данных", "warn": "Проверьте",
+                                       "todo": "Следующий шаг"}[state]) + " " + line.text())
+            details.setVisible(active)
+            if not active:
+                continue
+            why.setVisible(mode == "learn")
+            ids = status["indices"]
+            jump.setVisible(bool(ids))
+            with QSignalBlocker(jump):
+                jump.clear()
+                if ids:
+                    jump.addItem(tr("Перейти к измерению") + f"  ({len(ids)})", None)
+                    for i in ids:
+                        jump.addItem(f"№{i+1}  {w.a.items[i]['name']}", i)
+            action.setEnabled(key == "import" or bool(w.a.items) and
+                              (key != "profiles" or bool(self.candidates("profile"))))
+        self.snapshot = w.a
+
+    def jump(self, index):
+        if index is not None and self.owner.a is self.snapshot:
+            self.owner.select_region(index)
+            self.owner.open_raw()
+            self.schedule()
+
+    def candidates(self, kind):
+        return [i for i, item in enumerate(self.owner.a.items) if item.get("included", True)
+                and item.get("role", "sample") == "sample" and i not in self.owner.a.references
+                and (kind == "all" or item["kind"] == kind)]
+
+    def run(self, key):
+        w = self.owner
+        if w.a is not getattr(self, "snapshot", None) or key not in self.cards:
+            self.refresh()
+            return
+        if key == "import":
+            w.import_dialog()
+            return
+        if not w.a.items:
+            return
+        kind = "profile" if key == "profiles" else self.scenario["kind"]
+        if key in ("signals", "profiles", "intervals", "inclusions", "concentrations", "results"):
+            ids = self.status[key]["indices"] or self.candidates(kind)
+            if ids and w.index not in ids:
+                w.select_region(ids[0])
+        if key == "roles":
+            w.regions_b.setChecked(True)
+        elif key == "intervals":
+            w.open_raw()
+            w.inspector.setCurrentIndex(0)
+        elif key in ("external", "internal"):
+            w.calibration(tab=int(key == "internal"))
+        elif key == "method":
+            w.protocol_action.trigger()
+        elif key in ("results", "concentrations"):
+            w.show_results()
+        elif key == "qa":
+            w.qa_action.trigger()
+        elif key in ("signals", "inclusions"):
+            w.open_raw()
+        elif key == "stability":
+            w.tabs.setCurrentIndex(2)
+        elif key == "profiles":
+            w.profile_action.trigger()
+        elif key == "export":
+            w.export_menu.popup(w.exports.mapToGlobal(w.exports.rect().bottomLeft()))
+        self.schedule()

@@ -159,7 +159,8 @@ def _inspect(key, path, digest):
                 expected["X-Scientific-Core-API"] = "1"
             else:
                 expected["X-Ablate-Plugin-API"] = "1"
-                expected["X-Ablate-Operation"] = ("periodic" if "periodic" in validated else
+                expected["X-Ablate-Operation"] = ("guide" if "guide" in validated else
+                                                  "periodic" if "periodic" in validated else
                                                   "language" if "language" in validated else ",".join(validated["methods"]))
                 required_plugins = _dependencies(key, metadata)
             if (metadata.defects or wheel.defects or any(metadata.get_all(k) != [v] for k, v in expected.items())
@@ -176,10 +177,10 @@ def inspect(key, path, digest):
 
 
 def recipe(key, path, digest) -> dict:
-    """Return a verified numeric recipe or plain-text language pack."""
+    """Return a verified numeric recipe or passive data pack."""
     if key == "shell":
         raise ValueError("Выберите пакет плагина.")
-    return _inspect(key, path, digest)[1]
+    return dict(_inspect(key, path, digest)[1])
 
 
 @dataclass(frozen=True)

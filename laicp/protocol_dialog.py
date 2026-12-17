@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFormLayout,
                                QLineEdit, QProgressBar, QScrollArea, QTableView, QTabWidget, QWidget)
 
 from .dialogs import Dialog
-from . import extensions, folders, protocol, units, method, review, notation
+from . import calibration, extensions, folders, protocol, units, method, review, notation
 from .method_editor import IntegrationRules, MaterialRules
 from .limits_editor import LimitsEditor
 from .required_editor import RequiredEditor
@@ -40,7 +40,7 @@ class _Rows(QAbstractTableModel):
         self.result = result
         self.chosen = set(result.indices)
         self.coverage = {}
-        a = result.original.fork(result.settings)
+        a = self.proposed = result.original.fork(result.settings)
         if a.references or a.settings.get("required_analytes"):
             grouped = {}
             for i, channel, _, new in result.rows:
@@ -76,13 +76,14 @@ class _Rows(QAbstractTableModel):
             before, after = span(a.items[i]), span(item)
             return before if before == after else before + " → " + after
         if col == 9:
-            a = self.result.original
-            def refs(entry):
+            def refs(a):
                 if i in a.references:
                     return a.materials.get(i) or "—"
-                ids = entry.get("element_references", {}).get(channel, entry.get("reference_ids", a.references))
-                return ", ".join(dict.fromkeys(a.materials[j] or f"№{j+1}" for j in ids)) or "—"
-            before, after = refs(a.items[i]), refs(item)
+                if not review.sample(a, i):
+                    return "—"
+                ids = calibration.assigned(a, i, channel)
+                return ", ".join(f"№{j+1} {a.materials[j]}".rstrip() for j in ids) or "—"
+            before, after = refs(self.result.original), refs(self.proposed)
             return before if before == after else before + " → " + after
         if col == 6:
             notes = []
@@ -394,14 +395,14 @@ class ProtocolDialog(Dialog):
         chosen = protocol.targets(self.a, self.selection())
         count = sum(len(self.a.trace(i)["channels"]) for i in chosen)
         auto = sum(self.a.items[i]["auto"] for i in chosen)
-        implicit = sum(bool(self.a.references) and "reference_ids" not in self.a.items[i]
-                       and self.a.items[i].get("role", "sample") == "sample" and i not in self.a.references
-                       for i in chosen)
+        implicit = len(set(chosen).intersection(review.automatic(self.a)))
+        unmatched = len(set(chosen).intersection(review.automatic(self.a, unmatched=True)))
         calls = count * sum("plugin" in doc[k] for k in protocol.STAGES)
         self.summary.setText(tr("Измерений") + f"  {len(chosen)}   ·   " + tr("Каналов по всем записям")
                              + f"  {count}   ·   " + tr("Не подтверждено") + f"  {auto}\n"
                              + tr("Холостые и исключённые записи пропускаются. Вызовов плагинов") + f"  {calls}"
-                             + ("\n" + tr("Проб со всеми эталонами по умолчанию") + f"  {implicit}" if implicit else ""))
+                             + ("\n" + tr(review.automatic_label(self.a)) + f"  {implicit}" if implicit else "")
+                             + ("\n" + tr("Нет эталона того же типа") + f"  {unmatched}" if unmatched else ""))
         self.note.setText(tr("Заданные этапы заменят прежние методы на всех каналах. "
                              "При смене границ численные снимки плагинов перестают действовать."))
         self.run_button.setEnabled(bool(chosen))

@@ -1,23 +1,35 @@
 {
   "app_id": "ablate",
   "manifest_version": 1,
-  "published_at": "2026-12-17T05:28:49+00:00",
+  "published_at": "2026-12-17T06:04:02+00:00",
   "layers": {
     "shell": {
-      "version": "0.7.0",
+      "version": "0.7.1",
       "host_api": 1,
       "sdk_api": 1,
       "summary": [
-        "Тепловая карта в меню «Вид», поиск и закрепление команд по Ctrl+Shift+F.",
-        "Галерея серии, закрепление сигнала, общая шкала времени для двух или четырёх графиков.",
-        "Группы каналов, метки, избранное и выбор измерений для обработки.",
-        "Матрица качества, анализ по элементу, проверка расчётов и сравнение ревизий.",
-        "Фоновая проверка обновлений с GitHub. Все плагины включены в установщик."
+        "Гид по обработке для точек, профилей, стабильности и поиска включений.",
+        "Ввод содержания ВС в ppm, ppb, мас. % и г/т. Раздельные панели калибровки.",
+        "Автовыбор внешних эталонов по типу измерения.",
+        "В результатах показаны применённые внешние и внутренние стандарты.",
+        "Ручной выбор эталонов доступен в меню «Обработка» (Ctrl+K)."
       ],
-      "name": "ablate_shell-0.7.0-py3-none-any.whl",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/v0.7.0/ablate_shell-0.7.0-py3-none-any.whl",
-      "size_bytes": 2384908,
-      "sha256": "e4e01f3823426cbbd628a2600563009440f12665c7688ec052cc6af5279d81d3"
+      "name": "ablate_shell-0.7.1-py3-none-any.whl",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.1/ablate_shell-0.7.1-py3-none-any.whl",
+      "size_bytes": 2480135,
+      "sha256": "9b7b9e09112e7e86ba76b0641280bf60e1876e91857a4b13c0661b2147f8962a"
+    },
+    "plugin:workflow-guide": {
+      "version": "1.0.0",
+      "host_api": 1,
+      "plugin_api": 1,
+      "summary": [
+        "Гид по обработке. Требуется оболочка 0.7.1 или новее."
+      ],
+      "name": "ablate_plugin_workflow_guide-1.0.0-py3-none-any.whl",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.1/ablate_plugin_workflow_guide-1.0.0-py3-none-any.whl",
+      "size_bytes": 15228,
+      "sha256": "8e610e13f57bf22d472dcf2064543d7060c805d12af257cef5521565681a427f"
     },
     "plugin:periodic-table": {
       "version": "1.0.0",
@@ -27,21 +39,21 @@
         "Таблица Менделеева и изотопы CIAAW 2024."
       ],
       "name": "ablate_plugin_periodic_table-1.0.0-py3-none-any.whl",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/v0.7.0/ablate_plugin_periodic_table-1.0.0-py3-none-any.whl",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.1/ablate_plugin_periodic_table-1.0.0-py3-none-any.whl",
       "size_bytes": 21632,
       "sha256": "37bb9a0406da5f69caf535ee4d1613f915260878d5ea41522292a3bee4bace81"
     },
     "plugin:lang-ru": {
-      "version": "1.5.0",
+      "version": "1.5.1",
       "host_api": 1,
       "plugin_api": 1,
       "summary": [
         "Русский язык интерфейса Ablate."
       ],
-      "name": "ablate_plugin_lang_ru-1.5.0-py3-none-any.whl",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/v0.7.0/ablate_plugin_lang_ru-1.5.0-py3-none-any.whl",
-      "size_bytes": 257608,
-      "sha256": "077c5f7006ba914c40fdaf74f993b57671315ea749e0c4667637d72e1e1a18b5"
+      "name": "ablate_plugin_lang_ru-1.5.1-py3-none-any.whl",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.1/ablate_plugin_lang_ru-1.5.1-py3-none-any.whl",
+      "size_bytes": 262150,
+      "sha256": "8b50edcd4e5ea8429a531b75f9d1cd68aea086487e984e878fdfd051e654b104"
     }
   }
 }

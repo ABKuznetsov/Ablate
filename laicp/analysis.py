@@ -298,15 +298,41 @@ class Analysis:
     def reduced_ratio(self, i, c, ic, local=False):
         return self._reduce(i, c, ic, local)[0]
 
+    def _sample_reason(self, i, c, ic, ratio, count):
+        if count is not None and count < 2:
+            return ("В пробе меньше двух общих отсчётов аналита и ВС." if self.reduction == reduction.DEFAULT
+                    else "В пробе меньше двух общих отсчётов с чистым сигналом ВС > 0.")
+        if ratio is None or ratio <= 0:
+            if self.reduction == reduction.DEFAULT:
+                x, y = self.paired_rates(i, c, ic)
+                if y is not None and y <= 0:
+                    return "Чистый сигнал ВС в образце ≤ 0."
+                if x is not None and x <= 0:
+                    return "Чистый сигнал аналита в образце ≤ 0."
+            return "Отношение к ВС в пробе должно быть конечным и положительным."
+        return "Концентрация вне численного диапазона."
+
     def results(self, i):
         stats = self.stats(i)
         ic = cal.primary(self, i)
         out = {}
         for c, row in stats.items():
             ratio = self.reduced_ratio(i, c, ic)
-            pairs = cal.factors(self, i, c)
+            pairs, estimates, issues = [], [], {}
+            # Use assignment order, not local trace indices. The SDK may send
+            # only this sample and a single reference in its own numbering.
+            for position, (j, key, k, reason) in enumerate(cal.coefficients(self, i, c)):
+                if k is None:
+                    issues[str(position)] = reason
+                    continue
+                pair = dict(reference=j, internal=key, factor=k)
+                q, count = self.reduced_pair(i, c, key)
+                estimate = cal.estimate(pair, q)
+                if estimate is None:
+                    issues[str(position)] = self._sample_reason(i, c, key, q, count)
+                pairs.append(pair)
+                estimates.append(estimate)
             factor = pairs[0]["factor"] if len(pairs) == 1 else None
-            estimates = [cal.estimate(p, self.reduced_ratio(i, c, p["internal"])) for p in pairs]
             if i in self.references:
                 ppm = self.references[i].get(c)
             elif c in cal.selected_internals(self, i) and self.items[i].get("role", "sample") == "sample":
@@ -314,6 +340,8 @@ class Analysis:
             else:
                 ppm = cal.median_valid(estimates)
             out[c] = dict(row, ratio=ratio, ppm=ppm, factor=factor, two_se=2 * row["sd"] / row["n"] ** .5)
+            if issues:
+                out[c]["pair_issues"] = issues
             if self.cal.get("references") or self.cal.get("internals"):
                 out[c]["pairs"] = [dict(p, ppm=v) for p, v in zip(pairs, estimates)]
         return out

@@ -8,6 +8,11 @@ from . import sci_package as pkg
 from .sci_package import require
 
 
+_OVERLAP = "isotope-overlap"
+_OVERLAP_SHA256 = "d9396a2d49acaaa8e4f9d9d718b5c03c3d558dcfa4c7aab72388ec907578d2c5"
+_OVERLAP_SIGNER = "e39215960e5b225448e1428a46e57d8d884a0d4fc3627da551c1b58594449c7c"
+
+
 def _write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, delete=False) as f:
@@ -23,8 +28,13 @@ def _write(path, data):
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, *, bundled_root=None):
         self.root = Path(path)
+        self.bundled = (Path(bundled_root).resolve() / "Plugins/scientific/isotope-overlap-1.0.0.sciplugin"
+                        if bundled_root is not None else None)
+
+    def _reserved(self, name):
+        return self.bundled is not None and name == _OVERLAP
 
     def folder(self, name):
         require(pkg.valid_id(name))
@@ -33,22 +43,34 @@ class Store:
         return folder
 
     def ids(self):
-        return sorted(d.name for d in self.root.glob("*") if pkg.valid_id(d.name)
-                      and (d / "active.json").is_file())
+        names = {d.name for d in self.root.glob("*") if pkg.valid_id(d.name) and (d / "active.json").is_file()}
+        if self.bundled is not None and self.bundled.is_file():
+            names.add(_OVERLAP)
+        return sorted(names)
 
     def _index(self, name):
         path = self.folder(name) / "active.json"
         if not path.exists():
+            if self._reserved(name):
+                # The read-only base revision needs no per-user files or policy changes.
+                return dict(signer=_OVERLAP_SIGNER, current=_OVERLAP_SHA256, previous="")
             return {}
         info = pkg.decode(pkg.read(path))
         require(type(info) is dict and info.keys() == {"signer", "current", "previous"}
                 and all(type(v) is str and re.fullmatch("[0-9a-f]{64}", v)
                         for k, v in info.items() if k != "previous" or v != ""))
+        if self._reserved(name):
+            require(info["signer"] == _OVERLAP_SIGNER, "Обновление подписано другим ключом.")
         return info
 
     def _read(self, name, pin, version):
         require(pin and pin[version], "Нет сохранённой версии плагина.")
-        blob = pkg.read(self.folder(name) / (pin[version] + ".sciplugin"))
+        if self._reserved(name) and pin[version] == _OVERLAP_SHA256:
+            path = self.bundled
+            require(path.resolve() == path and path.is_file(), "Проверьте встроенный пакет «Наложения изотопов».")
+        else:
+            path = self.folder(name) / (pin[version] + ".sciplugin")
+        blob = pkg.read(path)
         require(pkg.digest(blob) == pin[version], "SHA-256 пакета изменился.")
         obj = pkg.parse(blob)
         require(obj.manifest["id"] == name and obj.fingerprint == pin["signer"], "Изменился ключ автора.")
@@ -68,6 +90,8 @@ class Store:
         index = self._index(name)
         require(not index or index["signer"] == trusted, "Обновление подписано другим ключом.")
         old = index.get("current", "")
+        if self._reserved(name):
+            require(old != obj.sha256, "Эта версия плагина уже установлена.")
         _write(folder / (obj.sha256 + ".sciplugin"), blob)
         if old != obj.sha256:
             _write(folder / "active.json", pkg.encode(dict(signer=trusted, current=obj.sha256, previous=old)))
@@ -80,6 +104,7 @@ class Store:
         _write(self.folder(name) / "active.json", pkg.encode(index))
 
     def remove(self, name):
+        require(not self._reserved(name), "Встроенный плагин можно отключить в Центре плагинов.")
         folder = self.folder(name)
         (folder / "active.json").unlink(missing_ok=True)
         for f in folder.iterdir():

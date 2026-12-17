@@ -131,6 +131,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self._languages = {}
         self._periodic_dialog = None
         self._periodic_id = None
+        self.guide = self.empty_guide = None
+        self.guide_packs = {}
         self.refreshing = False
         self._core_dialog = None
         self._plugin_dialog = self._preferences = self._preview_dialog = None
@@ -151,7 +153,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.start = self.start_page()
         for data_label in (self.project_name, self.name, self.filename, self.result_title):
             data_label.setProperty("keepText", True)
-        self.centralWidget().layout().addWidget(self.start, 1)
+        self.start_row = row(self.start)
+        self.start_row.layout().setStretch(0, 1)
+        self.centralWidget().layout().addWidget(self.start_row, 1)
         self._palette_timer = QTimer(self, singleShot=True)
         self._palette_timer.timeout.connect(self.apply_appearance)
         QApplication.styleHints().colorSchemeChanged.connect(self._palette_changed)
@@ -652,12 +656,27 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         card = frame("formula")
         details = lay(card, 11, 6, True)
         self.calc_header = label("", "heading")
-        self.calc_text = label("", "", True)
-        self.calc_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.note = label("", "sub", True)
-        details.addWidget(self.calc_header)
-        details.addWidget(panels.split("results.calculation", [self.calc_text, self.note], [500, 450]))
-        box.addWidget(panels.split("results.measurement", [self.table, card], [420, 145], vertical=True), 1)
+        self.normalization_header = label("", "heading", True)
+        self.calc_text, self.note = label("", "", True), label("", "", True)
+        self.note.setProperty("keepText", True)
+        sides = []
+        for heading, body in ((self.calc_header, self.calc_text), (self.normalization_header, self.note)):
+            side = QWidget()
+            sides.append(side)
+            layout = lay(side, 0, 5, True)
+            layout.addWidget(heading)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+            scroll.viewport().setAutoFillBackground(False)
+            scroll.setWidget(body)
+            body.setAutoFillBackground(False)
+            body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            body.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+            layout.addWidget(scroll, 1)
+        self.normalization_scroll = scroll
+        details.addWidget(panels.split("results.calculation", sides, [340, 610]))
+        box.addWidget(panels.split("results.measurement", [self.table, card], [385, 180], vertical=True), 1)
         self.results_panel.attach_details(container)
         self.results_panel.show_details()
         self.regions = Regions(self)
@@ -799,6 +818,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         col.addStretch(1)
         self.inspector = QTabWidget()
         self.inspector.setMinimumWidth(252)
+        self.inspector.tabBar().setObjectName("inspectorTabs")
         self.inspector.tabBar().setExpanding(True)
         self.inspector.addTab(self.right, "Интервалы")
         editor = QScrollArea()
@@ -807,6 +827,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.processor.setObjectName("rightBody")
         editor.setWidget(self.processor)
         self.inspector.addTab(editor, "Обработка")
+        self.sync_guide()
         self.inspector.currentChanged.connect(lambda _: self.plot.cancel_pick())
         return self.inspector
 
@@ -961,6 +982,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         command_palette.refresh_pins(self)
         if self._periodic_dialog:
             self._periodic_dialog.retranslate()
+        for guide in (self.guide, self.empty_guide):
+            if guide:
+                guide.retranslate()
         if self.statusBar().currentMessage() and hasattr(self, "_status_source"):
             self.message(self._status_source)
         self.update_graph_settings("language")
@@ -991,12 +1015,22 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                           button("Импортировать измерения…", self.import_dialog, "primary", "upload"),
                           None, spacing=10))
         col.addWidget(row(None, label("CSV   ·   TSV   ·   TXT   ·   PXP   ·   ZIP   ·   RAR   ·   ACF", "sub"), None))
+        self.guide_start = button("Гид по обработке", self.open_guide, "flat")
+        self.guide_start.setVisible(bool(self.guide_packs))
+        col.addWidget(row(None, self.guide_start, None))
         col.addStretch(4)
         return page
 
     def update_availability(self):
         has_data = bool(self.a.items)
         self.start.setVisible(not has_data)
+        self.start_row.setVisible(not has_data)
+        if has_data and self.empty_guide and not self.empty_guide.isHidden():
+            if self.guide:
+                self.guide.task.setCurrentIndex(self.empty_guide.task.currentIndex())
+                self.guide.mode.setCurrentIndex(self.empty_guide.mode.currentIndex())
+                self.inspector.setCurrentWidget(self.guide)
+            self.empty_guide.hide()
         self.main_split.setVisible(has_data)
         self.review_bar.setVisible(has_data)
         self.protocol_action.setEnabled(has_data)
@@ -1187,6 +1221,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.status.setText(state + f"{len(self.trace['time'])} отсч.    ·    Scientific Core {self._core_caption}    ·    Ревизия {self.session.history.revision}")
         finally:
             self.refreshing = False
+            for guide in (self.guide, self.empty_guide):
+                if guide:
+                    guide.schedule()
         self.view_change()
 
     def fill_tree(self):
@@ -1309,6 +1346,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                     txt += " *"
                 cell = QTableWidgetItem(txt)
                 if not k:
+                    cell.setData(USER, c)
                     marker = QPixmap(10, 10)
                     marker.fill(QColor(self.colors[c]))
                     cell.setIcon(QIcon(marker))
@@ -1320,6 +1358,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                     cell.setToolTip(str(value) if value is not None else "Нет расчёта")
                 t.setItem(j, k, cell)
         t.setCurrentCell(list(self.rows).index(self.channel), 0)
+        self.show_calc()
 
     def copy_table(self):
         t = self.table
@@ -1332,7 +1371,10 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
 
     def change_channel(self, r, *_):
         if not self.refreshing and 0 <= r < len(self.rows):
-            self.channel = list(self.rows)[r]
+            cell = self.table.item(r, 0)
+            if cell is None or cell.data(USER) not in self.rows:
+                return
+            self.channel = cell.data(USER)
             if not self.blank:
                 self.processor.channel.setCurrentIndex(self.processor.channel.findData(self.channel))
                 self.processor.display()
@@ -1630,6 +1672,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.show_calc()
 
     def show_calc(self):
+        from . import result_normalization
         if self.item.get("masks") and self.channel in self.rows:
             self.selection.setText(f"  ·  N = {self.rows[self.channel].get('n', '—')}   ·   CPS")
         c = self.channel
@@ -1637,7 +1680,6 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.calc_header.setText("Расчёт  ·  "+isotope(c))
         if self.blank:
             text = f"Среднее  {shown(r['mean'])} CPS\nSD  {shown(r['sd'])} CPS"
-            note = "Вся холостая запись. Не вычитается автоматически из других измерений."
         else:
             method = "медиана" if self.item.get("background") == "median" else "среднее"
             text = (f"Среднее   {shown(r['mean'])}\n− Фон ({method})  {shown(r['bg'])}\n"
@@ -1654,7 +1696,6 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             ic = cal.primary(self.a, self.index)
             if ic:
                 text += f"\nКанал / {isotope(ic)}   {shown(r['ratio'])}"
-            note = self.binding_text(self.index)
             if r["ppm"] is not None:
                 concentration = shown(units.convert(r["ppm"], self.unit)) + " " + units.title(self.unit)
                 if c in cal.selected_internals(self.a, self.index) or self.index in self.a.references:
@@ -1662,14 +1703,14 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                 elif "pairs" in r:
                     n = sum(p["ppm"] is not None for p in r["pairs"])
                     text += f"\nМедиана   {concentration}   ·   пар {n}"
-                    note += "\nОценки пар по Longerich et al., 1996."
                 else:
                     text += f"  ×  {shown(units.convert(r['factor'], self.unit))}\n= {concentration}"
-                    note += "\nКонцентрация по Longerich et al., 1996."
-            else:
-                note += "\nПроверьте привязку, состав эталона и положительность чистых сигналов."
         self.calc_text.setText(text)
-        self.note.setText(note)
+        title, note = result_normalization.describe(self.a, self.index, c, self.unit, r)
+        self.normalization_header.setText(title)
+        if self.note.text() != note:
+            self.note.setText(note)
+            self.normalization_scroll.verticalScrollBar().setValue(0)
 
     def switch(self, node, previous=None):
         if self.refreshing or node is None or node.data(0, USER) is None:
@@ -1811,13 +1852,14 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         dialog.exec()
         dialog.deleteLater()
 
-    def calibration(self):
+    def calibration(self, *, tab=None):
         dlg = Calibration(self.session, self.index, self)
+        if tab is not None:
+            dlg.tabs.setCurrentIndex(tab)
         if dlg.exec():
             self.refresh()
-            follow = {"drift": self.drift, "binding": self.bind_standards, "confirm": self.confirm_references}
-            if dlg.follow_up in follow:
-                follow[dlg.follow_up]()
+            if dlg.follow_up == "drift":
+                self.drift()
         dlg.deleteLater()
 
     def binding_text(self, i):
@@ -1829,9 +1871,12 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         names = [f"№{j+1} {a.materials[j] or a.items[j]['name']}" for j in cal.assigned(a, i)]
         standards = [f"{isotope(c)}  {shown(units.convert(cal.internal_value(a, i, c), self.unit))} {units.title(self.unit)}"
                      for c in cal.selected_internals(a, i)]
+        auto = "reference_ids" not in a.items[i]
+        if not names and auto and a.references and a.cal.get("reference_mode") == "kind":
+            names = ["Нет эталона для профиля" if a.items[i]["kind"] == "profile" else "Нет эталона для точки"]
         if not names and not standards:
             return "Без калибровки"
-        prefix = "Авто · все эталоны  ·  " if names and "reference_ids" not in a.items[i] else "Эталон  ·  "
+        prefix = review.automatic_label(a) + "  ·  " if names and auto else "Эталон  ·  "
         return prefix + (", ".join(names) or "не задан") + "\nВС  ·  " + (", ".join(standards) or "не задан")
 
     def bind_standards(self, indices=None):
@@ -2255,9 +2300,45 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             e.acceptProposedAction()
             self.load_paths(paths)
 
+    def sync_guide(self):
+        if not hasattr(self, "inspector"):
+            return
+        from .language import tr
+        from .guide_panel import GuidePanel
+        selected = self.guide and self.inspector.currentWidget() is self.guide
+        if self.guide:
+            self.inspector.removeTab(self.inspector.indexOf(self.guide))
+        for panel in (self.guide, self.empty_guide):
+            if panel:
+                panel.hide()
+                panel.deleteLater()
+        self.guide = self.empty_guide = None
+        if hasattr(self, "guide_start"):
+            self.guide_start.setVisible(bool(self.guide_packs))
+        if self.guide_packs:
+            self.guide = GuidePanel(self, self.guide_packs)
+            self.inspector.addTab(self.guide, tr("Гид"))
+            if selected:
+                self.inspector.setCurrentWidget(self.guide)
+
+    def open_guide(self):
+        if not self.guide:
+            return
+        if self.a.items:
+            self.inspector.setCurrentWidget(self.guide)
+        elif self.empty_guide:
+            self.empty_guide.setVisible(self.empty_guide.isHidden())
+        else:
+            from .guide_panel import GuidePanel
+            self.empty_guide = GuidePanel(self, self.guide_packs)
+            self.empty_guide.setMinimumWidth(295)
+            self.empty_guide.setMaximumWidth(375)
+            self.start_row.layout().addWidget(self.empty_guide)
+            self.empty_guide.show()
+
     def sync_plugin_menu(self):
         from .extensions import controller
-        packs, buttons, periodic = {}, [], None
+        packs, buttons, periodic, guides = {}, [], None, {}
         self.plugin_menu.clear()
         self.plugin_menu.addAction(self.plugin_action)
         separator = self.plugin_menu.addSeparator()
@@ -2265,6 +2346,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         try:
             manager = controller()
             for name in manager.center.inventory():
+                if manager.center.allowed(name, "ui.guide"):
+                    guides[name] = manager.host.details[name]
+                    continue
                 if manager.center.allowed(name, "ui.periodic"):
                     if periodic is None or name == "periodic-table":
                         periodic = (name, manager.host.pins[name].sha256)
@@ -2292,6 +2376,15 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                             buttons.append((name, code, title, spec["label"]))
         except (ValueError, OSError):
             pass
+        if guides:
+            separator.setVisible(True)
+            action = self.plugin_menu.addAction("Гид по обработке")
+            action.setProperty("offlineReference", True)
+            action.setProperty("commandKey", "plugin:guide")
+            action.triggered.connect(self.open_guide)
+        if self.guide_packs != guides:
+            self.guide_packs = guides
+            self.sync_guide()
         if periodic:
             separator.setVisible(True)
             action = self.plugin_menu.addAction("Таблица Менделеева с изотопами")
@@ -2417,14 +2510,16 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self._core_caption = caption
 
     def help(self):
+        from .language import tr
         dlg = Dialog(self, layout_key="help")
         dlg.setWindowTitle("Как работает Ablate")
         dlg.resize(700, 600)
         col = lay(dlg, 12, 8, True)
         box = QTextBrowser()
         box.setOpenExternalLinks(True)
-        box.setMarkdown("\n\n".join((ROOT / "docs" / file).read_text(encoding="utf-8")
-                                     for file in ("methods.md", "standards.md")))
+        files = [ROOT / "docs" / file for file in ("methods.md", "standards.md")]
+        pages = [path.read_text(encoding="utf-8") for path in files if path.is_file()]
+        box.setMarkdown("\n\n".join(pages) or tr("Поиск команд — Ctrl+Shift+F. Тепловая карта — H. Привязка эталонов — Ctrl+K."))
         col.addWidget(box)
         col.addWidget(row(None, button("Закрыть", dlg.accept)))
         dlg.exec()

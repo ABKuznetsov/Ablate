@@ -7,13 +7,24 @@ from PySide6.QtWidgets import (
 
 from .dialogs import Dialog
 from . import calibration, units
-from .controls import _Concentration, button, combo, isotope, label, lay, number, row, shown, table
+from .controls import (_Concentration, _internal_ppm, _internal_units, button, combo, isotope,
+                       label, lay, row, shown, table)
+from .language import tr
 from .panels import split
 from .shell import KINDS
 
 
 _CHECKED = Qt.CheckState.Checked
 _UNCHECKED = Qt.CheckState.Unchecked
+_MISSING = {"spot": "Нет точечного эталона", "profile": "Нет профильного эталона"}
+
+
+def _missing_note(kinds):
+    if len(kinds) == 2:
+        return "Точки и профили останутся без калибровки. Добавьте эталоны обоих типов."
+    if "spot" in kinds:
+        return "Точки останутся без калибровки. Добавьте точечный эталон."
+    return "Профили останутся без калибровки. Добавьте профильный эталон."
 
 
 class _Picker(QFrame):
@@ -21,16 +32,22 @@ class _Picker(QFrame):
 
     changed = Signal()
 
-    def __init__(self, key, title, headers, rows):
+    def __init__(self, key, title, headers, rows, *, ref_kinds=None, unit_box=None):
         super().__init__()
         self.setObjectName("panel")
         self.key = key
+        self.ref_kinds = ref_kinds
         self.ids = list(rows)
         self.fields = {}
         internal = key == "internal_ids"
         col = lay(self, 10, 7, True)
-        col.addWidget(label(title, "heading", True))
-        self.mode = combo({"auto": "Все настроенные ВС" if internal else "Все выбранные в калибровке",
+        heading = label(title, "heading", True)
+        if unit_box is not None:
+            heading = row(heading, unit_box)
+            heading.layout().setStretch(0, 1)
+        col.addWidget(heading)
+        automatic = "Все настроенные ВС" if internal else "Все выбранные в калибровке"
+        self.mode = combo({"auto": "Авто по типу" if ref_kinds is not None else automatic,
                            "manual": "Указать вручную",
                            "none": "Без внутренних стандартов" if internal else "Без калибровки"})
         self.mode.setPlaceholderText("Разные привязки · не менять")
@@ -41,6 +58,8 @@ class _Picker(QFrame):
         self.grid = (table(headers, "binding.internal", (96, 155), (1,)) if internal else
                      table(headers, "binding.external", (124, 84, 106), (0, 2)))
         self.grid.setAccessibleName(title)
+        if not internal:
+            self.grid.setProperty("translateStatusColumns", [1])
         self.grid.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.grid.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.grid.setMinimumHeight(75)
@@ -79,6 +98,17 @@ class _Picker(QFrame):
             mode = "auto" if ids is None else "manual" if ids else "none"
             self.manual = set(ids or ())
         self.initial = mode, self.manual.copy()
+        if self.ref_kinds is not None:
+            # Preview the automatic choice even when switching from pinned
+            # references. Mixed manual/automatic rows stay unchanged by default.
+            self.kinds = {s["kind"] for s in items}
+            self.missing = self.kinds - set(self.ref_kinds.values())
+            self.mixed = {}
+            if mode is None and items:
+                for index, kind in self.ref_kinds.items():
+                    used = {index in s[self.key] if self.key in s else kind == s["kind"] for s in items}
+                    self.mixed[index] = (Qt.CheckState.PartiallyChecked if len(used) > 1
+                                         else _CHECKED if True in used else _UNCHECKED)
         with QSignalBlocker(self.mode):
             self.mode.setCurrentIndex(self.mode.findData(mode) if mode else -1)
         self._display()
@@ -91,11 +121,20 @@ class _Picker(QFrame):
                 flags = Qt.ItemFlag.ItemIsUserCheckable
                 cell.setFlags(flags | Qt.ItemFlag.ItemIsEnabled if mode == "manual" else flags)
                 checked = mode == "auto" or (mode == "manual" and index in self.manual)
-                cell.setCheckState(_CHECKED if checked else _UNCHECKED)
+                state = _CHECKED if checked else _UNCHECKED
+                if self.ref_kinds is not None:
+                    if mode == "auto":
+                        state = (_UNCHECKED if self.ref_kinds[index] not in self.kinds else
+                                 _CHECKED if len(self.kinds) == 1 else Qt.CheckState.PartiallyChecked)
+                    elif mode is None:
+                        state = self.mixed.get(index, _UNCHECKED)
+                cell.setCheckState(state)
                 if self.fields:
                     self.fields[index].setEnabled(checked)
         self.valid = mode != "manual" or bool(self.manual)
-        if not self.ids:
+        if self.ref_kinds is not None and self.missing and (mode == "auto" or not self.ids):
+            text = _missing_note(self.missing) + " Обработка → Калибровка…"
+        elif not self.ids:
             what = "внутренние стандарты" if self.key == "internal_ids" else "внешние эталоны"
             text = f"Выберите {what} в меню «Обработка → Калибровка…»."
         elif not self.mode.isEnabled():
@@ -111,6 +150,9 @@ class _Picker(QFrame):
             text = "Оставьте поле «Разные» пустым, чтобы сохранить значения."
         elif mode == "manual":
             text = "Будут использованы только отмеченные эталоны."
+        elif self.ref_kinds is not None:
+            text = ("Частичная отметка — эталон подходит только части выделенных образцов."
+                    if len(self.kinds) > 1 else "Учитываются только эталоны того же типа, что и образец.")
         else:
             text = "При изменении калибровки список обновится."
         self.note.setText(text)
@@ -144,6 +186,7 @@ class BindingDialog(Dialog):
         self.unit = getattr(parent, "unit", "ppm")
         unit = units.title(self.unit)
         self.a = a = session.analysis
+        by_kind = a.cal.get("reference_mode") == "kind"
         self.sample_ids = [j for j, s in enumerate(a.items)
                            if j not in a.references and s.get("role", "sample") == "sample"]
         root = lay(self, 15, 11, True)
@@ -158,6 +201,7 @@ class BindingDialog(Dialog):
         left.addWidget(row(label("Образцы", "heading"), None, self.select_all,
                            self.select_spots, self.select_profiles))
         self.grid.setAccessibleName("Измерения образцов и текущие привязки")
+        self.grid.setProperty("translateStatusColumns", [2, 3])
         self.grid.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.grid.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.grid.setRowCount(len(self.sample_ids))
@@ -165,8 +209,9 @@ class BindingDialog(Dialog):
             item = a.items[index]
             refs = calibration.assigned(a, index)
             external = "  ·  ".join(self._name(j) for j in refs) or "Без калибровки"
-            internal = "  ·  ".join(f"{isotope(c)}  {shown(units.convert(calibration.internal_value(a, index, c), self.unit))}"
-                                   for c in calibration.selected_internals(a, index)) or "Без ВС"
+            if by_kind and not refs and "reference_ids" not in item:
+                external = _MISSING[item["kind"]]
+            internal = self._internal_text(index)
             for c, text in enumerate((str(index + 1), item["name"], KINDS[item["kind"]], external, internal)):
                 cell = QTableWidgetItem(text)
                 cell.setToolTip(text)
@@ -179,9 +224,12 @@ class BindingDialog(Dialog):
 
         rows = {j: (self._name(j), KINDS[a.items[j]["kind"]], a.materials.get(j) or "—")
                 for j in a.references}
-        self.external = _Picker("reference_ids", "Внешние эталоны", ["Эталон", "Тип", "Материал"], rows)
+        self.external = _Picker("reference_ids", "Внешние эталоны", ["Эталон", "Тип", "Материал"], rows,
+                                ref_kinds={j: a.items[j]["kind"] for j in rows} if by_kind else None)
+        self.unit_box = _internal_units(self.unit)
         self.internal = _Picker("internal_ids", "Внутренние стандарты (ВС)", ["Канал", "Содержание, " + unit],
-                                {c: (isotope(c),) for c in a.internals})
+                                {c: (isotope(c),) for c in a.internals}, unit_box=self.unit_box)
+        self.unit_box.currentIndexChanged.connect(self.change_internal_unit)
         self.mode, self.refs = self.external.mode, self.external.grid
         self.internal_mode, self.fields = self.internal.mode, self.internal.fields
         more_refs = len(a.references) > len(a.internals) + 2
@@ -209,6 +257,11 @@ class BindingDialog(Dialog):
     def _name(self, index):
         return f'№{index + 1}  {self.a.items[index]["name"]}'
 
+    def _internal_text(self, index):
+        return "  ·  ".join(
+            f"{isotope(c)}  {shown(units.convert(calibration.internal_value(self.a, index, c), self.unit))}"
+            for c in calibration.selected_internals(self.a, index)) or tr("Без ВС")
+
     def select_kind(self, kind):
         model = self.grid.model()
         selected = QItemSelection()
@@ -225,15 +278,55 @@ class BindingDialog(Dialog):
         self.external.load(items)
         self.internal.load(items)
         self.initial = {}
+        self.original_ppm = {}
         for channel, field in self.fields.items():
             values = {calibration.internal_value(self.a, j, channel) for j in self.selection}
             value = next(iter(values)) if len(values) == 1 else None
+            self.original_ppm[channel] = value
             field.setPlaceholderText("Разные · не менять" if len(values) > 1 else "Не задано")
             amount = _Concentration(value, self.unit) if value is not None else None
             field.setText(amount.display.replace(".", ",") if amount else "")
             field.setToolTip(amount.hint if amount else "")
             self.initial[channel] = field.text()
         self._update_button()
+
+    def change_internal_unit(self):
+        new = self.unit_box.currentData()
+        if not new or new == self.unit:
+            return
+        edited = {}
+        try:
+            for c, field in self.fields.items():
+                if field.text().strip() != self.initial[c]:
+                    edited[c] = _internal_ppm(field.text(), self.unit)
+        except ValueError as exc:
+            with QSignalBlocker(self.unit_box):
+                self.unit_box.setCurrentIndex(self.unit_box.findData(self.unit))
+            self.internal.note.setText(isotope(c) + " · " + tr(str(exc)))
+            field.setFocus()
+            return
+        self.unit = new
+        title = units.title(new)
+        self.grid.horizontalHeaderItem(4).setText(tr("ВС и содержание, " + title))
+        self.internal.grid.horizontalHeaderItem(1).setText(tr("Содержание, " + title))
+        for r, index in enumerate(self.sample_ids):
+            cell = self.grid.item(r, 4)
+            cell.setText(self._internal_text(index))
+            cell.setToolTip(cell.text())
+        for c, field in self.fields.items():
+            initial = self.original_ppm[c]
+            old = _Concentration(initial, new) if initial is not None else None
+            self.initial[c] = old.display.replace(".", ",") if old else ""
+            field.setAccessibleName(isotope(c) + " · " + tr("Содержание, " + title))
+            value = edited.get(c, initial)
+            amount = _Concentration(value, new) if value is not None else None
+            if c in edited:
+                # Keep the draft at full precision across repeated switches.
+                field.setText(str(amount).replace(".", ",") if amount else "")
+            else:
+                field.setText(self.initial[c])
+            field.setToolTip(amount.hint if amount else "")
+        self.internal._display()
 
     def _update_button(self):
         active = self.mode.currentData() or self.internal_mode.currentData()
@@ -246,9 +339,10 @@ class BindingDialog(Dialog):
             values = {}
             for channel, field in self.fields.items():
                 if field.isEnabled() and field.text().strip() != self.initial[channel]:
-                    values[channel] = units.from_display(number(field), self.unit)
-                    if values[channel] is not None and values[channel] <= 0:
-                        raise ValueError(f"Содержание {isotope(channel)} должно быть положительным.")
+                    try:
+                        values[channel] = _internal_ppm(field.text(), self.unit)
+                    except ValueError as exc:
+                        raise ValueError(isotope(channel) + " · " + str(exc)) from None
             params = self.session.history.settings
             lost_elements = False
             for j in self.selection:

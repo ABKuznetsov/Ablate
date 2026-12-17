@@ -33,6 +33,7 @@ class PluginCenter(LayerActions, Dialog):
         self.installed = components.INSTALLED
         self.manager = extensions.controller()
         self.plugins = Panel(self.manager)
+        self.plugins.table.setProperty("translateStatusColumns", [0, 3, 4])
         columns(self.plugins.table, "plugins", (230, 58, 145, 136, 154), (0,))
         self.plugins.action.connect(self.plugin_action)
         self.plugins.changed.connect(self.sync_menu)
@@ -41,7 +42,7 @@ class PluginCenter(LayerActions, Dialog):
         self.prepare_jobs(self.plugins)
         lay(self, 0).addWidget(self.plugins)
         self.plugins.add.setEnabled(self.installed)
-        self.plugins.add.setText("Установить рецепт или язык (.whl)…")
+        self.plugins.add.setText("Установить пакет данных (.whl)…")
         if not self.installed:
             self.plugins.add.setToolTip("Установка пакетов доступна в установленном Ablate.")
         menu = self.plugins.packages.menu()

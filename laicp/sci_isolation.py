@@ -274,7 +274,14 @@ def _wait(process, ms):
 
 def _stop(process):
     if not _wait(process, 0):
-        _call(_kernel, "TerminateProcess", BOOL, [HANDLE, DWORD], process, 1)
+        try:
+            _call(_kernel, "TerminateProcess", BOOL, [HANDLE, DWORD], process, 1)
+        except PermissionError as exc:
+            # The worker may finish after the zero-time wait. Only tolerate
+            # ERROR_ACCESS_DENIED if this exact process has actually exited.
+            if exc.winerror != 5 or not _wait(process, 3000):
+                raise
+            return
         _wait(process, 3000)
 
 

@@ -57,4 +57,18 @@ EN = {
     "Название фильтра": "Filter name",
     "Удалить фильтр": "Delete filter",
     "Найти по метке": "Filter by tag",
+    "Авто по типу": "Auto by type",
+    "Нет точечного эталона": "No spot standard",
+    "Нет профильного эталона": "No profile standard",
+    "Точки и профили останутся без калибровки. Добавьте эталоны обоих типов.":
+        "Spots and profiles will remain uncalibrated. Add standards of both types.",
+    "Точки останутся без калибровки. Добавьте точечный эталон.":
+        "Spots will remain uncalibrated. Add a spot standard.",
+    "Профили останутся без калибровки. Добавьте профильный эталон.":
+        "Profiles will remain uncalibrated. Add a profile standard.",
+    "Обработка → Калибровка…": "Processing → Calibration…",
+    "Частичная отметка — эталон подходит только части выделенных образцов.":
+        "A partial check means the standard applies to a subset of the selected samples.",
+    "Учитываются только эталоны того же типа, что и образец.":
+        "Only standards of the same type as the sample are used.",
 }

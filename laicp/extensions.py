@@ -3,6 +3,10 @@ from launcher.fast_start import sci_root
 from pcc.controller import Controller
 from . import components, plugin_api, sci_contracts
 
+# A locally installed first version also gets bundled.txt. The default UI
+# grant is reserved for the exact workflow-guide 1.0.0 shipped with Ablate.
+_GUIDE_SHA256 = "8e610e13f57bf22d472dcf2064543d7060c805d12af257cef5521565681a427f"
+
 SCHEMA = {
     "id": "ablate", "api": plugin_api.API_VERSION,
     "features": {
@@ -18,6 +22,7 @@ SCHEMA = {
         "ui.button": {"group": "Интерфейс", "label": "Показывать кнопку в панели обработки"},
         "ui.menu": {"group": "Интерфейс", "label": "Показывать команду в меню «Плагины»"},
         "ui.periodic": {"group": "Интерфейс", "label": "Показать таблицу Менделеева с изотопами"},
+        "ui.guide": {"group": "Интерфейс", "label": "Показывать гид по обработке"},
         "ui.language": {"group": "Интерфейс", "label": "Переводить интерфейс"},
         "project.apply": {"group": "Проект", "label": "Применять результат по кнопке"},
         "export.csv": {"group": "Экспорт", "label": "Сохранять сравнение в CSV"},
@@ -39,7 +44,7 @@ SCHEMA = {
 class Host:
     def __init__(self):
         from .sci_store import Store
-        self.store = Store(sci_root() / "apps/ablate/Plugins")
+        self.store = Store(sci_root() / "apps/ablate/Plugins", bundled_root=components.ROOT if components.INSTALLED else None)
         self.scientific = {}
         self.external_ids = set()
         self.pins = {}
@@ -70,7 +75,12 @@ class Host:
         self.pins[identifier] = pin
         self.details[identifier] = recipe
         defaults = []
-        if "periodic" in recipe:
+        if "guide" in recipe:
+            grants = {"ui.guide"}
+            if (identifier == "workflow-guide" and pin == state.bundled and pin.version == "1.0.0"
+                    and pin.sha256 == _GUIDE_SHA256):
+                defaults = ["ui.guide"]
+        elif "periodic" in recipe:
             grants = {"ui.periodic"}
             if identifier == "periodic-table" and pin == state.bundled:
                 defaults = ["ui.periodic"]
@@ -129,7 +139,7 @@ def install_scientific(manager, blob, trusted):
     """Pin the signer only after the caller has confirmed the displayed fingerprint."""
     from .sci_package import parse
     name = parse(blob).manifest["id"]
-    if "plugin:" + name in components.plugins() or name in ("lang-ru", "periodic-table"):
+    if "plugin:" + name in components.plugins() or name in ("lang-ru", "periodic-table", "workflow-guide"):
         raise ValueError("Этот идентификатор уже занят компонентом Ablate.")
     manager.host.store.install(blob, trusted)
     manager.reload()

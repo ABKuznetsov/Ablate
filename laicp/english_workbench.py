@@ -1,6 +1,12 @@
 """English interface labels and message fragments for the workbench and figure editor."""
 
 EN = {
+    "Единицы ввода ВС": "IS input units",
+    "Содержание ВС в пробах": "Sample IS concentrations",
+    "Введите положительное содержание ВС или очистите поле.":
+        "Enter a positive IS concentration or clear the field.",
+    "Пересчитать содержания ВС в этом окне. Единицы результатов сохраняются.":
+        "Convert IS concentrations in this dialog. Result units stay unchanged.",
     # window.py
     "Проект Ablate": "Ablate project",
     "Только в памяти": "In memory only",
@@ -260,6 +266,7 @@ EN = {
     "Дождитесь завершения обновления.": "Wait for the update to finish.",
     " после перезапуска": " after restart",
     "Как работает Ablate": "How Ablate works",
+    "Поиск команд — Ctrl+Shift+F. Тепловая карта — H. Привязка эталонов — Ctrl+K.": "Find commands — Ctrl+Shift+F. Heatmap — H. Assign standards — Ctrl+K.",
     "Нужен корректный рисунок для пакета.": "The package requires a valid figure.",
     "Пакет для статьи": "Publication package",
     "Сохранено — ": "Saved · ",

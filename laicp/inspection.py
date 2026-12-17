@@ -52,10 +52,11 @@ def inspect_series(a, states, min_count=5, rsd_limit=30, saturation=None, *, cal
         if states[i] in ("stale", "error", "partial", "not_calculated", "qc_warning"):
             reasons.append(review.LABELS[states[i]])
         if calibration and review.sample(a, i):
-            if not cal.assigned(a, i):
-                reasons.append("Нет внешнего эталона")
+            if not cal.assigned(a, i, channel):
+                by_kind = "reference_ids" not in item and a.cal.get("reference_mode") == "kind"
+                reasons.append("Нет эталона того же типа" if by_kind else "Нет внешнего эталона")
             elif "reference_ids" not in item:
-                reasons.append("Авто · все эталоны")
+                reasons.append(review.automatic_label(a))
             internal = cal.selected_internals(a, i)
             if not internal or not all(cal.internal_value(a, i, c) for c in internal):
                 reasons.append("Не задан ВС или его содержание")

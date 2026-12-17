@@ -1,7 +1,0 @@
-{
-  "title": "Медианный фон",
-  "description": "Медиана выбранного фонового окна",
-  "methods": {
-    "background": {"op": "median"}
-  }
-}

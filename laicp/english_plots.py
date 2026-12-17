@@ -1,5 +1,18 @@
 """Plot layouts, linked views, references and gallery controls."""
 EN = {
+    "Использовано пар": "Pairs used",
+    "не задано": "unspecified",
+    "материал не указан": "no material specified",
+    "Задано в эталоне": "Reference value",
+    "Назначено для канала": "Assigned to channel",
+    "Назначено для измерения": "Assigned to measurement",
+    "Выбран внутренний стандарт. Содержание задано для пробы.":
+        "Internal standard selected. The concentration is specified for this sample.",
+    "Концентрация не рассчитана": "Concentration not calculated",
+    "ВС в образце": "Sample internal standards",
+    "Внутренний стандарт не выбран": "No internal standard selected",
+    "Внешние эталоны не применялись": "External standards were not applied",
+    "Не использованы": "Excluded pairs",
     "Установить «Наложения изотопов» из комплекта…": "Install bundled Isotope Overlaps…",
     "Контрольная сумма встроенного пакета «Наложения изотопов» не совпадает.":
         "The bundled Isotope Overlaps package failed its checksum check.",

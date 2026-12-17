@@ -1,6 +1,22 @@
 """English interface labels and message fragments for the settings and scientific dialogs."""
 
 EN = {
+    "Гид": "Guide",
+    "Эта версия плагина уже установлена.": "This plugin version is already installed.",
+    "Проверьте встроенный пакет «Наложения изотопов».": "Check the bundled isotope overlap package.",
+    "Встроенный плагин можно отключить в Центре плагинов.": "You can disable a bundled plugin in the Plugin Center.",
+    "Гид по обработке": "Processing guide",
+    "Задача": "Task",
+    "Режим гида": "Guide mode",
+    "Рабочий": "Compact",
+    "Обучение": "Learn",
+    "Диагностика": "Diagnostics",
+    "Готово": "Ready",
+    "Перейти к измерению": "Go to measurement",
+    "Следующий шаг": "Next step",
+    "Показывать гид по обработке": "Show processing guide",
+    "Установить пакет данных (.whl)…": "Install data package (.whl)…",
+    "Подсказки по обработке точек и профилей, проверке стабильности и поиску включений.": "Guidance for spots, profiles, stability and inclusions.",
     "Требовать подписанную лицензию": "Require a signed license",
     "Способ поставки": "Distribution",
     "Сборщик включает один готовый модуль и файлы контракта. Исходная папка останется без изменений.":

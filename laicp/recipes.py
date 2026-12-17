@@ -1,4 +1,4 @@
-"""Validate numeric recipes and plain-text language packs for the host and offline SDK.
+"""Validate numeric recipes and passive data packs for the host and offline SDK.
 
 Only numeric recipes are accepted by the isolated calculation worker.
 No paths, project references or code are resolved.
@@ -10,6 +10,7 @@ from statistics import fmean, median
 from unicodedata import category
 
 MAX_RECIPE_BYTES = 16 * 1024
+MAX_GUIDE_BYTES = 128 * 1024
 MAX_LANGUAGE_BYTES = 1024**2
 MAX_REQUEST_BYTES = 64 * 1024**2
 
@@ -73,6 +74,64 @@ def _language(recipe):
                 or any(c != "\n" and not c.isprintable() and category(c) != "Zs" for c in text)):
             raise ValueError("Перевод должен содержать 1–4096 символов без разметки и управляющих знаков.")
     return recipe
+
+
+GUIDE_STEPS = frozenset(("import", "roles", "intervals", "external", "internal", "method",
+                         "concentrations", "qa", "results", "signals", "stability", "profiles",
+                         "inclusions", "export"))
+
+
+class _GuideDocument(dict):
+    """Compatibility with installed API 1 hosts predating the guide operation."""
+    def __missing__(self, key):
+        # Older wheel inspectors compare X-Ablate-Operation with
+        # ",".join(document["methods"]). Never add a methods key to the JSON,
+        # .get(), or membership checks used for calculation authorization.
+        if key == "methods":
+            return ("guide",)
+        raise KeyError(key)
+
+
+def _guide(recipe):
+    """Read plain labels and ordered step IDs. The Shell owns all commands."""
+    _fields(recipe, "title", "description", "guide")
+    _validate_title(recipe)
+    guide = recipe["guide"]
+    _fields(guide, "steps", "scenarios")
+    steps, scenarios = guide["steps"], guide["scenarios"]
+    if type(steps) is not dict or not steps or steps.keys() - GUIDE_STEPS:
+        raise ValueError("Укажите известные этапы гида.")
+    if type(scenarios) is not list or not 1 <= len(scenarios) <= 32:
+        raise ValueError("В гиде должно быть от 1 до 32 сценариев.")
+
+    def plain(record, key, limit):
+        multiline = key in ("how", "why")
+        for field in (key, key + "_en"):
+            text = record[field]
+            if (type(text) is not str or not 1 <= len(text) <= limit or text.strip() != text
+                    or "<" in text or (key == "button" and "&" in text)
+                    or any(not c.isprintable() and category(c) != "Zs"
+                           and not (multiline and c == "\n") for c in text)):
+                raise ValueError(f"В поле {field} нужен обычный текст длиной от 1 до {limit} символов.")
+
+    for step in steps.values():
+        _fields(step, "title", "title_en", "why", "why_en", "how", "how_en", "button", "button_en")
+        for key, limit in (("title", 120), ("why", 2048), ("how", 2048), ("button", 96)):
+            plain(step, key, limit)
+    seen = set()
+    for scenario in scenarios:
+        _fields(scenario, "id", "kind", "title", "title_en", "steps")
+        plain(scenario, "title", 120)
+        code, route = scenario["id"], scenario["steps"]
+        if (type(code) is not str or not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", code) or code in seen
+                or scenario["kind"] not in ("spot", "profile", "all")):
+            raise ValueError("Проверьте тип измерений и уникальный идентификатор сценария гида.")
+        seen.add(code)
+        if (type(route) is not list or not 1 <= len(route) <= len(steps)
+                or any(type(key) is not str or key not in steps for key in route)
+                or len(set(route)) != len(route)):
+            raise ValueError("Сценарий должен содержать известные этапы гида без повторов.")
+    return _GuideDocument(recipe)
 
 
 def _periodic(recipe):
@@ -147,6 +206,10 @@ def _validate(recipe):
 def parse(raw_bytes: bytes) -> dict:
     """Validate one UTF-8 document without running any operation."""
     data = _decode(raw_bytes, MAX_LANGUAGE_BYTES)
+    if type(data) is dict and "guide" in data:
+        if len(raw_bytes) > MAX_GUIDE_BYTES:
+            raise ValueError("Пакет гида превышает допустимый размер 128 КиБ.")
+        return _guide(data)
     if type(data) is dict and "periodic" in data:
         return _periodic(data)
     if type(data) is dict and "language" in data:

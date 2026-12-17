@@ -1,4 +1,4 @@
-"""Export an offline kit for Ablate numerical recipes and language packs."""
+"""Export an offline kit for Ablate numerical recipes and passive data packs."""
 from io import BytesIO
 import json
 from pathlib import Path
@@ -10,10 +10,51 @@ _EXAMPLES = None  # installer/layers.py embeds trusted source templates and JSON
 _SCIENTIFIC = None
 
 
+def _release_templates():
+    """Source-only fallback. Read two data literals, never import or unpack the Shell."""
+    import ast
+    from . import components, component_updates as updates
+    from .core_loader import Pin, ROOT
+    try:
+        catalog = json.loads((ROOT / "launcher/updates/layers.json").read_text(encoding="utf-8-sig"))
+        asset = updates._layer_asset("shell", updates._layers(catalog)["shell"])
+        pin = Pin(asset.version, asset.sha256)
+        body = components._verified_bytes("shell", pin, ROOT / "vendor" / asset.name)
+        if catalog.get("app_id") != "ablate" or len(body) != asset.size_bytes:
+            raise ValueError
+        with ZipFile(BytesIO(body)) as wheel:
+            info = wheel.getinfo("laicp/plugin_sdk.py")
+            if not 0 < info.file_size <= 1024**2:
+                raise ValueError
+            source = wheel.read(info)
+        values = []
+        for line, prefix in zip([s for s in source.splitlines() if s.strip()][-2:],
+                                (b"_SCIENTIFIC = ", b"_EXAMPLES = "), strict=True):
+            if not line.startswith(prefix):
+                raise ValueError
+            files = ast.literal_eval(line[len(prefix):].decode("ascii"))
+            if not isinstance(files, dict) or not 0 < len(files) <= 512:
+                raise ValueError
+            for name, content in files.items():
+                if (not isinstance(name, str) or not isinstance(content, str)
+                        or any(c in name for c in ("\\", ":", "\0"))
+                        or any(p in ("", ".", "..") for p in name.split("/"))):
+                    raise ValueError
+            values.append(files)
+        if ("Scientific/README.md" not in values[0] or not all(k.startswith("Scientific/") for k in values[0])
+                or not {"recipes.py", "build.py"} <= values[1].keys()):
+            raise ValueError
+        return values
+    except (OSError, KeyError, ValueError, TypeError, RecursionError, SyntaxError) as exc:
+        raise ValueError("SDK templates unavailable. Run python -IBS prepare.py in the source directory.") from exc
+
+
 def scientific_files():
     if _SCIENTIFIC is not None:
         return _SCIENTIFIC.copy()
     root = Path(__file__).resolve().parents[1]
+    if not (root / "docs/sciplugin.md").is_file() or not (root / "examples/scientific/manifest.json").is_file():
+        return _release_templates()[0]
     paths = {"README.md": "docs/sciplugin.md", "analysis-plugins.md": "docs/analysis-plugins.md",
              "plugin-builder.md": "docs/plugin-builder.md", "isotope-overlap.md": "docs/isotope-overlap.md"}
     for module in ("sci_builder.py", "sci_package.py", "sci_trust.py", "sci_contracts.py"):
@@ -131,7 +172,8 @@ def verify(path, expected):
             require(tags.get_all(key) == [value], "Проверьте поле " + key)
         metadata = BytesParser().parsebytes(wheel.read(info + "METADATA"), headersonly=True)
         require(not metadata.defects and not tags.defects, "Недопустимый формат метаданных wheel")
-        operation = "periodic" if "periodic" in recipe else ("language" if "language" in recipe else ",".join(recipe["methods"]))
+        operation = ("guide" if "guide" in recipe else "periodic" if "periodic" in recipe else
+                     "language" if "language" in recipe else ",".join(recipe["methods"]))
         fields = {"Name": module.replace("_", "-"), "Version": version, "Requires-Python": ">=3.15,<3.16",
                   "X-Ablate-API": "1", "X-Ablate-Plugin-API": "1",
                   "X-Ablate-Operation": operation}
@@ -149,7 +191,9 @@ def verify(path, expected):
 
 def check(path, expected):
     recipe, digest = verify(path, expected)
-    if "periodic" in recipe:
+    if "guide" in recipe:
+        results = {"steps": len(recipe["guide"]["steps"]), "scenarios": len(recipe["guide"]["scenarios"])}
+    elif "periodic" in recipe:
         results = {"elements": len(recipe["periodic"]), "isotopes": sum(len(r[4]) for r in recipe["periodic"])}
     elif "language" in recipe:
         results = {"language": recipe["language"], "translations": len(recipe["translations"])}
@@ -163,7 +207,7 @@ def check(path, expected):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Проверить языковой пакет или числовой рецепт Ablate")
+    parser = argparse.ArgumentParser(description="Проверить пакет данных или числовой рецепт Ablate")
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--sha256", help="Ожидаемая контрольная сумма wheel")
     args = parser.parse_args()
@@ -176,7 +220,7 @@ if __name__ == "__main__":
 
 _README = """# Ablate Plugin API 1
 
-Расширение содержит числовой рецепт или перевод интерфейса в JSON. Числовые
+В JSON можно описать числовой рецепт, гид, справочник или перевод интерфейса. Числовые
 операции выполняет встроенный интерпретатор. Для сборки и проверки достаточно
 стандартной библиотеки Python. Инструменты
 работают без сети, Qt, Scientific Core и установки Ablate.
@@ -213,6 +257,51 @@ python -IBS check.py dist/ablate_plugin_periodic_table-1.0.0-py3-none-any.whl
 ```
 
 Разрешение `ui.periodic` подключает автономное окно. Модуль не запрашивает проект, права на вычисления или сетевые операции.
+
+## Гид по обработке
+
+В `ablate_plugin_workflow_guide.json` есть примеры четырёх сценариев для точек,
+профилей, проверки стабильности и поиска включений. Сборка и проверка примера
+выполняются из папки распакованного SDK.
+
+```console
+python -IBS build.py --id workflow-guide --version 1.0.0 --out dist
+python -IBS check.py dist/ablate_plugin_workflow_guide-1.0.0-py3-none-any.whl
+```
+
+Для штатного примера проверка выводит SHA-256, 14 этапов и 4 сценария.
+Данные измерений и `request.json` для гида не нужны. В пакете находятся
+только JSON и служебные сведения wheel. Код операции в метаданных — `guide`.
+
+Для своего гида скопируйте пример в `ablate_plugin_lab_guide.json`.
+Укажите `title` и `description` длиной до 80 и 400 символов соответственно.
+В третьем поле `guide` находятся два раздела.
+
+1. В `steps` оставьте нужные этапы, сохранив их коды из примера. Каждый код
+   соответствует инструменту Ablate. Заполните заголовок `title` до 120 символов,
+   назначение `why` и инструкцию `how` до 2048 символов каждое, надпись кнопки
+   `button` до 96 символов. Для всех четырёх полей обязателен перевод с суффиксом
+   `_en`. Используйте обычный текст без разметки. В двух пояснениях разрешён
+   перенос строки `\\n`.
+2. В `scenarios` задайте от 1 до 32 сценариев. Для каждого нужны уникальный
+   `id` из строчных латинских букв, цифр, дефисов и подчёркиваний до 48 знаков
+   с буквой в начале, тип `kind` (`spot`, `profile` или `all`), заголовки
+   `title` и `title_en` и непустой список `steps` с кодами этапов в нужном
+   порядке. Каждый этап в пределах сценария можно использовать один раз.
+
+Сохраните файл в UTF-8 размером до 128 КиБ. Для лабораторного варианта
+используйте отдельный идентификатор пакета.
+
+```console
+python -IBS build.py --id lab-guide --version 1.0.0 --out dist
+python -IBS check.py dist/ablate_plugin_lab_guide-1.0.0-py3-none-any.whl
+```
+
+В Центре плагинов установите проверенный файл через «Пакеты и обновления…»
+→ «Установить пакет данных (.whl)…». Включите пакет и выдайте разрешение
+«Показывать гид по обработке» (`ui.guide`). Приложение само проверяет состояние
+проекта и открывает свои инструменты. Гид задаёт только тексты и порядок шагов.
+Он не получает доступ к каналам, сети или изменению проекта.
 
 ## Языковой пакет
 
@@ -288,8 +377,11 @@ def _templates():
     if _EXAMPLES is not None:
         return _EXAMPLES.copy()
     root = Path(__file__).resolve().parents[1]
+    if not (root / "examples/median_background/build.py").is_file():
+        return _release_templates()[1]
     paths = ("laicp/recipes.py", "examples/median_background/build.py",
              "examples/periodic_table/ablate_plugin_periodic_table.json",
+             "examples/workflow_guide/ablate_plugin_workflow_guide.json",
              "examples/median_background/ablate_plugin_median_bg.json",
              "examples/hampel_filter/ablate_plugin_hampel_filter.json")
     return {Path(path).name: (root / path).read_text(encoding="utf-8") for path in paths}

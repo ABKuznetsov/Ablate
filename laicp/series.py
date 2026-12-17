@@ -130,6 +130,7 @@ def _validate_extensions(trace, extensions):
 def validate(raw, settings):
     items = settings["items"]
     cal = settings["cal"]
+    require(cal.get("reference_mode", "all") in ("kind", "all"), "Проверьте режим выбора внешних эталонов.")
     method_fields = ("limits", "reduction", "required_analytes")
     if any(k in settings for k in method_fields):
         from .method import validate as validate_method

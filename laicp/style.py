@@ -161,6 +161,14 @@ def theme(text_scale=100, button_scale=100, palette=None):
     QFrame#plotFrame {{background:{base};border:none}}
     QFrame#barGroup {{background:{base};border:1px solid {_mix(base,accent,.74)};border-radius:7px}}
     QFrame#barGroup:hover {{border-color:{accent}}}
+    QFrame#calibrationPane {{background:{bg};border:1px solid {_mix(border,accent,.54)};border-radius:7px}}
+    QFrame#calibrationPane QTableWidget, QFrame#calibrationPane QListWidget {{
+        background:{base};border:1px solid {border};border-radius:4px}}
+    QFrame#guideStep {{background:{base};border:1px solid {border};border-radius:6px}}
+    QPushButton#guideTitle {{color:{accent_text};text-align:left;background:transparent;
+        border:none;padding:1px 0px;font-weight:600}}
+    QPushButton#guideTitle:hover {{background:{hover}}}
+    QTabBar#inspectorTabs::tab {{padding:{b(8)}px {b(7)}px}}
     QFrame#rule {{background:{border};max-height:1px;border:none}}
     QFrame#formula,QFrame#interval {{background:{alt};border:1px solid {border};border-radius:6px}}
     QLabel#bgWindow {{color:{bg_ink};font-size:{f(14)}px;font-weight:600}}

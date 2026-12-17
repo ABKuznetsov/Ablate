@@ -1,18 +1,19 @@
 """Qt controls shared by the workbench, import and calibration dialogs."""
 import csv
-from decimal import Decimal, localcontext
+from decimal import Decimal, DecimalException, localcontext
 from math import isfinite
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QSize, QSignalBlocker, QItemSelection, QItemSelectionModel
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QFileDialog, QFormLayout, QInputDialog,
+    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFormLayout, QInputDialog,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget, QTabWidget, QListWidget, QListWidgetItem,
 )
 
 from .dialogs import Dialog
 from . import calibration, folders, internal_import, units
+from .language import tr
 from .notation import formula
 from .panels import split
 from .columns import columns
@@ -179,6 +180,30 @@ def _display_amount(entry):
     return entry.display if isinstance(entry, _Concentration) else entry
 
 
+def _internal_ppm(entry, unit):
+    """Keep the original ppm when redisplaying a cell, and round new input only once."""
+    if isinstance(entry, _Concentration):
+        return entry.ppm
+    if not entry.strip():
+        return None
+    try:
+        amount = Decimal(entry.strip().replace(",", "."))
+        if amount.is_finite():
+            ppm = float(amount / Decimal(str(units.FACTORS[unit])))
+            if 0 < ppm <= 1e15:
+                return ppm
+    except (DecimalException, OverflowError):
+        pass
+    raise ValueError("Введите положительное содержание ВС или очистите поле.")
+
+
+def _internal_units(unit):
+    box = combo(units.UNITS, unit)
+    box.setAccessibleName("Единицы ввода ВС")
+    box.setToolTip("Пересчитать содержания ВС в этом окне. Единицы результатов сохраняются.")
+    return box
+
+
 class Calibration(Dialog):
     """Keep calibration edits together before opening related project settings."""
 
@@ -189,6 +214,7 @@ class Calibration(Dialog):
         self.session, self.i, self.a = session, i, session.analysis
         self.unit = getattr(parent, "unit", "ppm")
         self.unit_name = units.title(self.unit)
+        self.internal_unit = self.unit
         self.follow_up = ""
         cal = self.a.cal
         self.channels = list(dict.fromkeys(c for tr in session.raw["traces"] for c in tr["channels"]))
@@ -213,12 +239,9 @@ class Calibration(Dialog):
         self.external_tab()
         self.internal_tab()
         self.drift_tab()
-        self.binding_tab()
         self.note = label("", "flag", True)
         self.note.hide()
         col.addWidget(self.note)
-        col.addWidget(label("На вкладках «Дрейф» и «Привязка» показаны сохранённые настройки. "
-                            "При переходе к их редактированию изменения стандартов применятся.", "sub", True))
         self.apply_button = button("Применить", self.apply, "primary")
         col.addWidget(row(label("Расчёт по Longerich et al., 1996. Для нескольких пар берётся медиана оценок.", "sub", True),
                           None, button("Отмена", self.reject), self.apply_button))
@@ -262,46 +285,21 @@ class Calibration(Dialog):
                                    lambda: self.apply("drift"), "primary")
         body.addWidget(row(None, self.drift_button))
 
-    def binding_tab(self):
-        page = QWidget()
-        self.tabs.addTab(page, "Привязка")
-        body = lay(page, 14, 10, True)
-        body.addWidget(label("Сохранённые привязки образцов", "heading"))
-        body.addWidget(label("В режиме «Авто» используются все стандарты из соответствующей вкладки. "
-                             "Подтверждение всех внешних эталонов сохраняет ручные привязки.", "sub", True))
-        grid = self.bindings = table(["Проба", "Внешние", "№ эталонов", "Внутренние", "Каналы ВС"],
-                                     "calibration.bindings", (180, 95, 140, 110, 125), (0, 2, 4))
-        grid.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        grid.setProperty("translateStatusColumns", [1, 3])
-        samples = [j for j, s in enumerate(self.a.items)
-                   if j not in self.a.references and s.get("role", "sample") == "sample"]
-        grid.setRowCount(len(samples))
-        for r, j in enumerate(samples):
-            item = self.a.items[j]
-            refs = calibration.assigned(self.a, j)
-            channels = calibration.selected_internals(self.a, j)
-            fields = (self.title(j), "Вручную" if "reference_ids" in item else "Авто",
-                      ", ".join(str(k + 1) for k in refs) or "—",
-                      "Вручную" if "internal_ids" in item else "Авто",
-                      ", ".join(map(isotope, channels)) or "—")
-            for col, text in enumerate(fields):
-                grid.setItem(r, col, self.cell(text, False))
-            if refs:
-                details = [self.title(k) + (f" · {self.materials[k]}" if self.materials[k] else "")
-                           for k in refs[:10]]
-                if len(refs) > 10:
-                    details.append("…")
-                grid.item(r, 2).setToolTip("\n".join(details))
-            if j == self.i:
-                grid.setCurrentCell(r, 0)
-        body.addWidget(grid, 1)
-        if not samples:
-            grid.hide()
-            body.addWidget(label("В сохранённой калибровке нет проб для привязки.", "sub"), 1)
-        self.confirm_button = button("Применить и подтвердить все внешние эталоны",
-                                     lambda: self.apply("confirm"))
-        self.binding_button = button("Применить и открыть привязку…", lambda: self.apply("binding"), "primary")
-        body.addWidget(row(self.confirm_button, None, self.binding_button))
+    def reference_title(self, j):
+        kind = tr("Профиль" if self.a.items[j]["kind"] == "profile" else "Точка")
+        return kind + "  ·  " + self.title(j)
+
+    @staticmethod
+    def _panes(key, left, right, sizes):
+        cards = []
+        for layout in (left, right):
+            panel = frame("calibrationPane")
+            layout.setContentsMargins(10, 9, 10, 9)
+            panel.setLayout(layout)
+            cards.append(panel)
+        panes = split(key, cards, sizes, stretch=1)
+        panes.setHandleWidth(13)
+        return panes
 
     def external_tab(self):
         page = QWidget()
@@ -310,7 +308,7 @@ class Calibration(Dialog):
         left = lay(spacing=8, vertical=True)
         left.addWidget(label("Спектры эталонов", "heading"))
         candidates = {None: "Выберите спектр"}
-        candidates.update({j: self.title(j) for j, s in enumerate(self.a.items)
+        candidates.update({j: self.reference_title(j) for j, s in enumerate(self.a.items)
                            if s.get("included", True) and s.get("role") != "blank"})
         self.candidates = set(candidates) - {None}
         self.standard = combo(candidates)
@@ -322,6 +320,16 @@ class Calibration(Dialog):
         chooser = row(self.standard, self.add, self.multiple)
         chooser.layout().setStretch(0, 1)
         left.addWidget(chooser)
+        self.match_kind = QCheckBox("Подбирать эталоны по типу измерения")
+        self.match_kind.setToolTip("Точки калибруются по точкам, профили по профилям. Ручной выбор сохраняется.")
+        self._match_choice = self.a.cal.get("reference_mode")
+        self.match_kind.setChecked(self._match_choice == "kind" or
+                                   (self._match_choice is None and not self.references))
+        self.match_kind.clicked.connect(self._choose_matching)
+        left.addWidget(self.match_kind)
+        self.match_info = label("", "sub", True)
+        self.match_info.setProperty("keepText", True)
+        left.addWidget(self.match_info)
         self.ref_list = table(["Спектр", "Материал", ""], "calibration.spectra", (128, 112, 36), (0, 1))
         self.ref_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.ref_list.verticalHeader().setDefaultSectionSize(36)
@@ -343,7 +351,7 @@ class Calibration(Dialog):
         right.addWidget(self.empty, 1)
         right.addWidget(label("Укажите содержание элементов. Оксиды пересчитайте на элементы. "
                               "Оставьте неизвестные значения пустыми.", "sub", True))
-        body.addWidget(split("calibration.external", [left, right], [390, 490], stretch=1))
+        body.addWidget(self._panes("calibration.external", left, right, [413, 490]))
 
     def internal_tab(self):
         page = QWidget()
@@ -366,8 +374,11 @@ class Calibration(Dialog):
         self.import_button = button("Импорт ВС…", self.import_values)
         self.import_button.setToolTip("CSV, TSV или XLSX. Первый столбец — имя пробы, остальные — коды ВС "
                                       "в выбранных единицах или формулы оксидов в мас. %.")
-        right.addWidget(row(label("Содержание внутренних стандартов в пробах, " + self.unit_name, "heading", True),
-                            None, self.import_button))
+        self.unit_box = _internal_units(self.internal_unit)
+        self.unit_box.currentIndexChanged.connect(self.change_internal_unit)
+        heading = row(label("Содержание ВС в пробах", "heading", True), self.unit_box, self.import_button)
+        heading.layout().setStretch(0, 1)
+        right.addWidget(heading)
         self.samples = self.matrix("calibration.internal")
         self.samples.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.samples.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -383,7 +394,7 @@ class Calibration(Dialog):
         right.addWidget(row("Канал", self.bulk_channel, self.concentration, self.bulk_selected, self.bulk))
         right.addWidget(label("Выделите пробы с Ctrl или Shift. Ввод заменит только выбранный столбец. "
                               "Прочерк означает, что канал не измерен.", "sub", True))
-        body.addWidget(split("calibration.internal", [left, right], [155, 725], stretch=1))
+        body.addWidget(self._panes("calibration.internal", left, right, [175, 725]))
 
     @staticmethod
     def matrix(key):
@@ -406,6 +417,28 @@ class Calibration(Dialog):
         else:
             item.setToolTip(hint or text)
         return item
+
+    def _choose_matching(self, checked):
+        self._match_choice = "kind" if checked else "all"
+        self.match_preview()
+
+    def match_preview(self):
+        if not self.match_kind.isChecked():
+            self.match_info.setText(tr("Для автоматического расчёта выбраны все эталоны."))
+            return
+        automatic = {s["kind"] for i, s in enumerate(self.a.items) if i not in self.references
+                     and s.get("included", True) and s.get("role", "sample") == "sample"
+                     and "reference_ids" not in s}
+        parts, details = [], []
+        for kind, title in (("spot", "Точки"), ("profile", "Профили")):
+            ids = [j for j in self.references if self.a.items[j]["kind"] == kind]
+            if not ids and kind not in automatic:
+                continue
+            text = str(len(ids)) if ids else tr("нет эталона")
+            parts.append(tr(title) + " · " + text)
+            details.extend(self.reference_title(j) for j in ids)
+        self.match_info.setText("     ".join(parts))
+        self.match_info.setToolTip("\n".join(details) or tr("Добавьте спектр эталона слева."))
 
     def update_add(self):
         j = self.standard.currentData()
@@ -441,6 +474,10 @@ class Calibration(Dialog):
             self.known.setdefault(j, {})
             self.materials.setdefault(j, "")
         self.references.extend(added)
+        # Existing ACF files retain their original calculation until a new
+        # reference is selected. An explicit choice of all types is sticky.
+        if self._match_choice is None:
+            self.match_kind.setChecked(True)
         self.standard.setCurrentIndex(0)
         self.refresh_references(added)
         self.ref_list.scrollToBottom()
@@ -461,6 +498,7 @@ class Calibration(Dialog):
     def refresh_references(self, selected=None):
         selected = set(self.selected_references() if selected is None else selected)
         self.update_add()
+        self.match_preview()
         self.tabs.setTabText(0, f"Внешние стандарты  ·  {len(self.references)}")
         self.grid.setVisible(bool(self.references))
         self.empty.setVisible(not self.references)
@@ -469,7 +507,7 @@ class Calibration(Dialog):
         self.ref_list.setRowCount(len(self.references))
         self.editors = {}
         for r, j in enumerate(self.references):
-            title = self.cell(self.title(j), False)
+            title = self.cell(self.reference_title(j), False)
             title.setData(Qt.ItemDataRole.UserRole, j)
             self.ref_list.setItem(r, 0, title)
             box = QComboBox()
@@ -639,10 +677,6 @@ class Calibration(Dialog):
                 self.bulk_channel.setCurrentIndex(self.internals.index(selected))
         self.rows = [j for j, s in enumerate(self.a.items)
                      if j not in self.references and s.get("role", "sample") == "sample"]
-        self.binding_button.setEnabled(bool(self.rows))
-        automatic = any(self.a.items[j].get("included", True) and "reference_ids" not in self.a.items[j]
-                        for j in self.rows)
-        self.confirm_button.setEnabled(bool(self.references) and automatic)
         for w in (self.bulk_channel, self.concentration, self.bulk, self.import_button):
             w.setEnabled(bool(self.rows and self.internals))
         with QSignalBlocker(self.samples):
@@ -671,6 +705,45 @@ class Calibration(Dialog):
                 with QSignalBlocker(self.samples):
                     self.samples.item(r, col).setToolTip(f"{self.title(self.rows[r])} · {isotope(c)}")
 
+    def change_internal_unit(self):
+        new = self.unit_box.currentData()
+        if not new or new == self.internal_unit:
+            return
+        # Stage all edits first, including disabled channels, and leave the
+        # current cells, row selection and pending bulk input intact on error.
+        converted = {}
+        context = tr("Задать всем пробам")
+        try:
+            bulk = _internal_ppm(self.concentration.text(), self.internal_unit)
+            for j, amounts in self.values.items():
+                converted[j] = {}
+                for c, entry in amounts.items():
+                    context = self.title(j) + " · " + isotope(c)
+                    ppm = _internal_ppm(entry, self.internal_unit)
+                    if ppm is not None:
+                        converted[j][c] = _Concentration(ppm, new)
+        except ValueError as exc:
+            with QSignalBlocker(self.unit_box):
+                self.unit_box.setCurrentIndex(self.unit_box.findData(self.internal_unit))
+            self.error(context + " · " + tr(str(exc)))
+            return
+        self.internal_unit = new
+        self.values = converted
+        with QSignalBlocker(self.samples):
+            for r, j in enumerate(self.rows):
+                for col, c in enumerate(self.internals, 1):
+                    cell = self.samples.item(r, col)
+                    if not cell.flags() & Qt.ItemFlag.ItemIsEditable:
+                        continue
+                    entry = self.values[j].get(c)
+                    cell.setText(_display_amount(entry) if entry else "")
+                    hint = self.title(j) + " · " + isotope(c)
+                    cell.setToolTip(hint + "\n" + entry.hint if entry else hint)
+        self.concentration.setPlaceholderText(tr("Содержание, " + units.title(new)))
+        if bulk is not None:
+            self.concentration.setText(str(_Concentration(bulk, new)))
+        self.note.hide()
+
     def sample_targets(self, selected):
         col = self.bulk_channel.currentIndex() + 1
         if not col:
@@ -687,7 +760,7 @@ class Calibration(Dialog):
 
     def fill_samples(self, selected=False):
         try:
-            if number(self.concentration, optional=False) <= 0:
+            if _internal_ppm(self.concentration.text(), self.internal_unit) is None:
                 raise ValueError("Содержание должно быть положительным.")
         except ValueError as exc:
             self.error(str(exc))
@@ -711,7 +784,8 @@ class Calibration(Dialog):
         selectors = {}
         for r, (n, (oxide, candidates)) in enumerate(options.items()):
             grid.setItem(r, 0, self.cell(internal_import.column_label(header[n], oxide, candidates), False))
-            grid.setItem(r, 1, self.cell(units.title("wt") if oxide else self.unit_name if candidates else "—", False))
+            unit = "wt" if oxide else self.internal_unit
+            grid.setItem(r, 1, self.cell(tr(units.title(unit)) if candidates or oxide else "—", False))
             grid.setItem(r, 2, self.cell(f"{internal_import.fraction(oxide):.9g}" if oxide else "—", False))
             choices = {"": "Пропустить", **{c: isotope(c) for c in candidates}}
             selectors[n] = combo(choices)
@@ -738,14 +812,15 @@ class Calibration(Dialog):
         preview.resize(820 if oxides else 660, 420)
         col = lay(preview, 14, 8, True)
         col.addWidget(label("Проверьте единицы и значения. Пустые ячейки файла пропускаются.", "sub", True))
-        headers = ["Проба", "Канал", "Сейчас, " + self.unit_name, "После, " + self.unit_name]
+        unit = units.title(self.internal_unit)
+        headers = ["Проба", "Канал", "Сейчас, " + unit, "После, " + unit]
         if oxides:
             headers.extend(["Оксид, мас. %", "Элемент, ppm"])
         grid = table(headers, "calibration.import", (140, 78, 140, 145, 130, 145))
         grid.setRowCount(len(entries))
         for r, entry in enumerate(entries):
             i, c = entry.index, entry.channel
-            values = [self.title(i), isotope(c), self.values[i].get(c) or "—", _Concentration(entry.ppm, self.unit)]
+            values = [self.title(i), isotope(c), self.values[i].get(c) or "—", _Concentration(entry.ppm, self.internal_unit)]
             if oxides:
                 values.extend([f"{formula(entry.oxide)} · {entry.value}" if entry.oxide else "—",
                                _Concentration(entry.ppm, "ppm")])
@@ -780,13 +855,13 @@ class Calibration(Dialog):
                 targets = self._assign_columns(data[0], options)
                 if not targets:
                     return
-            entries = internal_import.plan(self.a, self.rows, self.internals, self.unit, data, targets)
+            entries = internal_import.plan(self.a, self.rows, self.internals, self.internal_unit, data, targets)
         except (ValueError, OSError, csv.Error) as exc:
             self.error(str(exc))
             return
         if self._confirm_import(entries):
             for entry in entries:
-                self.values[entry.index][entry.channel] = _Concentration(entry.ppm, self.unit)
+                self.values[entry.index][entry.channel] = _Concentration(entry.ppm, self.internal_unit)
             self.note.hide()
             self.refresh_samples()
 
@@ -803,8 +878,12 @@ class Calibration(Dialog):
             try:
                 draft = (self.known[self.groups[col-1][0]] if grid is self.grid else self.values[self.rows[r]])
                 entry = draft.get(c)
-                value = (entry.ppm if isinstance(entry, _Concentration) and entry.display == cell.text().strip()
-                         else units.from_display(number(cell), self.unit))
+                if isinstance(entry, _Concentration) and entry.display == cell.text().strip():
+                    value = entry.ppm
+                elif grid is self.samples:
+                    value = _internal_ppm(cell.text(), self.internal_unit)
+                else:
+                    value = units.from_display(number(cell), self.unit)
                 if value is not None:
                     if not isfinite(value) or value <= 0:
                         raise ValueError
@@ -833,6 +912,10 @@ class Calibration(Dialog):
         first = self.references[0] if self.references else None
         cal = dict(standard=first, internal=self.internals[0] if self.internals else "",
                    **spectra.get(first, {"ppm": {}}))
+        if self.match_kind.isChecked() and (self.references or self._match_choice is not None):
+            cal["reference_mode"] = "kind"
+        elif not self.match_kind.isChecked() and self._match_choice is not None:
+            cal["reference_mode"] = "all"
         if len(self.references) > 1:
             cal["references"] = [dict(index=j, **spectra[j]) for j in self.references[1:]]
         if len(self.internals) > 1:

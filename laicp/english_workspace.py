@@ -1,5 +1,13 @@
 """Navigation, heat map, workspace and command search."""
 EN = {
+    "Подбирать эталоны по типу измерения": "Match standards by acquisition type",
+    "Точки калибруются по точкам, профили по профилям. Ручной выбор сохраняется.":
+        "Match spots to spots and line scans to line scans. Manual choices are preserved.",
+    "Для автоматического расчёта выбраны все эталоны.": "Automatic calibration uses all selected standards.",
+    "Проверьте режим выбора внешних эталонов.": "Check the external reference selection mode.",
+    "нет эталона": "no standard",
+    "Нет эталона для профиля": "No line scan standard",
+    "Нет эталона для точки": "No spot standard",
     "Раз в сутки после запуска Ablate проверяет оболочку и установщик на GitHub, а Scientific Core на PyPI. Перед установкой вы увидите список изменений и сможете отложить обновление.":
         "Once a day after startup, Ablate checks GitHub for Shell and installer updates and PyPI for Scientific Core. You can review the changes and postpone installation.",
     "Каналы…": "Channels…",

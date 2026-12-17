@@ -70,11 +70,16 @@ def coverage_table(a):
     return rows
 
 
-def automatic(a):
+def automatic_label(a):
+    return "Авто · по типу" if a.cal.get("reference_mode") == "kind" else "Авто · все эталоны"
+
+
+def automatic(a, *, unmatched=False):
+    """Only real assignments may be confirmed. Leave unmatched samples eligible for future standards."""
     if not a.references:
         return []
     return [i for i, s in enumerate(a.items) if sample(a, i) and s.get("included", True)
-            and "reference_ids" not in s]
+            and "reference_ids" not in s and bool(cal.assigned(a, i)) != unmatched]
 
 
 def changed_samples(old, new):

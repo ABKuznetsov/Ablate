@@ -2,7 +2,7 @@
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import QMenu, QMessageBox, QSizePolicy
 
-from . import review, units, appearance, notation
+from . import calibration, review, units, appearance, notation
 from .controls import combo
 from .controls import button, label, row
 from .language import tr
@@ -87,9 +87,12 @@ class ReviewActions:
                   "qc_warning", "calculated", "excluded") if key in states]
         auto = review.automatic(self.a)
         if auto:
-            items.insert(0, tr("Авто · все эталоны") + f"  ({len(auto)})")
+            items.insert(0, tr(review.automatic_label(self.a)) + f"  ({len(auto)})")
         elif not self.a.references:
             items.insert(0, tr("Без калибровки"))
+        unmatched = review.automatic(self.a, unmatched=True)
+        if unmatched:
+            items.insert(0, tr("Нет эталона того же типа") + f"  ({len(unmatched)})")
         if self.review.conditional_time:
             items.insert(0, tr("Расчёт по условному времени"))
         hint = "    ·    ".join(items) or tr("Интервалы подтверждены")
@@ -155,6 +158,8 @@ class ReviewActions:
     def results_ready(self, calculated):
         report = self.results_panel.report
         self.review.complete(calculated, report.get("coverage") if report else None)
+        if getattr(self, "guide", None):
+            self.guide.schedule()
         if self.a.items:
             self.sync_review()
 
@@ -248,29 +253,51 @@ class ReviewActions:
         return self.apply(confirm)
 
     def confirm_references(self):
-        ids = review.automatic(self.a)
+        a = self.a
+        ids = review.automatic(a)
         if not ids:
             self.bind_standards()
             return
-        refs = list(self.a.references)
-        names = [f"№{j+1} {self.a.items[j]['name']} · {self.a.materials[j] or '—'}" for j in refs]
+        groups = {}
+        for i in ids:
+            groups.setdefault(tuple(calibration.assigned(a, i)), []).append(i)
+        by_kind = a.cal.get("reference_mode") == "kind"
+        lines, details = [], []
+        for refs, samples in groups.items():
+            kind = a.items[samples[0]]["kind"]
+            caption = tr("Точки" if kind == "spot" else "Профили") if by_kind else tr("Проб")
+            names = [f"№{j+1} {a.items[j]['name']} · {a.materials[j] or '—'}" for j in refs]
+            summary = f"{caption}  {len(samples)}   ·   " + tr("Эталонов") + f"  {len(refs)}"
+            lines.extend([summary, *names[:4]])
+            if len(names) > 4:
+                lines.append("…")
+            details.extend([summary, *names, "", tr("Пробы")])
+            details.extend(f"№{i+1} {a.items[i]['name']}" for i in samples)
+            details.append("")
+        unmatched = review.automatic(a, unmatched=True)
+        if unmatched:
+            line = tr("Пропускаются пробы без эталона того же типа") + f"  {len(unmatched)}"
+            lines.append(line)
+            details.extend([line, *(f"№{i+1} {a.items[i]['name']}" for i in unmatched)])
         prompt = QMessageBox(self)
+        prompt.setTextFormat(Qt.PlainText)
         prompt.setWindowTitle(tr("Привязка эталонов"))
-        prompt.setText(tr("Закрепить все внешние эталоны за пробами без явной привязки?"))
-        prompt.setInformativeText(tr("Проб") + f"  {len(ids)}   ·   " + tr("Эталонов") + f"  {len(refs)}\n" +
-                                  "\n".join(names[:5]) + ("\n…" if len(names) > 5 else "") + "\n" +
-                                  tr("Проверьте совместимость материалов. Полный список доступен в подробностях."))
-        prompt.setDetailedText("\n".join(names) + "\n\n" + "\n".join(self.a.items[i]["name"] for i in ids))
+        prompt.setText(tr("Закрепить эталоны по типу измерения?" if by_kind else
+                          "Закрепить все внешние эталоны за пробами без явной привязки?"))
+        lines.append(tr("Проверьте совместимость материалов. Полный список доступен в подробностях."))
+        prompt.setInformativeText("\n".join(lines))
+        prompt.setDetailedText("\n".join(details))
         yes = prompt.addButton(tr("Закрепить"), QMessageBox.ButtonRole.AcceptRole)
         choose = prompt.addButton(tr("Выбрать вручную…"), QMessageBox.ButtonRole.ActionRole)
         prompt.setDefaultButton(prompt.addButton(QMessageBox.StandardButton.Cancel))
         prompt.exec()
-        if prompt.clickedButton() is yes:
+        if self.a is a and prompt.clickedButton() is yes:
             def assign(_, settings):
-                for i in ids:
-                    settings["items"][i]["reference_ids"] = list(refs)
+                for refs, samples in groups.items():
+                    for i in samples:
+                        settings["items"][i].setdefault("reference_ids", list(refs))
             self.apply(assign)
-        elif prompt.clickedButton() is choose:
+        elif self.a is a and prompt.clickedButton() is choose:
             self.bind_standards(ids)
         prompt.deleteLater()
 
@@ -296,7 +323,9 @@ class ReviewActions:
                   ("unchecked", "error", "attention", "stale", "partial",
                    "not_calculated", "qc_warning") if status in states]
         if review.automatic(self.a):
-            issues.append(tr("Авто · все эталоны"))
+            issues.append(tr(review.automatic_label(self.a)))
+        if review.automatic(self.a, unmatched=True):
+            issues.append(tr("Нет эталона того же типа"))
         if self.review.conditional_time:
             issues.append(tr("Расчёт по условному времени"))
         if self.a.references and any(s == "confirmed" and review.sample(self.a, i) for i, s in enumerate(states)):

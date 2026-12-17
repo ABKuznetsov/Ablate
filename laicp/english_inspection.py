@@ -1,5 +1,10 @@
 """English labels for result navigation and comparison."""
 EN = {
+    "Авто · по типу": "Auto · same measurement type",
+    "Нет эталона того же типа": "No standard of the same type",
+    "Пропускаются пробы без эталона того же типа": "Samples without a standard of the same type will be skipped",
+    "Закрепить эталоны по типу измерения?": "Confirm standard assignments by measurement type?",
+    "Пробы": "Samples",
     "Стиль рисунка": "Figure style",
     "Стиль сохраняет размер, разрешение, язык подписей, панели и оси. "
     "Заголовок, каналы, данные и параметры расчёта остаются у текущего рисунка.":

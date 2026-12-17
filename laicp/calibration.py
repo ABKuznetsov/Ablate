@@ -44,7 +44,14 @@ def internal_value(a, i, channel):
 
 def assigned(a, i, channel=None):
     item = a.items[i]
-    return list(item.get("element_references", {}).get(channel, item.get("reference_ids", a.references)))
+    override = item.get("element_references", {}).get(channel)
+    if override is not None:
+        return list(override)
+    if "reference_ids" in item:  # an empty manual list explicitly disables calibration
+        return list(item["reference_ids"])
+    if a.cal.get("reference_mode") == "kind":
+        return [j for j in a.references if a.items[j]["kind"] == item["kind"]]
+    return list(a.references)
 
 
 def prune_elements(item):
