@@ -134,6 +134,8 @@ class QualityDashboard(Dialog):
     def __init__(self, owner):
         super().__init__(owner)
         self.owner, self.a = owner, owner.a
+        self.needs_intervals = any(item.get("unmarked") for item in self.a.items) and not any(
+            item.get("included", True) and item.get("role") != "blank" for item in self.a.items)
         self.setWindowTitle("Контрольные карты · QA/QC")
         self.setSizeGripEnabled(True)
         screen = self.screen().availableGeometry()
@@ -166,6 +168,7 @@ class QualityDashboard(Dialog):
         self.pick = button("Выбрать измерения…", self._pick_spectra)
         self.card = button("Карточка эталона…", self._pick_card)
         self.qc = row(self.pick, self.card, None)
+        self.qc.setEnabled(not self.needs_intervals)
         self.qc.hide()
         col.addWidget(self.qc)
         self.stats = label("", "heading", True)
@@ -215,7 +218,7 @@ class QualityDashboard(Dialog):
         self._stop()
         self.report = None
         self._channels()
-        if not self.a.items:
+        if not any(item.get("included", True) for item in self.a.items):
             return
         self.note.setText("Выполняется расчёт…")
         options = dict(indices=self.indices, record=self.record) if self.indices and self.record else {}
@@ -309,7 +312,9 @@ class QualityDashboard(Dialog):
             self.lower.clear()
             self.upper.clear()
             metric = self.metric_box.currentData()
-            if metric == "recovery" and self.report and self.indices and self.record:
+            if self.needs_intervals:
+                self.note.setText(tr("Сначала задайте фон и сигнал."))
+            elif metric == "recovery" and self.report and self.indices and self.record:
                 self.note.setText(" ".join(tr(notation.channels(note)) for note in self.report["warnings"]))
             else:
                 self.note.setText(_EMPTY.get(metric, "Нет включённых измерений."))

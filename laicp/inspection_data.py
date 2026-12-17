@@ -42,6 +42,8 @@ def _role(a, i):
 def _diagnosis(a, i, c, data):
     item, role = a.items[i], _role(a, i)
     required = c in a.settings.get("required_analytes", [])
+    if item.get("unmarked"):
+        return "skip", "Сначала задайте фон и сигнал.", "signal"
     if not item.get("included", True):
         return "skip", "Исключено из анализа", "signal"
     if role == "blank":
@@ -125,7 +127,7 @@ def overview(a, channel=None, unit="ppm"):
     out = []
     for i, item in enumerate(a.items):
         role = _role(a, i)
-        results = a.results(i) if role != "blank" else {}
+        results = a.results(i) if role != "blank" and not item.get("unmarked") else {}
         cells = [_diagnosis(a, i, c, results.get(c, {})) for c in channels]
         row = dict(index=i, name=item["name"], cells=cells)
         if channel:
@@ -137,10 +139,11 @@ def overview(a, channel=None, unit="ppm"):
                 sensitivity = data["net"]/data.get("gain", 1.)/known
                 if not isfinite(sensitivity):
                     sensitivity = None
-            internal = cal.selected_internals(a, i) if role == "sample" else []
+            internal = cal.selected_internals(a, i) if role == "sample" and not item.get("unmarked") else []
             row.update(signal=_signal(trace), values=[
                 units.convert(data.get("ppm"), unit), data.get("bg"), data.get("net"), sensitivity,
-                _calibration(a, i, channel), ", ".join(map(isotope, internal)), cells[0][1], ROLES[role],
+                _calibration(a, i, channel) if not item.get("unmarked") else "",
+                ", ".join(map(isotope, internal)), cells[0][1], ROLES[role],
                 data.get("mean"), data.get("gain", 1.) if data else None])
         out.append(row)
     return dict(channels=channels, rows=out)
@@ -165,13 +168,13 @@ def calculation(a, index, channel, unit="ppm"):
     i, c = index, channel
     item, trace = a.items[i], a.trace(i)
     role = _role(a, i)
-    data = a.results(i).get(c, {}) if role != "blank" else {}
+    data = a.results(i).get(c, {}) if role != "blank" and not item.get("unmarked") else {}
     code, reason, target = _diagnosis(a, i, c, data)
     title = units.title(unit)
     rows = [["Файл", trace["source"], ""], ["Роль", ROLES[role], ""], ["Проверка", reason, ""]]
     report = dict(rows=rows, code=code, reason=reason, target=target, result=None)
     if not data:
-        if c in trace["channels"]:
+        if not item.get("unmarked") and c in trace["channels"]:
             rows.append(["Среднее", fmean(trace["channels"][c]), "CPS"])
         return report
     drift = a.settings.get("drift", {})

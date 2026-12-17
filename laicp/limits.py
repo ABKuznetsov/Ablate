@@ -99,6 +99,8 @@ def table(a, unit="ppm"):
     order = channels(a, limits)
     rows = [HEADER]
     for i, item in enumerate(a.items):
+        if item.get("unmarked"):
+            continue
         role = "reference" if i in a.references else item.get("role", "sample")
         results = {} if role == "blank" else a.results(i)
         internal = calibration.selected_internals(a, i)

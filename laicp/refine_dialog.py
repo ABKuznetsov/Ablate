@@ -110,7 +110,7 @@ class _PreviewDialog(Dialog):
                 def bounds(lo, hi):
                     return shown(t[lo], 7) + (" – " + shown(t[hi], 7) if lo != hi else "")
                 ranges = proposal["ranges"]
-                interval = "—" if item.get("role") == "blank" else bounds(*item["signal"])
+                interval = "—" if item.get("role") == "blank" or not item["signal"] else bounds(*item["signal"])
                 summary = " · ".join(bounds(*pair) for pair in ranges) or "—"
                 count = sum(hi - lo + 1 for lo, hi in ranges)
                 for col, value in enumerate((str(i + 1), item["name"], interval, summary,

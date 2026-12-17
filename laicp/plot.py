@@ -179,6 +179,8 @@ class Plot(_Graph):
     viewportChanged = Signal()
     cursorChanged = Signal(object)
     maskSelected = Signal(int, int)
+    maskMoved = Signal(int, int, int)
+    maskRemoved = Signal(int)
     windowsChanged = Signal(dict)
     windowsPreviewed = Signal(dict)
     pickChanged = Signal(str, str)
@@ -242,6 +244,7 @@ class Plot(_Graph):
         self._heatmap, self._shared_scale = heatmap, shared_scale
         self._separate = separate or heatmap
         self._masks = masks or []
+        self._mask_drag = self._mask_preview = self._mask_selected = self._mask_hot = None
         self._segments = segments or []
         self._active = active
         # Windows stay local to their trace, including while dragging. Only the
@@ -268,7 +271,10 @@ class Plot(_Graph):
                                for key, name in (series_labels or {}).items() if key in series and name.strip()}
         self._size_for_axes()
         self._xlabel, self._ylabel, self._log = xlabel, ylabel, log
-        self._windows = {k: list(windows[k]) for k in _ZONES} if windows else {}
+        # None is read-only (e.g. FFT or a blank). An empty mapping is an
+        # editable recording where neither integration range has been drawn.
+        self._editable = windows is not None
+        self._windows = {k: list(windows[k]) for k in _ZONES if k in windows} if windows else {}
         self._trends = trends or {}
         self._markers = markers or []
         self._error = error
@@ -295,11 +301,12 @@ class Plot(_Graph):
             self.update()
 
     def linked_windows(self, bounds):
-        self._peer_windows = bounds if bounds != self._windows else None
+        self._peer_windows = bounds if self._editable and bounds != self._windows else None
         self.update()
 
     def linked_zoom(self, zoom):
         if self._zoom != zoom:
+            self._clear_mask_edit()
             self._zoom = zoom
             self._yview = self._hover = None
             self._refresh()
@@ -360,6 +367,7 @@ class Plot(_Graph):
         return i
 
     def reset_zoom(self):
+        self._clear_mask_edit()
         if not self._lock_x:
             self._zoom = None
         self._hover = self._pan = self._yview = None
@@ -374,6 +382,7 @@ class Plot(_Graph):
     def focus_window(self, key):
         """Zoom to one integration interval with room for both handles."""
         if key in self._windows and not self._error and not self._lock_x:
+            self._clear_mask_edit()
             start, end = (self._x[self._offset+i] for i in self._windows[key])
             pad = (end - start) * 0.08
             view = bound_x(start-pad, end-start + 2*pad, self._extent)
@@ -383,7 +392,8 @@ class Plot(_Graph):
             self.viewportChanged.emit()
 
     def _scale(self, factor, center):
-        if self._lock_x or factor <= 0 or self._handle or self._moving or self._pan or self._pick_start is not None:
+        if (self._lock_x or factor <= 0 or self._handle or self._moving or self._pan
+                or self._mask_drag or self._pick_start is not None):
             return
         a, b = self._zoom or self._extent
         width = (b - a) / factor
@@ -392,6 +402,7 @@ class Plot(_Graph):
             return
         left, right = bound_x(center - (center - a) / factor, width, self._extent)
         if bisect_right(self._x, right) - bisect_left(self._x, left) >= 2:
+            self._clear_mask_edit()
             self._zoom = left, right
             self._yview = None
             self._refresh()
@@ -411,15 +422,31 @@ class Plot(_Graph):
 
     def hideEvent(self, event):
         self._cancel_title_click()
+        self._clear_mask_edit()
         super().hideEvent(event)
+
+    def focusOutEvent(self, event):
+        self._clear_mask_edit()
+        super().focusOutEvent(event)
 
     def moveEvent(self, event):
         super().moveEvent(event)
         if self._separate and event.oldPos().y() != event.pos().y():
-            # A tall plot moves in its scroll area. Only its title needs to follow.
-            self.update(0, 0, round(25 * self._space), self.height())
+            # The title and mask controls follow the visible lanes while scrolling.
+            self.update(0, 0, self.width() if self._masks else round(25 * self._space), self.height())
 
     def event(self, event):
+        if (event.type() == QEvent.Type.ToolTip and not self.picking and not self._mask_drag
+                and (hit := self._mask_hit(event.pos()))):
+            i, part = hit
+            mask = self._masks[i]
+            channels = ", ".join(map(_isotope, mask["channels"])) or tr("Все каналы")
+            hint = (tr("Потяните крестик, чтобы сдвинуть участок. Щёлкните, чтобы вернуть отсчёты в расчёт.") if part == "cross" else
+                    tr("Тяните за полосу для переноса, за край для изменения границ. Крестик или Delete вернёт участок в расчёт."))
+            times = self._mask_times(mask["start"], mask["end"])
+            text = [f"№{i+1}  ·  {times}", channels, mask.get("note"), hint]
+            QToolTip.showText(event.globalPos(), "\n".join(filter(None, text)), self)
+            return True
         if (event.type() == QEvent.Type.ToolTip and not self.picking
                 and self._y_title_rect.contains(event.pos())):
             target = "линейную" if self._log else "логарифмическую"
@@ -449,10 +476,13 @@ class Plot(_Graph):
     def pick_window(self, key):
         """Arm one drag on the active trace, with all bounds kept trace-local."""
         self._cancel_title_click()
+        self._clear_mask_edit()
         self.cancel_pick()
         if self.intervals_locked and key != "mask":
             return
-        if self._error or not self._windows or key not in (*self._windows, "mask"):
+        if self._error or not self._editable or key not in (*_ZONES, "mask"):
+            return
+        if key == "mask" and len(self._windows) != len(_ZONES):
             return
         self.picking = key
         self._pick_status = None
@@ -498,7 +528,7 @@ class Plot(_Graph):
 
     def _pick_move(self, pos):
         end = self._pick_index(pos)
-        other = self._windows["signal" if self.picking == "bg" else "bg"]
+        other = self._windows.get("signal" if self.picking == "bg" else "bg")
         error = ""
         if end is None:
             error = "Выделите интервал внутри активной записи."
@@ -510,18 +540,19 @@ class Plot(_Graph):
             error = "Нужно хотя бы два отсчёта."
         else:
             lo, hi = sorted((self._pick_start, end))
-            if lo <= other[1] and hi >= other[0]:
+            if other and lo <= other[1] and hi >= other[0]:
                 error = "Фон и сигнал не должны пересекаться."
         bounds = self._windows if error else {**self._windows, self.picking: [lo, hi]}
         if bounds != self._preview:
             self._preview = bounds
-            self.windowsPreviewed.emit(bounds)
+            if self.picking != "mask":
+                self.windowsPreviewed.emit(bounds)
         self._pick_hint(error)
         self.update()
         return error
 
     def _handles_visible(self):
-        return bool(self._windows) and (not self._selected or
+        return bool(self._preview or self._peer_windows or self._windows) and (not self._selected or
                 self._px(self._selected["end"]) - self._px(self._selected["start"]) > 70)
 
     def _hit(self, pos):
@@ -569,12 +600,12 @@ class Plot(_Graph):
         if self._preview is None and abs(pos.x() - origin.x()) < 4:
             return
         start, end = self._windows[key]
-        other = self._windows["bg" if key == "signal" else "signal"]
+        other = self._windows.get("bg" if key == "signal" else "signal")
         # Work in sample indices so an irregular time grid cannot resize a window.
         low, high = -start, self._length - 1 - end
-        if end < other[0]:
+        if other and end < other[0]:
             high = other[0] - 1 - end
-        else:
+        elif other:
             low = other[1] + 1 - start
         delta = max(low, min(high, self._nearest(pos) - anchor))
         pair = [start + delta, end + delta]
@@ -584,10 +615,163 @@ class Plot(_Graph):
             self._preview = {**self._windows, key: pair}
             self.windowsPreviewed.emit(self._preview)
 
+    def _clear_mask_edit(self):
+        if self._mask_drag or self._mask_hot or self._mask_selected is not None:
+            self._mask_drag = self._mask_preview = self._mask_hot = self._mask_selected = None
+            self.unsetCursor()
+            self.update()
+
+    def _mask_times(self, start, end):
+        lo, hi = (self._x[self._offset+j] for j in (start, end))
+        unit = tr(self._xlabel).rsplit(",", 1)[-1].strip() if "," in self._xlabel else ""
+        prefix = ""
+        if self._selected and "origin" in self._selected:
+            shift = self._x[self._offset] - self._selected["origin"]
+            lo, hi = lo-shift, hi-shift
+            prefix = tr("Время в записи") + "  ·  "
+        return f"{prefix}{lo:.7g} – {hi:.7g} {unit}   ·   N = {end-start+1}"
+
+    def _mask_geometry(self):
+        """One band per affected lane, one grip per exclusion. Keep original list indices."""
+        preview = self._preview or self._peer_windows or self._windows
+        bands, tags = [], {}
+        if (len(self._windows) != len(_ZONES) or "signal" not in preview
+                or not (self._masks or "mask" in preview)):
+            return bands, tags
+        area = self._area
+        height = area.height() / len(self._series) if self._separate else area.height()
+        lo, hi = preview["signal"]
+        entries = self._masks
+        if "mask" in preview:
+            entries = [*entries, dict(start=preview["mask"][0], end=preview["mask"][1], channels=[])]
+        for i, mask in enumerate(entries):
+            start, end = mask["start"], mask["end"]
+            if self._mask_preview and self._mask_drag[0] == i:
+                start, end = self._mask_preview
+            start, end = max(start, lo), min(end, hi)
+            if start > end:
+                continue
+            left, right = (self._px(self._x[self._offset+j]) for j in (start, end))
+            if left > area.right() or right < area.left():
+                continue
+            keys = mask["channels"]
+            if not keys and self._selected and "channels" in self._selected:
+                # The series can contain isotopes missing from this acquisition.
+                recorded = self._selected["channels"]
+                if not self._series.keys() <= set(recorded):
+                    keys = recorded
+            if not keys or not self._separate:
+                # An all-channel exclusion spans the plot. A single rectangle
+                # avoids repainting the same boundaries for every isotope.
+                if not keys or any(c in self._series for c in keys):
+                    bands.append((i, left, right, area.top(), area.height()))
+            else:
+                for j, c in enumerate(self._series):
+                    if c in keys:
+                        bands.append((i, left, right, area.top()+j*height, height))
+        if not bands or self.picking or self._preview or self._peer_windows or not self._handles_visible():
+            return bands, tags
+        visible = self.visibleRegion().boundingRect()
+        occupied = QRegion()
+        # Reserve the labels and both edge handles even when the bounds are locked.
+        handle_top = area.top() + (1 if self._segments else -11)
+        for key, pair in self._windows.items():
+            occupied |= self._move_rect(key).toAlignedRect()
+            for j in pair:
+                edge = self._px(self._x[self._offset+j])
+                if area.left() <= edge <= area.right():
+                    occupied |= QRectF(edge-8, handle_top, 16, 20).toAlignedRect()
+        # The cross follows its band. Drop it below a grip or an adjoining cross.
+        size = 20
+        if area.width() < size:
+            return bands, tags
+        for i, left, right, top, h in bands:
+            if i in tags:
+                continue
+            center = (max(area.left(), left) + min(area.right(), right)) / 2
+            x = max(area.left(), min(center-size/2, area.right()-size))
+            first = (area.top()+2 if self._segments else 3) if top == area.top() else top+2
+            first = max(first, visible.top()+2)
+            bottom = min(top+h, visible.bottom()) - 2
+            for level in range(6):
+                rect = QRectF(x, first+24*level, size, size)
+                if rect.bottom() > bottom:
+                    break
+                if not occupied.intersects(rect.adjusted(-2, -2, 2, 2).toAlignedRect()):
+                    tags[i] = rect
+                    occupied |= rect.toAlignedRect()
+                    break
+        return bands, tags
+
+    def _mask_hit(self, pos):
+        if (not self._masks or self._error or (self._image is not None and self._message)
+                or self.picking or self._preview or self._peer_windows
+                or not self._handles_visible() or not self._area.adjusted(0, -self._area.top(), 0, 0).contains(pos)):
+            return None
+        bands, tags = self._mask_geometry()
+        for i, rect in tags.items():
+            if rect.contains(pos):
+                return i, "cross"
+        if not self._area.contains(pos):
+            return None
+        # Leave the top handles available even for a mask at a signal boundary.
+        if pos.y() < self._area.top() + (24 if self._segments else 10) and (self._hit(pos) or self._move_hit(pos)):
+            return None
+        for i, left, right, top, h in reversed(bands):
+            x = pos.x()
+            if top <= pos.y() < top+h and left-6 <= x <= right+6:
+                if abs(x - (left+right)/2) <= 2 or left+6 < x < right-6:
+                    return i, "move"
+                return i, "start" if x < (left+right)/2 else "end"
+        return None
+
+    def _move_mask(self, pos):
+        i, part, origin = self._mask_drag
+        mask = self._masks[i]
+        start, end = mask["start"], mask["end"]
+        lo, hi = self._windows["signal"]
+        dx = pos.x() - origin.x()
+        # A drag returning to its origin must never be treated as a removal.
+        distance = (pos-origin).manhattanLength() if part == "cross" else abs(dx)
+        if distance < 3 and self._mask_preview is None:
+            return
+        if part in ("move", "cross"):
+            # Anchor to a real scan even if a narrow band's grip extends outside it.
+            anchor = max(start, min(end, self._nearest(origin) - self._offset))
+            point = QPointF(self._px(self._x[self._offset+anchor]) + dx, 0)
+            delta = self._nearest(point) - self._offset - anchor
+            # An earlier signal edit may have clipped an existing mask. Do
+            # not silently truncate it or change the scan count while moving.
+            if delta and end-start <= hi-lo:
+                delta = max(lo-start, min(hi-end, delta))
+            else:
+                delta = 0
+            start, end = start+delta, end+delta
+        elif part == "start":
+            start = max(lo, min(self._nearest(pos) - self._offset, end, hi))
+        else:
+            end = min(hi, max(self._nearest(pos) - self._offset, start, lo))
+        self._mask_preview = start, end
+        self.update()
+
+    def _finish_mask(self, pos):
+        self._move_mask(pos)
+        i, part, _ = self._mask_drag
+        bounds = self._mask_preview
+        self._mask_drag = self._mask_preview = self._mask_hot = None
+        self.unsetCursor()
+        self.update()
+        # The controller validates, records undo and repaints from committed data.
+        if part == "cross" and bounds is None and self._mask_hit(pos) == (i, "cross"):
+            self._mask_selected = None
+            self.maskRemoved.emit(i)
+        elif bounds and bounds != (self._masks[i]["start"], self._masks[i]["end"]):
+            self.maskMoved.emit(i, *bounds)
+
     def mousePressEvent(self, event):
         self._cancel_title_click()
         middle = event.button() == Qt.MouseButton.MiddleButton
-        if self._error or self._pan or self._handle or self._moving:
+        if self._error or self._pan or self._handle or self._moving or self._mask_drag:
             return
         if event.button() != Qt.MouseButton.LeftButton and (not middle or self.picking):
             return
@@ -605,6 +789,14 @@ class Plot(_Graph):
             self.update()
             return
         pan_only = middle or bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+        self._clear_mask_edit()
+        if not pan_only and (mask := self._mask_hit(pos)):
+            QToolTip.hideText()
+            self._mask_selected = mask[0]
+            self._mask_drag = *mask, pos
+            self.setCursor(Qt.CursorShape.ClosedHandCursor if mask[1] in ("cross", "move") else Qt.CursorShape.SizeHorCursor)
+            self.update()
+            return
         if not pan_only and self._y_title_rect.contains(pos):
             self._title_press = pos
             return
@@ -645,16 +837,19 @@ class Plot(_Graph):
             else:
                 self._move_hover(pos)
             return
+        elif self._mask_drag:
+            self._move_mask(pos)
+            return
         elif self._moving:
             self._move_window(pos)
         elif self._handle:
             key, end = self._handle
             pair = self._preview[key]
-            other = self._windows["bg" if key == "signal" else "signal"]
+            other = self._windows.get("bg" if key == "signal" else "signal")
             low, high = (pair[0] + 1, self._length - 1) if end else (0, pair[1] - 1)
-            if pair[1] < other[0]:
+            if other and pair[1] < other[0]:
                 high = min(high, other[0] - 1)
-            else:
+            elif other:
                 low = max(low, other[1] + 1)
             value = max(low, min(high, self._nearest(pos) - self._offset))
             if pair[end] != value:
@@ -680,8 +875,14 @@ class Plot(_Graph):
             return
         else:
             grip = self._move_hit(pos)
-            self._move_hover(None if grip else pos)
-            if grip:
+            mask = None if event.modifiers() & Qt.KeyboardModifier.AltModifier else self._mask_hit(pos)
+            if mask != self._mask_hot:
+                self._mask_hot = mask
+                self.update()
+            self._move_hover(None if grip or mask else pos)
+            if mask:
+                self.setCursor(Qt.CursorShape.OpenHandCursor if mask[1] in ("cross", "move") else Qt.CursorShape.SizeHorCursor)
+            elif grip:
                 self.setCursor(Qt.CursorShape.OpenHandCursor)
             elif self._y_title_rect.contains(pos) or (self._segments and pos.y() < self._top):
                 self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -705,6 +906,9 @@ class Plot(_Graph):
             self._title_press = None
             return
         if event.button() == (self._pan_button if self._pan else Qt.MouseButton.LeftButton):
+            if self._mask_drag:
+                self._finish_mask(event.position())
+                return
             if self.picking:
                 if self._pick_start is None:
                     return
@@ -749,7 +953,14 @@ class Plot(_Graph):
             self.update()
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape and (self._title_press is not None or self._title_timer.isActive()):
+        if event.key() == Qt.Key.Key_Escape and self._mask_selected is not None:
+            self._clear_mask_edit()
+        elif (event.key() == Qt.Key.Key_Delete and event.modifiers() == Qt.NoModifier and self._mask_selected is not None
+              and not self._mask_drag and not event.isAutoRepeat()):
+            index = self._mask_selected
+            self._clear_mask_edit()
+            self.maskRemoved.emit(index)
+        elif event.key() == Qt.Key.Key_Escape and (self._title_press is not None or self._title_timer.isActive()):
             self._cancel_title_click()
         elif event.key() == Qt.Key.Key_Escape and self.picking:
             self.cancel_pick()
@@ -770,6 +981,9 @@ class Plot(_Graph):
             super().keyPressEvent(event)
 
     def leaveEvent(self, event):
+        if self._mask_hot:
+            self._mask_hot = None
+            self.update()
         self._move_hover(None)
 
     def _move_hover(self, pos):
@@ -1003,8 +1217,9 @@ class Plot(_Graph):
                 p.fillRect(QRectF(left, r.top(), right-left, r.height()), QColor("#f3e8fc"))
             p.fillRect(QRectF(left, r.top()-5, right-left, 3), QColor(ink))
             if not active and seg.get("windows"):
-                for key in _ZONES:
-                    self._fill_zone(p, key, seg["windows"][key], seg["offset"], passive=True)
+                for key, pair in seg["windows"].items():
+                    if key in _ZONES:
+                        self._fill_zone(p, key, pair, seg["offset"], passive=True)
             visible.append((seg, (left+right)/2, ink))
         # Reserve a distinct label for every visible measurement, even when
         # several short acquisitions are adjacent to a long pause.
@@ -1308,7 +1523,7 @@ class Plot(_Graph):
         if screen:
             # Use the actual rotated text bounds. Ignore the scaled PNG painter.
             self._y_title_rect = p.worldTransform().mapRect(text.intersected(bounds))
-            if (self.underMouse() and not (self.picking or self._pan or self._handle or self._moving)
+            if (self.underMouse() and not (self.picking or self._pan or self._handle or self._moving or self._mask_drag)
                     and self._y_title_rect.contains(self.mapFromGlobal(QCursor.pos()))):
                 self.setCursor(Qt.CursorShape.PointingHandCursor)
         p.restore()
@@ -1396,7 +1611,8 @@ class Plot(_Graph):
     def _draw_zones(self, p):
         r = self._area
         _font(p, 12, True)
-        self._draw_masks(p)
+        bands, tags = self._mask_geometry()
+        self._draw_masks(p, bands)
         for key, pair in (self._preview or self._peer_windows or self._windows).items():
             if key == "mask":
                 continue
@@ -1436,37 +1652,46 @@ class Plot(_Graph):
             key, end = self._handle
             value = self._x[self._offset + self._preview[key][end]]
             self._bubble(p, self._px(value), r.top() + 16, value, [])
+        if tags and p.device() is self:
+            self._draw_mask_tags(p, tags)
 
-    def _draw_masks(self, p):
-        if not self._windows:
-            return
-        preview = self._preview or {}
-        masks = self._masks
-        if "mask" in preview:
-            masks = masks + [dict(start=preview["mask"][0], end=preview["mask"][1], channels=[])]
-        if not masks:
+    def _draw_masks(self, p, bands):
+        if not bands:
             return
         area = self._area
         p.save()
         p.setClipRect(area)
-        for mask in masks:
-            start = max(mask["start"], preview.get("signal", self._windows["signal"])[0])
-            end = min(mask["end"], preview.get("signal", self._windows["signal"])[1])
-            if start > end:
-                continue
-            left = self._px(self._x[self._offset+start])
-            right = self._px(self._x[self._offset+end])
-            keys = mask["channels"] or self._series
-            for j, c in enumerate(self._series):
-                if c not in keys:
-                    continue
-                h = area.height() / len(self._series) if self._separate else area.height()
-                y = area.top() + (j*h if self._separate else 0)
-                p.fillRect(QRectF(left-1, y, max(3., right-left+2), h), QColor(220, 57, 78, 64))
-                _line(p, left, y, left, y+h, _MASK_INK)
-                _line(p, right, y, right, y+h, _MASK_INK)
-                if not self._separate:
-                    break
+        for i, left, right, y, h in bands:
+            active = p.device() is self and (i == self._mask_selected or self._mask_hot and self._mask_hot[0] == i)
+            start, end = max(area.left(), left-1), min(area.right(), right+1)
+            p.fillRect(QRectF(start, y, max(3., end-start), h), QColor(220, 57, 78, 86 if active else 64))
+            for x in (left, right):
+                if area.left() <= x <= area.right():
+                    _line(p, x, y, x, y+h, _MASK_INK, not active, 2 if active else 1)
+        p.restore()
+
+    def _draw_mask_tags(self, p, tags):
+        p.save()
+        _font(p, 12, True)
+        for i, rect in tags.items():
+            active = i == self._mask_selected
+            hover = self._mask_hot and self._mask_hot[0] == i
+            border = QColor("#b02e40")
+            p.setPen(QPen(border, 1))
+            p.setBrush(QColor("#ffdae0" if active or hover else "white"))
+            p.drawRoundedRect(rect, 4, 4)
+            x, y = rect.center().x(), rect.center().y()
+            for d in (-4, 4):
+                _line(p, x-4, y+d, x+4, y-d, border, False, 1.8)
+            if self._mask_preview and i == self._mask_selected:
+                text = self._mask_times(*self._mask_preview)
+                w = min(self.width()-4, p.fontMetrics().horizontalAdvance(text)+16)
+                x = max(2, min(rect.center().x()-w/2, self.width()-w-2))
+                box = QRectF(x, rect.bottom()+5, w, 22)
+                p.setPen(border)
+                p.setBrush(QColor("white"))
+                p.drawRoundedRect(box, 4, 4)
+                p.drawText(box, _CENTER, p.fontMetrics().elidedText(text, Qt.ElideMiddle, int(w-6)))
         p.restore()
 
     def _bubble(self, p, x, y, value, rows, segment=None):

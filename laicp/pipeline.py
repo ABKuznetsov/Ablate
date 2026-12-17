@@ -25,6 +25,8 @@ def authorize(manager, result, *extra):
 def reduce_channel(manager, trace, item, channel, methods, keep=(), *, consent=None):
     """Replace the requested stages in one draft. Only explicitly retained stages survive."""
     from .masks import check_filter, has_mask
+    if item.get("unmarked"):
+        raise ValueError("Сначала задайте фон и сигнал.")
     if item.get("role") == "blank" or channel not in trace["channels"]:
         raise ValueError("Выберите канал образца или эталона.")
     stages = {k: v for k, v in active_stages(item, channel).items() if k in keep}

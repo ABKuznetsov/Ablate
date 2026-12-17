@@ -232,6 +232,10 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         return not self.a.items or self.item.get("role") == "blank"
 
     @property
+    def unmarked(self):
+        return bool(self.a.items and self.item.get("unmarked"))
+
+    @property
     def visible_channels(self):
         return [k for k in self.trace["channels"] if k not in self.hidden]
 
@@ -479,8 +483,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.filter)
         col.addWidget(self.search)
-        self.state_filter = combo({"all": "Все состояния", "warnings": "С замечаниями", **review.LABELS})
-        self.state_filter.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        from .state_filter import StateFilter
+        self.state_filter = StateFilter()
         self.state_filter.currentIndexChanged.connect(self.filter)
         col.addWidget(self.state_filter)
         col.addWidget(self.grouping_controls())
@@ -720,6 +724,10 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.tree.scrollToItem(self.tree.currentItem())
 
     def include_regions(self, indices, enabled):
+        indices = [i for i in indices if not self.a.items[i].get("unmarked")]
+        if not indices:
+            self.message("Сначала задайте фон и сигнал.")
+            return
         try:
             self.shell.include_regions(indices, enabled)
             self.message(("Включено в сводку" if enabled else "Исключено из сводки") +
@@ -756,7 +764,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         col.addWidget(self.interval_lock)
         self.bounds = QWidget()
         b = lay(self.bounds, 0, 10, True)
-        self.auto_button = button("Авто", self.auto, "flat", "auto")
+        self.auto_button = button("Авто…", self.auto_menu, "flat", "auto",
+                                  "Предложить фон и сигнал для текущей записи, выделенных или всей серии")
         b.addWidget(row(label("Интервалы", "heading"), None, self.auto_button))
         self.window_list = combo({})
         self.window_list.setProperty("translateFragments", True)
@@ -781,8 +790,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         b.addWidget(row(*self.pick_buttons.values(), spacing=4))
         self.pick_buttons["mask"] = button("Исключить участок", lambda: self.pick_window("mask"), "excludeRange")
         self.pick_buttons["mask"].setCheckable(True)
-        self.mask_list = button("", self.edit_masks, "flat")
-        b.addWidget(row(self.pick_buttons["mask"], self.mask_list))
+        self.mask_list = button("", self.edit_masks, "flat", hint="Изменить границы или удалить исключение")
+        b.addWidget(self.pick_buttons["mask"])
+        b.addWidget(self.mask_list)
         self.background_alert = button("", lambda: self.processor.open_background(), symbol="warning")
         self.background_alert.setProperty("keepText", True)
         self.background_alert.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
@@ -819,7 +829,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             grid.addWidget(label("Длительность, с", "sub"), 3, 0)
             grid.addWidget(duration, 3, 1)
             b.addWidget(card)
-        self.proposal = label("Проверьте границы", "flag")
+        self.proposal = label("Проверьте границы", "flag", True)
         b.addWidget(self.proposal)
         self.accept_next = button("Принять и далее", self.accept_continue, "primary", "check")
         b.addWidget(self.accept_next)
@@ -883,9 +893,12 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.plot.intervals_locked = locked
         self.auto_button.setEnabled(not self.blank and not locked)
         for key, pick in self.pick_buttons.items():
-            pick.setEnabled(not self.blank and (not locked or key == "mask"))
-        for edit in (*self.inputs.values(), *self.durations.values()):
-            edit.setReadOnly(locked)
+            pick.setEnabled(not self.blank and (not self.unmarked if key == "mask" else not locked))
+        for key in self.durations:
+            for edit in (self.inputs[key, 0], self.inputs[key, 1]):
+                edit.setReadOnly(locked)
+            self.durations[key].setReadOnly(locked or not self.item[key])
+            self.focus_buttons[key].setEnabled(bool(self.item[key]))
 
     def pick_window(self, key):
         if key != "mask" and self.plot.intervals_locked:
@@ -923,6 +936,11 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
     def show_intervals(self, bounds=None):
         self.update_stability(bounds)
         windows = self.shell.window_info(self.index, bounds)
+        for key in self.durations.keys() - windows.keys():
+            self.counts[key].setText("—")
+            for field in (self.inputs[key, 0], self.inputs[key, 1], self.durations[key]):
+                field.clear()
+                field.setToolTip("Выберите интервал на графике")
         if not self.plot.picking:
             preview = self.shell.interval_preview(self.index, self.channel, bounds)
             if preview:
@@ -943,7 +961,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             for attr, field in (("start", self.inputs[key, 0]), ("end", self.inputs[key, 1]),
                                 ("duration", self.durations[key])):
                 field.setText(f"{values[attr]:.2f}".rstrip("0").rstrip("."))
-                field.setToolTip(f"{values[attr]:.15g} с" + ("\n" + LOCKED_INTERVALS if field.isReadOnly() else ""))
+                field.setToolTip(f"{values[attr]:.15g} с" + ("\n" + LOCKED_INTERVALS if self.plot.intervals_locked else ""))
                 field.setCursorPosition(0)
 
     def event(self, event):
@@ -1079,6 +1097,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.review = review.Review()
         self._tree_analysis = None
         self._nodes.clear()
+        self.inspection_indices.clear()
+        self.state_filter.setCurrentIndex(0)
+        self.state_filter.set_counts({})
         self.results_panel.refresh()
         self.tree.clear()
         self.previews.bind(self.session.plots)
@@ -1182,7 +1203,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.project_name.setText(a.settings["name"])
             self.project_name.setToolTip(a.settings["name"])
             self.count.setText(f"Измерений  {len(a.items)}   ·   каналов  {len(keys)}")
-            self.name.setText(s["name"] + ("" if s.get("included", True) else "   ·   вне сводки"))
+            self.name.setText(s["name"] + ("" if self.unmarked or s.get("included", True) else "   ·   вне сводки"))
             self.filename.setText(self.trace["source"])
             self.binding_info.setText(self.binding_text(self.index))
             self.binding_info.setVisible(bool(self.binding_info.text()))
@@ -1200,26 +1221,36 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             related = [(i, area) for i, area in enumerate(a.items)
                        if area["trace"] == s["trace"] and area.get("role") != "blank"]
             for n, (index, area) in enumerate(related, 1):
-                start, end = (self.trace["time"][k] for k in area["signal"])
-                self.window_list.addItem(f"Участок {n} из {len(related)}  ·  {start:.2f}–{end:.2f} с", index)
+                span = "–".join(f"{self.trace['time'][k]:.2f}" for k in area["signal"])
+                self.window_list.addItem(f"Участок {n} из {len(related)}  ·  " + (span + " с" if span else "—"), index)
                 self.window_list.setItemData(n-1, area["name"], Qt.ItemDataRole.ToolTipRole)
             self.window_list.setCurrentIndex(self.window_list.findData(self.index))
             self.window_list.setVisible(len(related) > 1)
             self.same_signal.setVisible(any(i != self.index and area["signal"] == s["signal"]
                                             for i, area in related))
             self.show_intervals()
-            self.add_b.setEnabled(not self.blank)
-            self.processing_action.setEnabled(not self.blank)
-            self.inspector.setTabEnabled(1, not self.blank)
+            ready = not (self.blank or self.unmarked)
+            self.add_b.setEnabled(ready)
+            self.processing_action.setEnabled(ready)
+            if not ready and self.inspector.currentIndex() == 1:
+                self.inspector.setCurrentIndex(0)
+            self.inspector.setTabEnabled(1, ready)
+            self.stability_button.setEnabled(ready)
+            self.stability_label.setVisible(ready and self.stability_button.isChecked())
             self.integration_action.setEnabled(not self.blank)
             self.iolite_view.setEnabled(bool(a.raw.get("iolite")))
             self.iolite_export.setEnabled(bool(a.raw.get("iolite")))
             self.sync_averaging()
             self.proposal.setVisible(s["auto"])
+            self.proposal.setText(("Выберите сигнал" if s["bg"] else "Выберите фон" if s["signal"] else
+                                   "Задайте фон и сигнал вручную или нажмите «Авто».")
+                                  if self.unmarked else "Проверьте границы")
+            self.accept_next.setVisible(not self.unmarked)
             self.mask_list.setVisible(bool(s.get("masks")))
-            self.mask_list.setText(f"Маски · {len(s.get('masks', []))}")
-            self.profile_action.setEnabled(not self.blank)
-            if self.blank and self.tabs.currentIndex() == 1:
+            self.mask_list.setText(f"Исключённые участки · {len(s.get('masks', []))}…")
+            self.profile_action.setEnabled(ready)
+            self.fft_action.setEnabled(not self.unmarked)
+            if not ready and self.tabs.currentIndex() == 1:
                 self.mode.setCurrentIndex(0)
             if self.tabs.currentIndex() == 2:
                 a.trend_summary()
@@ -1266,9 +1297,12 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                    and self._tree_analysis.raw is self.a.raw and len(self._nodes) == len(self.a.items)) else []
         if self._tree_analysis is not self.a:
             self.inspection_indices.clear()
-            if self.state_filter.currentData() == "warnings":
-                with QSignalBlocker(self.state_filter):
-                    self.state_filter.setCurrentIndex(0)
+            if self.state_filter.currentData() == "warnings" and self._check_options:
+                # The inspection was explicitly requested. Recheck the edited series
+                # with the same criteria instead of dropping the active filter.
+                from .inspection import inspect_series
+                self.inspection_indices = {i for i, _, _ in inspect_series(
+                    self.a, self.review_status(), **self._check_options)}
         self._tree_analysis, self._tree_groups = self.a, groups_key
         blocker = QSignalBlocker(self.tree)
         self._nodes.clear()
@@ -1287,7 +1321,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             current = None
             for i in members:
                 s = self.a.items[i]
-                prefix = "★ " if i in self.a.references else "" if s.get("included", True) else "○ "
+                prefix = "★ " if i in self.a.references else "" if s.get("included", True) or s.get("unmarked") else "○ "
                 if self.tags_for(i).get("favorite"):
                     prefix = "♥ " + prefix
                 node = QTreeWidgetItem(group, [prefix+s["name"]])
@@ -1311,7 +1345,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.sync_review()
         self.tree.verticalScrollBar().setValue(scroll)
 
-    def filter(self):
+    def filter(self, *, after_review=False):
         # A filter signal may arrive after switching sessions but before
         # fill_tree has replaced the previous measurement indices.
         if self._tree_analysis is not self.a:
@@ -1322,6 +1356,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             return
         q = self.search.text().casefold()
         status = self.state_filter.currentData()
+        favorites = self.favorites_button.isChecked()
+        counts = {"all": 0, "warnings": 0}
         blocker = QSignalBlocker(self.tree)
         visible = 0
         for i in range(self.tree.topLevelItemCount()):
@@ -1329,21 +1365,31 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             total = 0
             for j in range(group.childCount()):
                 node = group.child(j)
-                hidden = (node.data(0, USER) not in self.inspection_indices if status == "warnings"
-                          else status != "all" and status != node.data(0, USER+2))
-                marks = self.tags_for(node.data(0, USER))
+                index = node.data(0, USER)
+                state = node.data(0, USER+2)
+                flagged = index in self.inspection_indices
+                marks = self.tags_for(index)
                 tags = [s.casefold() for s in marks.get("tags", [])]
                 found = (q[1:] in tags if q.startswith("#") else
                          q in node.toolTip(0).casefold() or q in marks.get("sample", "").casefold()
                          or any(q in s for s in tags))
-                node.setHidden(not found or hidden or
-                               (self.favorites_button.isChecked() and not marks.get("favorite")))
+                match = found and (not favorites or marks.get("favorite"))
+                if match:
+                    counts["all"] += 1
+                    counts["warnings"] += flagged
+                    counts[state] = counts.get(state, 0) + 1
+                node.setHidden(not match or not (status in ("all", state) or status == "warnings" and flagged))
                 total += not node.isHidden()
             group.setHidden(not total)
             visible += total
-            if q or status != "all" or self.favorites_button.isChecked():
+            if q or status != "all" or favorites:
                 group.setExpanded(True)
         blocker.unblock()
+        if after_review and self.state_filter.exhausted(counts):
+            # Changing the state triggers a second pass with search and favorites intact.
+            self.state_filter.setCurrentIndex(0)
+            return
+        self.state_filter.set_counts(counts)
         n = len(self.a.items)
         self.count.setText(f"Измерений  {visible} / {n}   ·   каналов  {len(self.colors)}" if visible < n
                            else f"Измерений  {n}   ·   каналов  {len(self.colors)}")
@@ -1356,8 +1402,13 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         from .local_background_dialog import channel_tip, negative_forecast
         t = self.table
         self.result_title.setText(self.item["name"])
-        self.rows = self.a.results(self.index)
+        self.rows = {} if self.unmarked else self.a.results(self.index)
         t.horizontalHeaderItem(7).setText(units.title(self.unit))
+        if self.unmarked:
+            t.setRowCount(0)
+            self.selection.setText(tr("Без разметки"))
+            self.show_calc()
+            return
         n = len(self.trace["time"]) if self.blank else self.item["signal"][1] - self.item["signal"][0] + 1
         self.selection.setText(f"  ·  N = {n}   ·   CPS")
         if self.item.get("masks"):
@@ -1445,7 +1496,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.trend_plot.setVisible(trend)
         self.plots.setVisible(not trend)
         self.profile_opts.setVisible(not trend)
-        if self.blank and k == 1:
+        if (self.blank or self.unmarked) and k == 1:
             with QSignalBlocker(self.mode):
                 self.mode.setCurrentIndex(0)
         if not trend:
@@ -1454,7 +1505,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.average_label.setText("Активная запись" if profile and k == 0 else "Усреднение")
         self.average_label.setVisible(not profile or k == 0 and not self.blank)
         self.processor.show_bg.setEnabled(trend or self.mode.currentData() in ("raw", "filtered"))
-        self.mode.setEnabled(k == 0 or not self.blank)
+        self.mode.setEnabled(k == 0 or not (self.blank or self.unmarked))
         self.signal_average.setVisible(not profile)
         self.periods.setVisible(profile and not self.blank)
         self.axis.setVisible(k == 1 and profile and bool(self.item["speed"]) and self.item["kind"] == "profile")
@@ -1524,7 +1575,10 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         if self.channel in self.hidden:
             shown_keys = [key for key in self.visible_channels]
             if shown_keys:
-                self.table.setCurrentCell(list(self.rows).index(shown_keys[0]), 0)
+                if self.unmarked:
+                    self.channel = shown_keys[0]
+                else:
+                    self.table.setCurrentCell(list(self.rows).index(shown_keys[0]), 0)
         if not self._solo:
             self.save_visibility()
         self.view_change()
@@ -1601,6 +1655,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                     notes.append(f"ВС ≤ 0 · пропусков {data['invalid']}")
         if chart["error"]:
             notes.append(chart["error"])
+        elif self.unmarked:
+            notes.append("Задайте фон и сигнал вручную или нажмите «Авто».")
         elif not (self.blank or view.periods or view.smooth or mode == "ratio"):
             notes.append(LOCKED_INTERVALS if self.plot.intervals_locked else
                          "Тяните за название окна для переноса, за край для изменения размера")
@@ -1705,6 +1761,12 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
 
     def show_calc(self):
         from . import result_normalization
+        if self.unmarked:
+            self.calc_header.setText("Без разметки")
+            self.calc_text.setText("Задайте фон и сигнал вручную или нажмите «Авто».")
+            self.normalization_header.clear()
+            self.note.clear()
+            return
         if self.item.get("masks") and self.channel in self.rows:
             self.selection.setText(f"  ·  N = {self.rows[self.channel].get('n', '—')}   ·   CPS")
         c = self.channel
@@ -1775,7 +1837,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         menu.addAction("Привязка эталонов…", self.bind_standards)
         menu.addAction("Переименовать", lambda: self.rename())
         self.group_actions(menu, [self.index])
-        if not self.blank:
+        if not self.blank and not self.unmarked:
             menu.addAction("Добавить интервал", self.duplicate)
         if len(self.a.items) > 1:
             menu.addAction("Убрать из серии", self.remove)
@@ -1850,7 +1912,13 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             return
         editor.setModified(False)
         try:
-            self.shell.change_interval(self.index, key, field, number(editor, False))
+            if self.item[key]:
+                self.shell.change_interval(self.index, key, field, number(editor, False))
+            else:
+                pair = [number(self.inputs[key, j]) for j in (0, 1)]
+                if None in pair:
+                    return
+                self.shell.create_interval(self.index, key, *pair)
         except ValueError as exc:
             self.show_intervals()
             self.error(exc)
@@ -1863,7 +1931,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.draw()
             return
         try:
-            self.shell.intervals(self.index, bounds["bg"], bounds["signal"])
+            self.shell.intervals(self.index, bounds.get("bg", []), bounds.get("signal", []))
         except ValueError as exc:
             if self.plot.picking:
                 self.plot.retry_pick(str(exc))
@@ -1871,7 +1939,51 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.error(exc)
         self.refresh()
 
+    def auto_menu(self):
+        from .language import tr
+        items = self.a.items
+        selected = self.selected_indices()
+        all_ids = [i for i, item in enumerate(items) if item.get("role") != "blank"]
+        pending = [i for i in all_ids if items[i].get("unmarked") and not items[i]["bg"] and not items[i]["signal"]]
+        menu = QMenu(self.auto_button)
+        menu.addAction(tr("Текущее измерение") + f"  ·  №{self.index+1}", self.auto).setEnabled(
+            not self.blank and not self.session.intervals_locked(self.index))
+        menu.addAction(tr("Выделенные") + f"  ·  {len(selected)}",
+                       lambda: self.auto_batch(selected)).setEnabled(bool(selected))
+        if pending:
+            menu.addAction(tr("Только без разметки") + f"  ·  {len(pending)}", lambda: self.auto_batch(pending))
+        menu.addSeparator()
+        menu.addAction(tr("Вся серия") + f"  ·  {len(all_ids)}", lambda: self.auto_batch(all_ids))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(self.auto_button.mapToGlobal(self.auto_button.rect().bottomLeft()))
+
+    def auto_batch(self, indices):
+        from .dialogs import settings
+        from .language import tr
+        if settings().value("commands/intervals", "", type=str):
+            self.message("Плагин разметки работает с одной записью. Выберите текущее измерение или встроенный метод.")
+            return
+        try:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                applied, skipped = self.session.auto_many(indices)
+            finally:
+                QApplication.restoreOverrideCursor()
+        except ValueError as exc:
+            self.error(exc)
+            return
+        if applied:
+            self.refresh()
+        message = tr("Предложены интервалы") + f" · {len(applied)}"
+        if skipped:
+            message += "   ·   " + tr("Пропущено") + f" · {len(skipped)}"
+        if applied:
+            message += "   ·   " + tr("Отмена") + " Ctrl+Z"
+        self.message(message)
+
     def auto(self):
+        if self.blank:
+            return
         if self.session.intervals_locked(self.index):
             self.message(LOCKED_INTERVALS)
             return
@@ -1885,6 +1997,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.refresh()
 
     def analytics(self, mode="detection"):
+        if self.unmarked:
+            self.message("Сначала задайте фон и сигнал.")
+            return
         from .analytics_dialog import AnalyticsDialog
         dialog = AnalyticsDialog(self, mode)
         dialog.exec()
@@ -1944,6 +2059,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         dialog.deleteLater()
 
     def inspect(self, mode):
+        if self.unmarked:
+            self.message("Сначала задайте фон и сигнал.")
+            return
         from .analysis_dialog import AnalysisDialog
         dlg = AnalysisDialog(self, mode)
         dlg.exec()
@@ -1956,7 +2074,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.apply(lambda s, p: (p if project else s).update(name=text.strip()))
 
     def duplicate(self):
-        if self.blank:
+        if self.blank or self.unmarked:
             return
         def copy(s, p):
             names = {x["name"] for x in p["items"] if x["trace"] == s["trace"]}
@@ -1995,7 +2113,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.message("Для снимка этой стадии используйте экспорт текущего вида в PNG.")
             mode = "raw"
         separate = self.separate.isChecked() and mode != "trend"
-        if mode == "raw" and self.item.get("role") == "sample" and not separate:
+        if mode == "raw" and self.item.get("role") == "sample" and not separate and not self.unmarked:
             mode = "spots" if self.item["kind"] == "spot" else "net"
         selected = [c for c in self.chart_keys if c not in self.hidden]
         if mode == "trend":
@@ -2262,7 +2380,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                     raise ValueError("Открывайте один архив или проект Iolite за раз.")
                 QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
                 try:
-                    incoming.import_iolite(paths[0], **(options or {}))
+                    incoming.import_iolite(paths[0], **{"auto_mark": example, **(options or {})})
                 finally:
                     QApplication.restoreOverrideCursor()
             else:
@@ -2271,7 +2389,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                     if not dlg.exec():
                         return False
                     options = dlg.options
-                incoming.import_files([(p.name, p.read_bytes()) for p in paths], **options)
+                incoming.import_files([(p.name, p.read_bytes()) for p in paths], **{"auto_mark": example, **options})
         except (ValueError, OSError) as exc:
             self.error(exc)
             return False
@@ -2505,6 +2623,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.message("Сначала импортируйте измерения.")
             return
         from .sci_contracts import CONTRACTS
+        if self.unmarked and method not in CONTRACTS:
+            self.message("Сначала задайте фон и сигнал.")
+            return
         if method in CONTRACTS:
             from .sci_analysis_dialog import AnalysisPlugin
             dlg = AnalysisPlugin(self, identifier, method)

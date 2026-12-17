@@ -34,6 +34,8 @@ def line(times, values) -> dict:
 def local_trends(analysis, i, channel) -> dict:
     """Use the same replacements as the reduction, in the trace's time coordinates."""
     item = analysis.items[i]
+    if item.get("unmarked"):
+        return {}
     trace = analysis.trace(i)
     times = trace["time"]
     values = trace["channels"][channel]
@@ -50,6 +52,8 @@ def local_trends(analysis, i, channel) -> dict:
 
 def background_overlay(fits, times, constant=None):
     """Draw the applied baseline. A diagnostic slope is not a local mean or median."""
+    if not fits:
+        return {}
     bg = fits["bg"]
     if constant is not None:
         bg = dict(bg, y0=constant, slope=0., fit=[constant, constant], r2=None)

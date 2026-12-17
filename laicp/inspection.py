@@ -8,6 +8,8 @@ def background_comparison(a, index, channel):
     """Compare counterfactual reductions. No alternative is committed or selected."""
     from .analysis import Analysis, active_stages
     from .drift import enabled
+    if a.items[index].get("unmarked"):
+        raise ValueError("Сначала задайте фон и сигнал.")
     internal = cal.primary(a, index)
     if any("background" in active_stages(item, c) for item in a.items
            for c in (channel, internal) if c):
@@ -48,7 +50,7 @@ def stability(item, trace, bounds=None):
 def inspect_series(a, states, min_count=5, rsd_limit=30, saturation=None, *, calibration=True, channel=None):
     """Review candidates, never a rejection rule. All thresholds come from the form."""
     for i, item in enumerate(a.items):
-        if not item.get("included", True) or item.get("role") == "blank":
+        if not item.get("included", True) or item.get("role") == "blank" or item.get("unmarked"):
             continue
         reasons = []
         if states[i] in ("stale", "error", "partial", "not_calculated", "qc_warning"):

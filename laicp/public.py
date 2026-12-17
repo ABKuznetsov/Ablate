@@ -35,7 +35,8 @@ def _iolite(payload, params):
         files[name] = payload[offset:offset + size]
         offset += size
     traces = parse_pxp(params["filename"], payload[offset:])
-    raw, settings = make_series(traces, params["kind"], params["laser"], params["speed"])
+    raw, settings = make_series(traces, params["kind"], params["laser"], params["speed"],
+                                auto_mark=params.get("auto_mark", True))
     settings["name"] = params["title"].strip()[:160] or "Iolite"
     raw["iolite"] = parse_tables(files)
     validate_iolite(raw["iolite"])
@@ -65,6 +66,8 @@ def calculate(payload: bytes, params: dict) -> bytes:
         return tables_xlsx(tables)
     if op == "suggest":
         return encode(suggest(json.loads(payload)))
+    if op == "suggest_many":
+        return encode([suggest(trace) for trace in json.loads(payload)])
     if op == "local_background_preview":
         from .analysis import raw_stats
         return encode(raw_stats(json.loads(payload), params["item"]))
@@ -74,10 +77,15 @@ def calculate(payload: bytes, params: dict) -> bytes:
         return encode(sheet(a, params["view"], params.get("options", {})))
     if op == "background_comparison":
         from .inspection import background_comparison
+        if a.items[params["index"]].get("unmarked"):
+            return encode([])
         return encode(background_comparison(a, params["index"], params["channel"]))
     i = params["index"]
     c = params.get("channel")
     periods = params.get("periods", 0)
+    if (op == "overlap" or (op == "analytics" and params["mode"] in ("longerich", "stability", "detection"))):
+        if type(i) is int and 0 <= i < len(a.items) and a.items[i].get("unmarked"):
+            raise ValueError("Укажите интервалы фона и сигнала.")
     if op == "overlap":
         from .overlap import calculate as compare_overlap
         return encode(compare_overlap(a, i, params["finding"], params["monitor"], params["factor"], params["source"]))
@@ -107,7 +115,10 @@ def calculate(payload: bytes, params: dict) -> bytes:
                 if a.items[j].get("role") != "blank":
                     bg["local_level"] = a.local_stats(j)[k]["bg"]
                 return bg
-            return encode([{k: fit(j, k) for k in a.trace(j)["channels"]} for j in range(len(a.items))])
+            return encode([{} if item.get("unmarked") else {k: fit(j, k) for k in a.trace(j)["channels"]}
+                           for j, item in enumerate(a.items)])
+        if a.items[i].get("unmarked"):
+            return encode({})
         return encode({k: local_trends(a, i, k) for k in a.trace(i)["channels"]})
     if op == "drift":
         report = a.drift.report()
@@ -163,7 +174,7 @@ def calculate(payload: bytes, params: dict) -> bytes:
                 z.writestr("drift.csv", csv_bytes(drift_table(a), **options))
             if a.cal.get("references") or a.cal.get("internals"):
                 z.writestr("pairs.csv", csv_bytes(pairs_table(a), **options))
-            if a.items[i].get("role") != "blank":
+            if a.items[i].get("role") != "blank" and not a.items[i].get("unmarked"):
                 z.writestr("profile.csv", csv_bytes(profiles_table(a, i, periods), **options))
             if not a.fft(i, c)["error"]:
                 z.writestr("fft.csv", csv_bytes(fft_table(a, i, c), **options))

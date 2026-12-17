@@ -8,7 +8,7 @@ from .controls import button, label, row
 from .language import tr
 from .style import colors, icon
 
-_SYMBOLS = dict(unchecked="pending", confirmed="check", attention="warning", error="error",
+_SYMBOLS = dict(unmarked="minus", unchecked="pending", confirmed="check", attention="warning", error="error",
                 partial="warning", not_calculated="minus", qc_warning="warning",
                 calculated="profile", blank="minus", stale="reset", excluded="close")
 
@@ -20,6 +20,7 @@ def missing_channel(key):
 
 
 _STATUS_HINTS = {
+    "unmarked": "Задайте фон и сигнал вручную или нажмите «Авто».",
     "unchecked": "Границы предложены автоматически. Проверьте фон и сигнал на графике.",
     "confirmed": "Всё в порядке с интервалами.",
     "calculated": "Все требуемые аналиты рассчитаны.",
@@ -144,10 +145,10 @@ class ReviewActions:
     def sync_review(self):
         states = self.review_status()
         count = len(states) - states.count("excluded") - states.count("blank")
-        n = states.count("unchecked")
+        n = states.count("unchecked") + states.count("unmarked")
         self.progress_label.setText(tr("Интервалы") + f"   {count - n} / {count}")
         items = [f"{tr(review.LABELS[key])}  {states.count(key)}" for key in
-                 ("unchecked", "stale", "attention", "error", "not_calculated", "partial",
+                 ("unmarked", "unchecked", "stale", "attention", "error", "not_calculated", "partial",
                   "qc_warning", "calculated", "excluded") if key in states]
         auto = review.automatic(self.a)
         if auto:
@@ -162,7 +163,9 @@ class ReviewActions:
         hint = "    ·    ".join(items) or tr("Интервалы подтверждены")
         self.review_hint.setText(hint)
         self.review_hint.setToolTip(hint)
-        if n:
+        if "unmarked" in states:
+            step = "Разметить интервалы"
+        elif n:
             step = "Проверить интервалы"
         elif set(auto) - self.review.accepted_auto:
             step = "Проверить привязку…"
@@ -199,7 +202,7 @@ class ReviewActions:
             node.setToolTip(0, tip)
             node.setToolTip(1, tip)
             node.setData(0, Qt.ItemDataRole.AccessibleDescriptionRole, description)
-        self.filter()
+        self.filter(after_review=True)
 
     def state_icons(self):
         palette = colors()
@@ -225,7 +228,12 @@ class ReviewActions:
 
     def review_next(self):
         states = self.review_status()
-        if "unchecked" in states:
+        if "unmarked" in states:
+            self.search.clear()
+            self.state_filter.setCurrentIndex(self.state_filter.findData("unmarked"))
+            self.focus_measurement(next(i for i in self._nodes if states[i] == "unmarked"))
+            self.open_raw()
+        elif "unchecked" in states:
             self.search.clear()
             self.state_filter.setCurrentIndex(self.state_filter.findData("unchecked"))
             self.focus_measurement(next(i for i in self._nodes if states[i] == "unchecked"))
@@ -249,13 +257,14 @@ class ReviewActions:
     def accept_continue(self):
         current = self.index
         visible = [i for i, node in self._nodes.items() if not node.isHidden()
-                   and self.a.items[i].get("included", True) and self.a.items[i].get("role") != "blank"]
+                   and (self.a.items[i].get("included", True) or self.a.items[i].get("unmarked"))
+                   and self.a.items[i].get("role") != "blank"]
         if current not in visible:
             if visible:
                 self.focus_measurement(visible[0])
             return
         pos = visible.index(current)
-        if self.item.get("auto") and not self.confirm_intervals([current]):
+        if self.item.get("auto") and not self.item.get("unmarked") and not self.confirm_intervals([current]):
             return
         after = [i for i in visible[pos+1:] if not self._nodes[i].isHidden()]
         remaining = after + visible[:pos]
@@ -290,6 +299,7 @@ class ReviewActions:
         menu.addAction(tr("Подтвердить интервалы"), lambda: self.confirm_intervals(eligible)).setEnabled(
             any(self.a.items[i].get("auto") and self.a.items[i].get("included", True) for i in eligible))
         menu.addAction(tr("Интегрирование…"), lambda: self.integration(eligible)).setEnabled(bool(eligible))
+        menu.addAction(tr("Авто · выделенные"), lambda: self.auto_batch(eligible)).setEnabled(bool(eligible))
         menu.addAction(tr("Методика…"), lambda: self.open_protocol(eligible)).setEnabled(bool(eligible))
         menu.addAction(tr("Привязка эталонов…"), lambda: self.bind_standards(samples)).setEnabled(bool(samples))
         menu.addAction(tr("Эталоны по элементам…"), lambda: self.analysis_tool("elements", samples)).setEnabled(bool(samples))
@@ -340,7 +350,7 @@ class ReviewActions:
     def review_issues(self):
         states = self.review_status()
         issues = [tr(review.LABELS[status]) + f"  {states.count(status)}" for status in
-                  ("unchecked", "error", "attention", "stale", "partial",
+                  ("unmarked", "unchecked", "error", "attention", "stale", "partial",
                    "not_calculated", "qc_warning") if status in states]
         if set(review.automatic(self.a)) - self.review.accepted_auto:
             issues.append(tr(review.automatic_label(self.a)))
@@ -350,7 +360,7 @@ class ReviewActions:
             issues.append(tr("Расчёт по условному времени"))
         if self.a.references and any(s == "confirmed" and review.sample(self.a, i) for i, s in enumerate(states)):
             issues.append(tr("Откройте расчёт ppm для всей серии."))
-        if not any(s not in ("blank", "excluded") for s in states):
+        if not any(s not in ("blank", "excluded", "unmarked") for s in states):
             issues.append(tr("Нет включённых измерений."))
         return issues
 

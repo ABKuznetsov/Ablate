@@ -94,6 +94,8 @@ def snapshot(analysis, index, channel):
     from .masks import with_gaps
     trace = analysis.trace(index)
     item = analysis.items[index]
+    if item.get("unmarked"):
+        raise ValueError("Сначала задайте фон и сигнал.")
     return encode(dict(api=API_VERSION, operation="background", channel=channel,
                        time_s=trace["time"], cps=with_gaps(item, channel, trace["channels"][channel]),
                        background=item["bg"], signal=item["signal"]))

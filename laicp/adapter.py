@@ -17,7 +17,7 @@ def read_trace(name, payload):
     return json.loads(run("read", payload, filename=name)[0])
 
 
-def read_iolite(files, title, kind, laser, speed):
+def read_iolite(files, title, kind, laser, speed, *, auto_mark=True):
     experiments = [name for name in files if name.casefold().endswith(".pxp")]
     if not experiments:
         if files:
@@ -31,12 +31,17 @@ def read_iolite(files, title, kind, laser, speed):
     members = [(name, data) for name, data in files.items() if name != experiment]
     payload = b"".join([*(data for _, data in members), files[experiment]])
     result, _ = run("iolite", payload, filename=experiment, title=title, kind=kind, laser=laser, speed=speed,
-                    members=[[name, len(data)] for name, data in members])
+                    members=[[name, len(data)] for name, data in members], auto_mark=auto_mark)
     return json.loads(result)
 
 
 def automatic(trace):
     return json.loads(run("suggest", public.encode(trace))[0])
+
+
+def automatic_many(traces):
+    """Run one Core task for the unique raw acquisitions in a selection."""
+    return json.loads(run("suggest_many", public.encode(traces))[0])
 
 
 class CoreAnalysis:
@@ -69,6 +74,8 @@ class CoreAnalysis:
         return self.raw["traces"][self.items[i]["trace"]]
 
     def _calculate(self, op, i, channel=None, periods=0):
+        if op in ("results", "trends") and self.items[i].get("unmarked"):
+            return {}
         if op in ("results", "profile") and (self.settings.get("drift") or len(self.references) > 1
                 or len(self.internals) > 1 or "reference_ids" in self.items[i]):
             if op == "results":
@@ -96,6 +103,8 @@ class CoreAnalysis:
         """Only send one acquisition's requested channels for local CPS previews."""
         from .analysis import local_method
         item = self.items[i]
+        if item.get("unmarked"):
+            return {}
         drift = self.settings.get("drift", {})
         if (drift.get(item["kind"]) or item["kind"] == "spot" and drift.get("level_spots")
                 or not all(local_method(item, c) for c in channels)):

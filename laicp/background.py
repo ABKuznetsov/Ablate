@@ -15,7 +15,8 @@ def _count_windows(a, centres, channel):
     bounds = {}
     zeros = samples = 0
     for i, item in enumerate(a.items):
-        if item.get("role") == "blank" or not item.get("included", True) or background_off(item, channel):
+        if (item.get("unmarked") or item.get("role") == "blank"
+                or not item.get("included", True) or background_off(item, channel)):
             continue
         trace = a.trace(i)
         if channel not in trace["channels"]:
@@ -84,6 +85,8 @@ def poisson_nodes(a, centres, channel, pool):
     if reason:
         nodes, flags = robust_nodes(a, centres, channel)
         for t, _ in centres:
+            if t is None:
+                continue
             flags[t] = " · ".join(filter(None, (f"Устойчивый фон серии — {reason}", flags.get(t))))
         return nodes, flags, {}
     rows = sorted((t, n, e) for t, (n, e) in windows.items())
@@ -144,7 +147,8 @@ def robust_nodes(a, centres, channel):
     diagnostics = {}
     sparse = {}
     for i, item in enumerate(a.items):
-        if item.get("role") == "blank" or not item.get("included", True) or background_off(item, channel):
+        if (item.get("unmarked") or item.get("role") == "blank"
+                or not item.get("included", True) or background_off(item, channel)):
             continue
         t = centres[i][0]
         if t in windows or channel not in a.trace(i)["channels"]:

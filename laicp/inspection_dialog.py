@@ -3,7 +3,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDoubleSpinBox, QLi
                                QListWidget, QListWidgetItem, QSpinBox, QTableWidgetItem)
 from PySide6.QtCore import Qt
 from .dialogs import Dialog
-from .controls import button, combo, label, lay, row, table, shown
+from .controls import button, combo, label, lay, row, table, shown, number
 from .inspection import inspect_series
 from .style import isotope
 from .language import tr
@@ -14,7 +14,7 @@ class MaskDialog(Dialog):
         super().__init__(owner)
         self.setWindowTitle("Исключённые участки")
         self.resize(490, 360)
-        self.masks = list(owner.item.get("masks", ()))
+        self.masks = [dict(m) for m in owner.item.get("masks", ())]
         self.times = owner.trace["time"]
         self.start, self.end = start, end
         self.channels = list(owner.trace["channels"])
@@ -37,33 +37,91 @@ class MaskDialog(Dialog):
             self.note.setMaxLength(400)
             col.addWidget(self.note)
         self.listing = QListWidget()
-        self.remove = button("Вернуть участок", self.restore)
-        self.sync()
+        self.remove = button("Удалить исключение", self.restore, "excludeRange")
+        self.changes = {}
         col.addWidget(self.listing)
+        if start is None:
+            col.addWidget(label("Переносите красную полосу на графике или задайте границы здесь. "
+                                "Удаление вернёт отсчёты в расчёт.", "sub", True))
+            self.begin, self.finish = QLineEdit(), QLineEdit()
+            for edit, title in ((self.begin, "Начало, с"), (self.finish, "Конец, с")):
+                edit.setAccessibleName(title)
+                edit.textEdited.connect(self.edited)
+            self.fields = row("Начало, с", self.begin, "Конец, с", self.finish)
+            col.addWidget(self.fields)
+            self.listing.currentRowChanged.connect(self.select_mask)
+        self.sync()
         self.warning = label("", "sub", True)
         col.addWidget(self.warning)
         col.addWidget(row(self.remove, None, button("Отмена", self.reject), button("Применить", self.apply, "primary")))
 
-    def sync(self):
+    def select_mask(self, current):
+        self.fields.setVisible(current >= 0)
+        if current >= 0:
+            mask = self.masks[current]
+            start, end = self.bounds_text(current)
+            self.begin.setText(start)
+            self.finish.setText(end)
+            self.begin.setToolTip(str(self.times[mask["start"]]))
+            self.finish.setToolTip(str(self.times[mask["end"]]))
+
+    def bounds_text(self, i):
+        m = self.masks[i]
+        return self.changes.get(i, (f"{self.times[m['start']]:.7g}", f"{self.times[m['end']]:.7g}"))
+
+    def update_row(self, i):
+        m = self.masks[i]
+        channels = ", ".join(map(isotope, m["channels"])) or tr("Все каналы")
+        start, end = self.bounds_text(i)
+        title = f"№{i+1}   {start} – {end} с  ·  {channels}  ·  {m['note']}"
+        self.listing.item(i).setText(title)
+        self.listing.item(i).setToolTip(title)
+
+    def edited(self):
+        i = self.listing.currentRow()
+        if i >= 0:
+            self.changes[i] = (self.begin.text(), self.finish.text())
+            self.update_row(i)
+            self.warning.clear()
+
+    def sync(self, active=0):
         self.listing.clear()
-        for m in self.masks:
-            channels = ", ".join(map(isotope, m["channels"])) or tr("Все каналы")
-            title = f"{self.times[m['start']]:.6g} – {self.times[m['end']]:.6g} с  ·  {channels}  ·  {m['note']}"
-            self.listing.addItem(title)
-            self.listing.item(self.listing.count()-1).setToolTip(title)
+        for i in range(len(self.masks)):
+            self.listing.addItem("")
+            self.update_row(i)
         self.listing.setVisible(bool(self.masks))
         self.remove.setVisible(bool(self.masks))
         if self.masks:
-            self.listing.setCurrentRow(0)
+            self.listing.setCurrentRow(min(active, len(self.masks) - 1))
 
     def restore(self):
-        if self.listing.currentRow() >= 0:
-            self.masks.pop(self.listing.currentRow())
-            self.sync()
+        pos = self.listing.currentRow()
+        if pos >= 0:
+            self.masks.pop(pos)
+            self.changes = {i - int(i > pos): pair for i, pair in self.changes.items() if i != pos}
+            self.sync(pos)
 
     def apply(self):
         owner = self.parent()
-        masks = self.masks.copy()
+        masks = [dict(m) for m in self.masks]
+        if self.changes:
+            from .integration import _nearest
+            left, right = owner.item["signal"]
+            for pos in self.changes:
+                try:
+                    self.listing.setCurrentRow(pos)
+                    # Preserve the exact sample time of an untouched, rounded bound.
+                    def seconds(field, key):
+                        original = self.times[masks[pos][key]]
+                        return original if field.text() == f"{original:.7g}" else number(field, False)
+                    begin, end = seconds(self.begin, "start"), seconds(self.finish, "end")
+                    if not self.times[left] <= begin <= end <= self.times[right]:
+                        raise ValueError("Выделите участок внутри окна сигнала.")
+                    masks[pos].update(start=_nearest(self.times, begin), end=_nearest(self.times, end))
+                except ValueError as exc:
+                    self.listing.setCurrentRow(pos)
+                    self.warning.setText(tr(str(exc)))
+                    return
         if self.start is not None:
             scope = self.scope.currentData()
             channels = {"all": [], "one": [owner.channel], "visible": list(owner.visible_channels),

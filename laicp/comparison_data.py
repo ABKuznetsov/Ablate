@@ -86,6 +86,9 @@ def _records(a, chart, indices, channel, mode, align, unit, smooth, periods):
         require(type(i) is int and 0 <= i < len(a.items), "Неверный номер измерения.")
         trace, item = a.trace(i), a.items[i]
         blank = item.get("role") == "blank"
+        if item.get("unmarked") and (mode != "raw" or align):
+            skipped.append((i, "Сначала задайте фон и сигнал."))
+            continue
         if channel not in trace["channels"]:
             skipped.append((i, "Нет канала"))
             continue

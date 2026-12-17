@@ -298,6 +298,16 @@ def inspect(a, review, kind, *, index=None, rows=None, accepted_auto=()):
     active = [i for i, s in enumerate(a.items) if s.get("included", True) and s.get("role") != "blank"
               and (kind == "all" or s["kind"] == kind)]
     samples = [i for i in active if checks.sample(a, i)]
+    raw_ids = [i for i, s in enumerate(a.items) if s.get("unmarked") and (kind == "all" or s["kind"] == kind)]
+    raw_issues = [_issue(i, None, "unmarked", "intervals", "warn", "Сначала задайте фон и сигнал.",
+                         "Set the background and signal intervals first.") for i in raw_ids]
+    if raw_ids and (not active or not samples and kind != "all"):
+        for key in _STEPS[1:]:
+            out[key] = _step("todo", "Сначала задайте фон и сигнал.", "Set the background and signal intervals first.")
+        out["roles"] = _step("ok", f"Измерений · {len(raw_ids)+len(active)}", f"Measurements · {len(raw_ids)+len(active)}")
+        out["intervals"] = _step("warn", f"Без разметки · {len(raw_ids)}", f"Unmarked · {len(raw_ids)}",
+                                  raw_ids, issues=raw_issues)
+        return out
     if not active or not samples and kind != "all":
         ru, en = {"spot": ("Нет включённых проб-точек", "No active sample spots"),
                   "profile": ("Нет включённых профилей проб", "No active sample profiles"),
@@ -329,12 +339,15 @@ def inspect(a, review, kind, *, index=None, rows=None, accepted_auto=()):
             problem = _issue(None, None, "no_samples", "roles", "missing", "Нет активных проб", "No active samples")
             out[key] = _step("missing", problem["text"], problem["en"], issues=[problem])
     pending = [i for i in scope if a.items[i]["auto"]]
-    intervals = [_issue(i, None, "intervals", "intervals", "warn", "Интервалы не проверены",
+    intervals = raw_issues + [_issue(i, None, "intervals", "intervals", "warn", "Интервалы не проверены",
                         "Intervals not confirmed") for i in pending]
     issues.extend(intervals)
     out["intervals"] = (_step("warn", f"Не проверено · {len(pending)}/{len(scope)}",
                                f"Unchecked · {len(pending)}/{len(scope)}", pending, issues=intervals) if pending else
                         _step("ok", f"Подтверждено · {len(scope)}", f"Confirmed · {len(scope)}"))
+    if raw_ids:
+        out["intervals"] = _step("warn", f"Без разметки · {len(raw_ids)}", f"Unmarked · {len(raw_ids)}",
+                                  raw_ids + pending, issues=intervals)
     if kind != "spot" or not out["method"]:
         if a.settings.get("protocol"):
             out["method"] = _step("ok", "В проекте есть протокол обработки", "Processing protocol recorded")

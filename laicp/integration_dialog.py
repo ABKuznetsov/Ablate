@@ -100,7 +100,8 @@ class IntegrationDialog(Dialog):
         self.refresh()
 
     def _defaults(self):
-        return {trace: i for trace, i in self.primary.items() if self.a.items[i].get("included", True)}
+        return {trace: i for trace, i in self.primary.items()
+                if self.a.items[i].get("included", True) or self.a.items[i].get("unmarked")}
 
     def copy_current(self, role, refresh=True):
         item = self.a.items[self.index]
@@ -108,6 +109,10 @@ class IntegrationDialog(Dialog):
         for key, end, _ in _BOUNDS:
             field = self.inputs[role, key, end]
             with QSignalBlocker(field):
+                if not item[key]:
+                    field.clear()
+                    field.setProperty("originalText", None)
+                    continue
                 value = time[item[key][end]]
                 field.setProperty("originalTime", value)
                 field.setText(f"{value:.8g}".replace(".", ","))
@@ -177,7 +182,9 @@ class IntegrationDialog(Dialog):
             return " – ".join(shown(times[j], 7) for j in pair) if pair else "—"
 
         status = "Готово"
-        if not item.get("included", True):
+        if item.get("unmarked"):
+            status = "Без разметки"
+        elif not item.get("included", True):
             status = "Отключено в серии"
         elif self.primary[item["trace"]] != i:
             status = "Доп. область"

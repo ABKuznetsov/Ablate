@@ -51,7 +51,9 @@ class Drift:
     def __init__(self, a):
         self.a = a
         self.config = a.settings.get("drift", {})
-        keys = sorted({s["trace"] for s in a.items})
+        # A recording without integration must not establish a drift anchor
+        # or force a valid acquisition clock to fall back to file order.
+        keys = sorted({s["trace"] for s in a.items if not s.get("unmarked")})
         traces = [a.raw["traces"][j] for j in keys]
         starts = _offsets(traces)
         self.clock = starts is not None
@@ -62,11 +64,15 @@ class Drift:
                 starts.append(offset)
                 offset += tr["time"][-1] - tr["time"][0] + 1
         origins = dict(zip(keys, starts))
-        self.offset = [origins[s["trace"]] - a.trace(i)["time"][0] for i, s in enumerate(a.items)]
+        self.offset = [None if s.get("unmarked") else origins[s["trace"]] - a.trace(i)["time"][0]
+                       for i, s in enumerate(a.items)]
         self.centres = []
         self.anchors = defaultdict(list)
         self.controls = defaultdict(dict)
         for i, s in enumerate(a.items):
+            if s.get("unmarked"):
+                self.centres.append((None, None))
+                continue
             t = a.trace(i)["time"]
             if s.get("role") == "blank":
                 self.centres.append((self.offset[i]+fmean(t),)*2)
@@ -152,6 +158,8 @@ class Drift:
 
     def full_baseline(self, i, c):
         """Use the integration model and its fallback on the complete acquisition time axis."""
+        if self.a.items[i].get("unmarked"):
+            return []
         return self._baseline(i, c, self.a.trace(i)["time"], self.a.local_stats(i)[c])[0]
 
     def _before_gain(self, i, c):
@@ -174,6 +182,8 @@ class Drift:
 
     def _centre(self, i, c):
         item = self.a.items[i]
+        if item.get("unmarked"):
+            return None
         if not has_mask(item, c):
             return self.centres[i][1]
         time = self.a.trace(i)["time"]
@@ -207,11 +217,15 @@ class Drift:
         return target / interpolate(points, t), ""
 
     def signal(self, i, c):
+        if self.a.items[i].get("unmarked"):
+            return []
         values = self._before_gain(i, c)[0]
         gain = self._gain(i, c)[0]
         return [v*gain if v is not None else None for v in values]
 
     def reduce(self, i, c):
+        if self.a.items[i].get("unmarked"):
+            return {}
         local = self.a.local_stats(i)[c]
         values, bg, slope, warning = self._before_gain(i, c)
         gain, error = self._gain(i, c)
@@ -263,6 +277,8 @@ class Drift:
 
     def detail(self, i, c):
         s = self.a.items[i]
+        if s.get("unmarked"):
+            return dict(bg=None, signal=None)
         trace = self.a.trace(i)
         times, values = trace["time"], trace["channels"][c]
 
@@ -287,9 +303,8 @@ class Drift:
 
     def rows(self):
         a = self.a
-        for i, s in sorted(enumerate(a.items), key=lambda p: self.centres[p[0]][1]):
-            if not s.get("included", True):
-                continue
+        visible = ((i, s) for i, s in enumerate(a.items) if s.get("included", True) and not s.get("unmarked"))
+        for i, s in sorted(visible, key=lambda p: self.centres[p[0]][1]):
             kind = s["kind"]
             role = "reference" if i in a.references else s.get("role", "sample")
             controls = self.controls.get((kind, self.config.get(kind, "")), {})

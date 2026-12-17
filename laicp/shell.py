@@ -12,7 +12,7 @@ from .analysis import FULL_SIGNAL_STAGES, active_stages, background_off, local_m
 from .background import segments
 from . import calibration as cal
 from .integration import WindowPreview, edit_interval, plan
-from .series import DEFAULT_DESPIKE_THRESHOLD, require, validate
+from .series import DEFAULT_DESPIKE_THRESHOLD, require, validate, set_intervals
 from .drift import enabled
 from .session import Session
 from .trends import background_overlay
@@ -52,7 +52,7 @@ def _applied_overlay(item, channel, fits, times, constant):
 def period_options(item, trace, full_record=False):
     """Valid period choices with approximate widths in samples."""
     from .analysis import _display_width, window
-    if not item.get("laser") or (not full_record and item.get("role") == "blank"):
+    if not item.get("laser") or (not full_record and (item.get("role") == "blank" or item.get("unmarked"))):
         return {}
     t = trace["time"] if full_record else trace["time"][window(item["signal"])]
     options = {}
@@ -140,6 +140,8 @@ class Shell:
         tr = a.trace(i)
         keys = view.channels
         kind = view.mode
+        if item.get("unmarked") and kind not in ("raw", "timeline", "trend"):
+            raise ValueError("Сначала задайте фон и сигнал.")
         if kind == "trend":
             report = a.trend_summary()
             rows = [r for r in report["rows"].get(view.channel, [])
@@ -163,9 +165,10 @@ class Shell:
                 active = a.items[j]["trace"] == item["trace"]
                 region = item if active else a.items[j]
                 bounds = None if region.get("role") == "blank" else {
-                    k: list(region[k]) for k in ("bg", "signal")}
+                    k: list(region[k]) for k in ("bg", "signal") if region[k]}
                 segment.update(offset=offset, windows=bounds, name=region["name"])
                 if active:
+                    segment.update(origin=tr["time"][0], channels=tuple(tr["channels"]))
                     out.update(active=j, windows=bounds)
                 if processed is not None:
                     source = i if active else j
@@ -203,7 +206,7 @@ class Shell:
             out.update(x=tr["time"], series={c: values[c] for c in keys},
                        xlabel="Время, с", ylabel=_SIGNAL_AXES[kind])
             if item.get("role") != "blank":
-                out["windows"] = {k: list(item[k]) for k in ("bg", "signal")}
+                out["windows"] = {k: list(item[k]) for k in ("bg", "signal") if item[k]}
         elif kind == "fft":
             f = a.fft(i, view.channel)
             markers = []
@@ -226,6 +229,8 @@ class Shell:
                        xlabel="Расстояние, мкм" if path else "Время от начала сигнала, с", ylabel=_SIGNAL_AXES[kind],
                        error="Нет данных. Проверьте калибровку." if len(missing)==len(keys) else None)
         overlay = view.trends and (view.timeline_mode if kind == "timeline" else kind) in ("raw", "filtered")
+        if kind != "timeline" and item.get("unmarked"):
+            return out
         if (overlay
                 and a.settings.get("drift", {}).get("background") in ("robust", "poisson", "series")):
             # Two integrations on one acquisition can use different plugin models.
@@ -239,7 +244,7 @@ class Shell:
                 (i if s["index"] == out["active"] else s["index"], s["start"]-a.trace(s["index"])["time"][0])
                 for s in out["segments"]]
             for j, offset in sources if missing else ():
-                if a.items[j].get("role") == "blank":
+                if a.items[j].get("role") == "blank" or a.items[j].get("unmarked"):
                     continue
                 for c, result in a.results(j).items():
                     if c in missing and "background_curve" in result:
@@ -394,6 +399,11 @@ class Shell:
         require(i not in self.session.analysis.references or role != "blank",
                 "Сначала снимите выбор эталона в калибровке.")
         current = items[i]
+        if role == "blank" and current.get("unmarked"):
+            set_intervals(current, [0, 1], [2, 3], auto=True)
+            current["whole_trace"] = True
+        elif role != "blank" and current.pop("whole_trace", False):
+            current.update(unmarked=True, included=False, auto=True, bg=[], signal=[])
         current.update(kind=kind, role=role, speed=speed)
         for j, item in enumerate(items):
             if j != i and (not same_kind or item["kind"] != kind or item.get("role") == "blank"):
@@ -416,7 +426,10 @@ class Shell:
         t = a.trace(i)["time"]
         info = {}
         for key in ("bg", "signal"):
-            start, end = (bounds or item)[key]
+            pair = (bounds if bounds is not None else item).get(key)
+            if not pair:
+                continue
+            start, end = pair
             info[key] = dict(start=t[start], end=t[end], duration=t[end]-t[start], count=end-start+1)
         return info
 
@@ -425,7 +438,8 @@ class Shell:
         self.session.check_index(i)
         a = self.session.analysis
         item = a.items[i]
-        key = next((k for k in ("bg", "signal") if bounds and list(bounds[k]) != item[k]), None)
+        key = next((k for k in ("bg", "signal") if bounds and bounds.get(k) and item[k]
+                    and list(bounds[k]) != item[k]), None)
         if key is None:
             self._drag_preview = None
             return None
@@ -433,6 +447,19 @@ class Shell:
         if not self._drag_preview or self._drag_preview[0] != anchor:
             self._drag_preview = anchor, WindowPreview(a.trace(i), channel, item[key])
         return dict(key=key, **self._drag_preview[1].measure(bounds[key]))
+
+    def create_interval(self, i, key, begin, end):
+        """Snap the first two typed values for a missing window to the acquisition grid."""
+        from .integration import _nearest
+        self.session.check_index(i)
+        a = self.session.analysis
+        item = a.items[i]
+        require(item.get("unmarked") and key in ("bg", "signal") and not item[key])
+        times = a.trace(i)["time"]
+        require(times[0] <= begin < end <= times[-1], "Проверьте порядок и пределы времени записи.")
+        bounds = {k: item[k] for k in ("bg", "signal")}
+        bounds[key] = [_nearest(times, begin), _nearest(times, end)]
+        self.intervals(i, **bounds)
 
     def change_interval(self, i, key, field, value):
         self.session.check_index(i)
@@ -447,7 +474,7 @@ class Shell:
         self.session.check_index(i)
         params = self.session.history.settings
         item = params["items"][i]
-        item.update(bg=list(bg), signal=list(signal), auto=False)
+        set_intervals(item, bg, signal)
         if item.get("periods"):
             self.session.analysis.fork(params).profile(i, item["periods"])
         self.session.edit(params)
@@ -479,7 +506,7 @@ class Shell:
             seen.add(trace)
             key = (trace, tuple(r["bg"]), tuple(r["signal"]))
             require(not (existing.get(key, set()) - {i}), "Такие границы уже есть в другой области записи.")
-            params["items"][i].update(bg=r["bg"], signal=r["signal"], auto=False)
+            set_intervals(params["items"][i], r["bg"], r["signal"])
         self.session.edit(params)
         return rows
 
@@ -492,7 +519,7 @@ class Shell:
             t = tr["time"]
             role = "reference" if i in a.references else item.get("role", "sample")
             blank = role == "blank"
-            lo, hi = (0, len(t)-1) if blank else item["signal"]
+            pair = (0, len(t)-1) if blank else item["signal"]
             ids = cal.assigned(a, i) if role == "sample" else []
             refs = ", ".join(f"№{j+1} {a.materials[j] or a.items[j]['name']}" for j in ids)
             internals = ", ".join(f"{c} {cal.internal_value(a, i, c) or '—'}"
@@ -501,8 +528,10 @@ class Shell:
                              external=a.materials.get(i, refs), internal=internals,
                              kind=item["kind"], role=role, standard=i in a.references,
                              included=item.get("included", True), auto=not blank and item["auto"],
-                             bg=None if blank else [t[j] for j in item["bg"]],
-                             signal=[t[lo], t[hi]], count=hi-lo+1, duration=t[hi]-t[lo]))
+                             bg=None if blank or not item["bg"] else [t[j] for j in item["bg"]],
+                             signal=[t[j] for j in pair] if pair else None,
+                             count=pair[1]-pair[0]+1 if pair else 0,
+                             duration=t[pair[1]]-t[pair[0]] if pair else None))
         return rows
 
     def include_regions(self, indices, enabled):
@@ -510,7 +539,7 @@ class Shell:
         for i in set(indices):
             require(type(i) is int and 0 <= i < len(params["items"]), "Выберите область.")
             item = params["items"][i]
-            if item.get("included", True) != enabled:
+            if not item.get("unmarked") and item.get("included", True) != enabled:
                 item["included"] = enabled
         self.session.edit(params)
 

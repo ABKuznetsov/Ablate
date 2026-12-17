@@ -133,7 +133,7 @@ class ImportOptions(Dialog):
         col.addWidget(label(f"Новая серия  ·  файлов {count}", "heading"))
         col.addWidget(label("Первая колонка — время, остальные — каналы в CPS. "
                             "Для колонок без единиц принимаются секунды и CPS. "
-                            "Проверьте автоматически предложенные границы.", "sub", True))
+                            "После импорта выберите фон и сигнал вручную или нажмите «Авто».", "sub", True))
         form = QFormLayout()
         self.kind = combo({"auto": "По меткам point / line", "spot": "Точки", "profile": "Профили"})
         self.laser = QLineEdit(placeholderText="Не задана")
@@ -234,7 +234,12 @@ class Calibration(Dialog):
                       for j, ppm in calibration.references(cal).items()}
 
         col = lay(self, 16, 10, True)
-        col.addWidget(label("Калибровка по стандартам", "sampleTitle"))
+        pending = sum(bool(s.get("unmarked")) for s in self.a.items)
+        title = label("Калибровка по стандартам", "sampleTitle")
+        if pending:
+            col.addWidget(row(title, None, label(tr("Без разметки") + f" · {pending}", "sub")))
+        else:
+            col.addWidget(title)
         self.tabs = QTabWidget()
         col.addWidget(self.tabs, 1)
         self.external_tab()
@@ -248,6 +253,11 @@ class Calibration(Dialog):
                           None, button("Отмена", self.reject), self.apply_button))
         self.refresh_references([i] if i in self.references else self.references[:1])
         self.refresh_samples()
+        if pending and not self.candidates:
+            self.empty.setText(tr("Сначала задайте фон и сигнал."))
+            self.tabs.setEnabled(False)
+            self.apply_button.setEnabled(False)
+            self.error(tr("Сначала задайте фон и сигнал."))
 
     def title(self, j):
         return f"№ {j+1}  ·  {self.a.items[j]['name']}"
@@ -700,7 +710,7 @@ class Calibration(Dialog):
             if selected in self.internals:
                 self.bulk_channel.setCurrentIndex(self.internals.index(selected))
         self.rows = [j for j, s in enumerate(self.a.items)
-                     if j not in self.references and s.get("role", "sample") == "sample"]
+                     if j not in self.references and s.get("role", "sample") == "sample" and not s.get("unmarked")]
         for w in (self.bulk_channel, self.concentration, self.bulk, self.import_button):
             w.setEnabled(bool(self.rows and self.internals))
         with QSignalBlocker(self.samples):
@@ -950,23 +960,28 @@ class Calibration(Dialog):
         return cal
 
     def apply(self, follow_up=""):
+        if not self.apply_button.isEnabled():
+            return
         try:
             settings = self.session.history.settings
             settings["cal"] = cal = self.calibration()
             items = settings["items"]
-            for r, j in enumerate(self.rows):
-                values = self.amounts(self.samples, ((c, r, col)
-                                       for col, c in enumerate(self.internals, 1)))
-                items[j]["internal_ppm"] = values.pop(cal["internal"], None)
-                items[j].pop("internal_values", None)
-                if values:
-                    items[j]["internal_values"] = values
+            sample_rows = {j: r for r, j in enumerate(self.rows)}
             affected = set()
             lost_elements = False
             for j, item in enumerate(items):
-                if j not in self.rows:
-                    item["internal_ppm"] = None
-                    item.pop("internal_values", None)
+                if j in sample_rows:
+                    values = self.amounts(self.samples, ((c, sample_rows[j], col)
+                                          for col, c in enumerate(self.internals, 1)))
+                elif item.get("unmarked"):
+                    # Preserve existing amounts by isotope if the primary IS changes.
+                    values = {c: v.ppm for c, v in self.values[j].items() if c in self.internals}
+                else:
+                    values = {}
+                item["internal_ppm"] = values.pop(cal["internal"], None)
+                item.pop("internal_values", None)
+                if values:
+                    item["internal_values"] = values
                 for key, keep in (("reference_ids", self.references), ("internal_ids", self.internals)):
                     if key in item:
                         filtered = [v for v in item[key] if v in keep]

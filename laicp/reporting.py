@@ -30,7 +30,7 @@ _QC = ("Проект не хранит назначение независимо
 
 def local_channels(item):
     """Only explicit choices actually applied in this revision."""
-    if item.get("role") == "blank":
+    if item.get("unmarked") or item.get("role") == "blank":
         return {}
     return {c: method for c in sorted(item.get("local_background", {}))
             if (method := local_method(item, c))}
@@ -86,6 +86,9 @@ def _method_rows(a, result_label, unit):
     yield "Серия", a.settings["name"]
     yield "Выборка", (f"Включено {len(ids)} из {len(a.items)} измерений по {len(traces)} исходным записям. "
                       f"Образцов {len(samples)}, холостых проб {len(ids)-len(signals)}.")
+    pending = sum(bool(s.get("unmarked")) for s in a.items)
+    if pending:
+        yield "Без разметки", f"Измерений без полной пары интервалов — {pending}. Они исключены из расчётов."
     if not ids:
         yield "Ограничение", "Нет включённых измерений."
         return
@@ -250,6 +253,9 @@ def journal(a):
         doc = saved["template"]
         yield ["Последний протокол", None, "", "", doc["name"], doc.get("revision", "1"), fingerprint(doc)]
     for i, item in enumerate(a.items):
+        if item.get("unmarked"):
+            yield ["Без разметки", i+1, item["name"], "", "Интервалы фона и сигнала заданы не полностью."]
+            continue
         if "interval_method" in item:
             mark = item["interval_method"]
             status = "Интервалы" if all(item[k] == mark[k] for k in ("bg", "signal")) else "Интервалы изменены"

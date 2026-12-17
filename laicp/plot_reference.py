@@ -27,6 +27,8 @@ def reference(a, index, sources, channel, mode="raw", periods=0, smooth=0):
     """Align signal starts, or acquisition starts for blanks. No tacit unit changes."""
     source_ids = list(dict.fromkeys(sources))
     target = a.items[index]
+    if target.get("unmarked"):
+        return None
     blank = target.get("role") == "blank"
     times = a.trace(index)["time"]
     anchor = times[0 if blank else target["signal"][0]]
@@ -42,6 +44,8 @@ def reference(a, index, sources, channel, mode="raw", periods=0, smooth=0):
     from .calibration import primary
     for j in source_ids:
         item, trace = a.items[j], a.trace(j)
+        if item.get("unmarked"):
+            continue
         if channel not in trace["channels"] or (item.get("role") == "blank") != blank:
             continue
         if mode == "ratio" and primary(a, j) != internal:

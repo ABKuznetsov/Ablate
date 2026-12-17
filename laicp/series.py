@@ -1,4 +1,4 @@
-"""Series model. All windows are pairs of inclusive indices in a trace."""
+"""Series model. A window is an inclusive index pair, or [] while being marked."""
 
 import math
 import random
@@ -174,10 +174,21 @@ def validate(raw, settings):
         require(type(periods) is int and periods in PERIODS, "Неизвестное окно усреднения.")
         for field in ("speed", "laser", "internal_ppm"):
             require(s[field] is None or positive(s[field]), "Скорость, частота и концентрация должны быть положительными.")
-        for a, b in (s["bg"], s["signal"]):
+        require(type(s.get("unmarked", False)) is bool)
+        if s.get("unmarked"):
+            require(s["auto"] and not s.get("included", True) and s.get("role") != "blank"
+                    and not (s["bg"] and s["signal"]) and not periods
+                    and not s.get("masks") and not s.get("extensions"),
+                    "Сначала задайте фон и сигнал.")
+        for pair in (s["bg"], s["signal"]):
+            if s.get("unmarked") and pair == []:
+                continue
+            require(isinstance(pair, (list, tuple)) and len(pair) == 2,
+                    "Для каждого интервала нужны минимум два отсчёта в пределах файла.")
+            a, b = pair
             require(type(a) is int and type(b) is int and 0 <= a < b < len(t),
                     "Для каждого интервала нужны минимум два отсчёта в пределах файла.")
-        require(s["bg"][1] < s["signal"][0] or s["signal"][1] < s["bg"][0],
+        require(s.get("unmarked") or s["bg"][1] < s["signal"][0] or s["signal"][1] < s["bg"][0],
                 "Фон и сигнал не должны пересекаться.")
         if "interval_method" in s:
             mark = s["interval_method"]
@@ -308,7 +319,14 @@ def suggest(trace):
     return [begin, end], [a + trim, b - trim]
 
 
-def make_series(traces, kind="spot", laser=None, speed=None, demo=False, *, background="local"):
+def set_intervals(item, bg, signal, *, auto=False):
+    """Include a freshly imported recording only when both windows are defined."""
+    if bg and signal and item.pop("unmarked", False):
+        item["included"] = True
+    item.update(bg=list(bg), signal=list(signal), auto=auto or bool(item.get("unmarked")))
+
+
+def make_series(traces, kind="spot", laser=None, speed=None, demo=False, *, background="local", auto_mark=True):
     require(traces, "Для импорта нужно хотя бы одно измерение.")
     raw = {"traces": traces, "demo": demo}
     validate_raw(raw)
@@ -329,11 +347,22 @@ def make_series(traces, kind="spot", laser=None, speed=None, demo=False, *, back
             if marker:
                 last_kind = "profile" if marker == "line" else "spot"
             item_kind = last_kind if marker or first == "chr" else "spot"
-        bg, signal = suggest(trace)
+        pending = not auto_mark and not demo and role != "blank"
+        # Blanks use the entire acquisition. Their legacy bounds are unused.
+        if pending:
+            bg, signal = [], []
+        elif not auto_mark and role == "blank":
+            bg, signal = [0, 1], [2, 3]
+        else:
+            bg, signal = suggest(trace)
         items.append(dict(name=trace["name"], trace=i, kind=item_kind, role=role, bg=bg, signal=signal,
                           background="mean", despike=False, despike_threshold=DEFAULT_DESPIKE_THRESHOLD,
                           periods=0, included=True,
                           laser=laser, speed=speed, internal_ppm=None, auto=True))
+        if pending:
+            items[-1].update(unmarked=True, included=False)
+        elif not auto_mark and role == "blank":
+            items[-1]["whole_trace"] = True
     stems = {re.sub(r"[_ -]\d+$", "", tr["source"].rsplit(".", 1)[0]) for tr in traces}
     title = next(iter(stems)) if len(stems) == 1 else "Новая серия"
     settings = dict(name=traces[0]["name"] if len(traces) == 1 else (title[:160] or "Новая серия"),

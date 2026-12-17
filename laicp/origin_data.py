@@ -82,11 +82,13 @@ def _curve(mode, title, x, data, channels, context, unit="CPS"):
 def _measurement(a, index, mode, channels, unit, context, periods, cache):
     item, trace = a.items[index], a.trace(index)
     record = _comment(context, f"№ {index+1}", item["name"],
+                      "Без разметки" if item.get("unmarked") else
                       "Исключено из сводки" if not item.get("included", True) else "")
     require(any(c in trace["channels"] for c in channels), "Нет данных для выбранных каналов.")
     if mode == "raw":
         return _curve(mode, "Время", trace["time"], trace["channels"], channels,
                       _comment(record, "Исходный сигнал"))
+    require(not item.get("unmarked"), "Укажите интервалы фона и сигнала.")
     require(item.get("role") != "blank", "Для холостой пробы выберите исходный сигнал.")
     if mode == "profile":
         require(item["kind"] == "profile", "Профиль по расстоянию доступен только для линий.")
@@ -167,7 +169,9 @@ def sheets(a, index, channels, modes, unit, label, periods=0, all_measurements=F
                         curve["name"] += str(i+1)
                     result.append(curve)
             except ValueError as exc:
-                if not all_measurements:
+                # Preserve requested raw sheets when processing is unavailable
+                # because the selected acquisition is not marked yet.
+                if not all_measurements and not (item.get("unmarked") and mode not in ("raw", "series")):
                     raise
                 number, name = (None, a.settings["name"]) if shared else (i+1, item["name"])
                 skipped.append([number, name, _NAMES.get(mode, "Results"), str(exc)])

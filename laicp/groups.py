@@ -67,7 +67,7 @@ def group_rows(a, mode, marks, states):
 
 
 def targets(a, i, marks, selected, group):
-    eligible = [j for j, s in enumerate(a.items) if s.get("role") != "blank"]
+    eligible = [j for j, s in enumerate(a.items) if s.get("role") != "blank" and not s.get("unmarked")]
     name = sample_key(a, i, marks)
     item = a.items[i]
     return {"current": [i] if i in eligible else [],

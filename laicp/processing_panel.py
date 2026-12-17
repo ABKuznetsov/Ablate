@@ -230,7 +230,7 @@ class ProcessingPanel(QWidget):
 
     def sync_targets(self, reset=False):
         w = self.owner
-        if w.blank:
+        if w.blank or w.item.get("unmarked"):
             return
         key = "current" if reset else self.destination.currentData() or "current"
         previous = self.targets.get(key)
@@ -289,8 +289,9 @@ class ProcessingPanel(QWidget):
         self.stop()
         self.scope.hide()
         w = self.owner
-        self.setEnabled(not w.blank)
-        if w.blank:
+        self.setEnabled(not w.blank and not w.item.get("unmarked"))
+        if w.blank or w.item.get("unmarked"):
+            w.background_alert.hide()
             return
         s = w.item
         self.name.setText(s["name"])

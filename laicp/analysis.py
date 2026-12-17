@@ -170,6 +170,8 @@ def local_line(row, times):
 
 
 def raw_stats(trace, item):
+    if item.get("unmarked"):
+        return {}
     result = {}
     dwells = trace.get("metadata", {}).get("dwell_s")
     threshold = item.get("despike_threshold", DEFAULT_DESPIKE_THRESHOLD)
@@ -270,6 +272,8 @@ class Analysis:
         return raw_stats(self.trace(i), self.items[i])
 
     def _stats(self, i):
+        if self.items[i].get("unmarked"):
+            return {}
         if not self.settings.get("drift"):
             return self.local_stats(i)
         return {c: self.drift.reduce(i, c) for c in self.trace(i)["channels"]}
@@ -280,6 +284,8 @@ class Analysis:
 
     def signal(self, i, c, local=False):
         """Native signal-window grid, with None for excluded detector readings."""
+        if self.items[i].get("unmarked"):
+            return []
         if not local and self.settings.get("drift"):
             return self.drift.signal(i, c)
         row = self.local_stats(i)[c]
@@ -378,6 +384,8 @@ class Analysis:
 
     def _fft(self, i, c):
         item = self.items[i]
+        if item.get("unmarked"):
+            return dict(spectrum([], [], None), error="Укажите интервалы фона и сигнала.")
         trace = self.trace(i)
         cut = slice(None) if item.get("role") == "blank" else window(item["signal"])
         if masks.has_mask(item, c):
@@ -395,18 +403,18 @@ class Analysis:
         item, trace = self.items[i], self.trace(i)
         t = trace["time"]
         width = _display_width(t, item.get("laser"), periods, smooth)
-        blank = item.get("role") == "blank"
-        internal = "" if blank else cal.primary(self, i)
+        raw_only = item.get("role") == "blank" or item.get("unmarked")
+        internal = "" if raw_only else cal.primary(self, i)
         wanted = FULL_SIGNAL_STAGES if kind is None else {kind}
         output = {key: {} for key in ("raw", "filtered", "raw_net", "background_net", "net", "ratio")}
-        corrected = not blank and bool(wanted & {"net", "ratio"})
+        corrected = not raw_only and bool(wanted & {"net", "ratio"})
         stats = self.stats(i) if corrected and self.settings.get("drift") else {}
         unavailable = [c for c, row in stats.items() if not row.get("gain_ok", True)]
         native = {}
         for c, values in trace["channels"].items():
             if "raw" in wanted:
                 output["raw"][c] = _moving_mean(values, width)
-            if blank or kind == "raw":
+            if raw_only or kind == "raw":
                 continue
             filtered = filtered_values(values, item, c)
             if kind != "raw_net" and item.get("despike") and "despike" not in active_stages(item, c):
@@ -471,7 +479,7 @@ class Analysis:
             values = {}
             if kind == "raw" and not smooth and not periods:
                 values = {c: v.copy() for c, v in channels.items()}
-            elif kind == "raw" or item.get("role") != "blank":
+            elif kind == "raw" or (item.get("role") != "blank" and not item.get("unmarked")):
                 if kind == "ppm":
                     values, count = self._series_ppm(i)
                     invalid += count
@@ -535,6 +543,8 @@ class Analysis:
     def _profile(self, i, periods):
         """Also return native bin membership and the internal channels used."""
         s = self.items[i]
+        if s.get("unmarked"):
+            return dict(time=[], elapsed=[], distance=[], net={}, ratio={}, ppm={}), None, set()
         cut = window(s["signal"])
         tr = self.trace(i)
         t = tr["time"][cut]

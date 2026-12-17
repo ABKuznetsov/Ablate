@@ -1,5 +1,25 @@
 """English UI for routine series review."""
 EN = {
+    "По проверке серии": "Flagged by inspection",
+    "Измерения с замечаниями по результатам «Проверки серии».":
+        "Measurements flagged by the series inspection.",
+    "Без разметки": "Unmarked",
+    "Только без разметки": "Unmarked only",
+    "Разметить интервалы": "Set intervals",
+    "Предложены интервалы": "Intervals proposed",
+    "Пропущено": "Skipped",
+    "Авто · выделенные": "Auto · selected",
+    "Выберите интервал на графике": "Select an interval on the plot",
+    "Выберите сигнал": "Select the signal",
+    "Выберите фон": "Select the background",
+    "Плагин разметки работает с одной записью. Выберите текущее измерение или встроенный метод.":
+        "The interval plugin works on one measurement. Choose the current measurement or the built-in method.",
+    "Сначала задайте фон и сигнал.": "Set the background and signal intervals first.",
+    "Задайте фон и сигнал вручную или нажмите «Авто».": "Set the background and signal manually or click Auto.",
+    "Предложить фон и сигнал для текущей записи, выделенных или всей серии":
+        "Suggest intervals for the current measurement, selected measurements or the whole series",
+    "Первая колонка — время, остальные — каналы в CPS. Для колонок без единиц принимаются секунды и CPS. После импорта выберите фон и сигнал вручную или нажмите «Авто».":
+        "The first column is time, followed by channel readings in CPS. Seconds and CPS are assumed if units are missing. After import, set intervals manually or click Auto.",
     "Показать замечания по пробам и каналам": "Show issues by sample and channel",
     "Все причины": "All reasons",
     "Автопривязка": "Automatic assignment",
@@ -190,6 +210,17 @@ EN = {
     "Нет других измерений для перехода.": "No other matching measurements.",
     "Исключить участок": "Exclude range",
     "Исключённые участки": "Excluded ranges",
+    "Время в записи": "Time in recording",
+    "Потяните крестик, чтобы сдвинуть участок. Щёлкните, чтобы вернуть отсчёты в расчёт.":
+        "Drag the cross to move the range. Click to restore the readings.",
+    "Тяните за полосу для переноса, за край для изменения границ. Крестик или Delete вернёт участок в расчёт.":
+        "Drag the band to move, or an edge to resize. Click × or press Delete to restore the readings.",
+    "Удалить исключение": "Remove exclusion",
+    "Изменить границы или удалить исключение": "Edit limits or remove an exclusion",
+    "Участок возвращён в расчёт. Отмена · Ctrl+Z": "Readings restored. Undo · Ctrl+Z",
+    "Границы исключения изменены. Отмена · Ctrl+Z": "Exclusion limits changed. Undo · Ctrl+Z",
+    "Переносите красную полосу на графике или задайте границы здесь. Удаление вернёт отсчёты в расчёт.":
+        "Drag the red band on the plot or enter the limits here. Removing the exclusion restores the readings.",
     "Выделите участок внутри окна сигнала.": "Select a range within the signal window.",
     "Маски": "Masks",
     "Исключение действует внутри окна сигнала. Исходная запись сохраняется.": "Exclusions apply inside the signal window. Raw data are preserved.",

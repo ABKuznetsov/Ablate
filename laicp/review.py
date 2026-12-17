@@ -3,7 +3,7 @@ from math import isfinite
 
 from . import calibration as cal
 
-LABELS = dict(unchecked="Интервалы не проверены", confirmed="Интервалы подтверждены",
+LABELS = dict(unmarked="Без разметки", unchecked="Интервалы не проверены", confirmed="Интервалы подтверждены",
               attention="Требует внимания", error="Ошибка расчёта",
               partial="Рассчитано частично", not_calculated="Не рассчитано",
               qc_warning="Рассчитано с замечаниями",
@@ -230,6 +230,8 @@ class Review:
     def status(self, i):
         a = self.analysis
         s = a.items[i]
+        if s.get("unmarked"):
+            return "unmarked"
         if not s.get("included", True):
             return "excluded"
         if s.get("role") == "blank":

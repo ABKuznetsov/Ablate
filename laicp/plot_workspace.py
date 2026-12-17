@@ -166,6 +166,9 @@ class PlotWorkspace(QWidget):
         layout.addWidget(self.gallery, 1)
 
     def connect_plot(self, plot):
+        if hasattr(self.owner, "change_mask"):
+            plot.maskMoved.connect(self.owner.change_mask)
+            plot.maskRemoved.connect(self.owner.change_mask)
         plot.viewportChanged.connect(lambda: self._sync(plot, "linked_zoom", plot._zoom))
         plot.cursorChanged.connect(lambda x: self._sync(plot, "linked_cursor", x))
         plot.windowsPreviewed.connect(lambda data: self._sync(plot, "linked_windows", data))

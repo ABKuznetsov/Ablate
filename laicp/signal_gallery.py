@@ -127,7 +127,7 @@ class GalleryCanvas(QWidget):
         _font(p, 12, True)
         p.setPen(QColor("#64279b" if selected else "#29384c"))
         name = f"{i+1}  {item['name']}"
-        if not item.get("included", True):
+        if not item.get("included", True) and not item.get("unmarked"):
             name = "×  " + name
         p.drawText(box.topLeft()+QPointF(8, 16), p.fontMetrics().elidedText(name, Qt.ElideRight, int(box.width()-18)))
         _font(p, 11)
@@ -152,6 +152,8 @@ class GalleryCanvas(QWidget):
             return area.left() + area.width()*(t-times[0])/span
         if item.get("role") != "blank":
             for key, color in (("bg", "#e7ebfa"), ("signal", "#dff4ef")):
+                if not item[key]:
+                    continue
                 a, b = item[key]
                 p.fillRect(QRectF(x(times[a]), area.top(), x(times[b])-x(times[a]), area.height()), QColor(color))
         p.setPen(QColor("#bcc6d6"))

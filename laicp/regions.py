@@ -77,9 +77,11 @@ class Regions(QWidget):
                     def span(key):
                         pair = r[key]
                         return "—" if pair is None else f"{pair[0]:.2f} – {pair[1]:.2f}"
-                    status = "Целиком" if r["role"] == "blank" else "Авто" if r["auto"] else "Задано"
+                    pending = self.analysis.items[i].get("unmarked")
+                    status = "Без разметки" if pending else "Целиком" if r["role"] == "blank" else "Авто" if r["auto"] else "Задано"
                     values = ["", r["name"], ROLES[r["role"]], KINDS[r["kind"]], span("bg"), span("signal"),
-                              f"{r['duration']:.5g}", str(r["count"]), status, r["external"] or "—", channels(r["internal"] or "—")]
+                              f"{r['duration']:.5g}" if r["signal"] else "—", str(r["count"]) if r["signal"] else "—",
+                              status, r["external"] or "—", channels(r["internal"] or "—")]
                     for j, text in enumerate(values):
                         cell = QTableWidgetItem(text)
                         cell.setToolTip(f"{r['source']}   ·   {r['name']}")
@@ -91,21 +93,25 @@ class Regions(QWidget):
                             cell.setToolTip(text + "\nДвойной щелчок открывает привязку эталонов")
                         if j == 0:
                             cell.setCheckState(Qt.CheckState.Checked if r["included"] else Qt.CheckState.Unchecked)
-                            if r["standard"]:
+                            if pending:
+                                cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
+                                cell.setToolTip("Сначала задайте фон и сигнал.")
+                            elif r["standard"]:
                                 cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
                                 cell.setToolTip("Выбранный эталон участвует в калибровке")
                         if j == 8 and r["auto"]:
                             font = cell.font()
                             font.setBold(True)
                             cell.setFont(font)
-                            cell.setToolTip("Границы предложены автоматически. Проверьте их на графике.")
+                            cell.setToolTip("Сначала задайте фон и сигнал." if pending else
+                                            "Границы предложены автоматически. Проверьте их на графике.")
                         grid.setItem(i, j, cell)
                 self.filter_rows()
             grid.setCurrentCell(index, 1)
             if not grid.isRowHidden(index):
                 grid.scrollToItem(grid.item(index, 1))
-        self.add.setEnabled(self.records[index]["role"] != "blank")
-        self.integrate.setEnabled(self.add.isEnabled())
+        self.integrate.setEnabled(self.records[index]["role"] != "blank")
+        self.add.setEnabled(self.integrate.isEnabled() and not self.analysis.items[index].get("unmarked"))
         self.remove.setEnabled(len(self.records) > 1)
 
     def filter_rows(self):

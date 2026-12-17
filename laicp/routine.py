@@ -55,6 +55,9 @@ class Routine:
             return
         if action in ("bg", "signal", "mask", "accept", "auto", "copy", "paste") and self.blank:
             return
+        if action in ("mask", "copy") and self.item.get("unmarked"):
+            self.message("Сначала задайте фон и сигнал.")
+            return
         if action in ("bg", "signal", "mask"):
             self.pick_window(action)
             return
@@ -80,7 +83,7 @@ class Routine:
             self.message("Нет других измерений для перехода.")
 
     def copy_intervals(self):
-        if self.blank:
+        if self.blank or self.item.get("unmarked"):
             return
         time = self.trace["time"]
         self.interval_copy = {key: [time[j] for j in self.item[key]] for key in ("bg", "signal")}
@@ -135,8 +138,33 @@ class Routine:
             self.refresh()
         dialog.deleteLater()
 
+    def change_mask(self, position, start=None, end=None):
+        """One drag or removal is one undoable edit, including on a detached plot."""
+        if not self.a.items or self.blank:
+            return
+        current = self.item.get("masks", ())
+        if not 0 <= position < len(current):
+            return
+        source = self.sender()
+        if hasattr(source, "_masks") and source._masks is not current:
+            return
+        def change(item, _):
+            masks = item["masks"]
+            if start is None:
+                masks.pop(position)
+                if not masks:
+                    item.pop("masks")
+                return
+            left, right = item["signal"]
+            if not left <= start <= end <= right:
+                raise ValueError(tr("Выделите участок внутри окна сигнала."))
+            masks[position].update(start=start, end=end)
+        if self.apply(change):
+            self.message("Участок возвращён в расчёт. Отмена · Ctrl+Z" if start is None else
+                         "Границы исключения изменены. Отмена · Ctrl+Z")
+
     def update_stability(self, bounds=None):
-        if not self.stability_button.isChecked() or self.blank:
+        if not self.stability_button.isChecked() or self.blank or self.item.get("unmarked"):
             return
         values = list(stability(self.item, self.trace, bounds))
         self.stability_label.setText("\n".join(f"{isotope(c)}    {shown(error, 3)} %     ·    N = {n}"

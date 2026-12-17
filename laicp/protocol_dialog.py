@@ -393,6 +393,15 @@ class ProtocolDialog(Dialog):
             return
         self.confirm.setVisible(any(doc["sensitivity"].values()))
         chosen = protocol.targets(self.a, self.selection())
+        scope = self.selection()
+        pending = sum(bool(self.a.items[i].get("unmarked"))
+                      for i in (range(len(self.a.items)) if scope is None else dict.fromkeys(scope)))
+        if not chosen:
+            self.summary.setText(tr("Без разметки") + f" · {pending}" if pending else "")
+            self.note.setText(tr("Сначала задайте фон и сигнал.") if pending else
+                              tr("Выберите включённые образцы или стандарты."))
+            self.run_button.setEnabled(False)
+            return
         count = sum(len(self.a.trace(i)["channels"]) for i in chosen)
         auto = sum(self.a.items[i]["auto"] for i in chosen)
         implicit = len(set(chosen).intersection(review.automatic(self.a)))
@@ -401,6 +410,7 @@ class ProtocolDialog(Dialog):
         self.summary.setText(tr("Измерений") + f"  {len(chosen)}   ·   " + tr("Каналов по всем записям")
                              + f"  {count}   ·   " + tr("Не подтверждено") + f"  {auto}\n"
                              + tr("Холостые и исключённые записи пропускаются. Вызовов плагинов") + f"  {calls}"
+                             + ("   ·   " + tr("Без разметки") + f"  {pending}" if pending else "")
                              + ("\n" + tr(review.automatic_label(self.a)) + f"  {implicit}" if implicit else "")
                              + ("\n" + tr("Нет эталона того же типа") + f"  {unmatched}" if unmatched else ""))
         self.note.setText(tr("Заданные этапы заменят прежние методы на всех каналах. "

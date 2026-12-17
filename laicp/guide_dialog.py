@@ -275,6 +275,8 @@ def _open(w, action, issues):
             w.plots.leave_gallery()
             w.open_measurement(i, channel)
             w.heatmap.setChecked(False)
+            if action == "intervals":
+                w.inspector.setCurrentIndex(0)
         else:
             w.select_region(i)
     if action == "background":

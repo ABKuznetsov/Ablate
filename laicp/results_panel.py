@@ -333,6 +333,22 @@ class ResultsPanel(QWidget):
         self.pairs.setVisible(view == "details")
         self.group_button.setVisible(view in ("ppm", "net"))
         self.reset.setVisible(view == "summary" and bool(self.group))
+        pending = sum(bool(item.get("unmarked")) for item in a.items)
+        self.qc.setEnabled(True)
+        if pending:
+            ready = [item for item in a.items if item.get("included", True)]
+            # Blank runs have whole-record diagnostics even before the first integration.
+            if view == "measurement":
+                wait = a.items[self.owner.index].get("unmarked")
+            else:
+                wait = not ready or (view not in ("detection", "limits", "details")
+                                     and all(item.get("role") == "blank" for item in ready))
+            if wait:
+                self._clear()
+                self.qc.setEnabled(False)
+                self.status.setText(language.tr("Сначала задайте фон и сигнал."))
+                return
+            self.status.setText(self.status.text() + "   ·   " + language.tr("Без разметки") + f" · {pending}")
         if not a.items or view == "measurement":
             self._clear()
             self.tools.bind()

@@ -62,6 +62,7 @@ def prepare(a, index, method, keys):
         data, ids = _records(a, scope, keys)
     else:
         require(item.get("role") != "blank", "Для анализа выберите образец или эталон.")
+        require(not item.get("unmarked"), "Сначала задайте фон и сигнал.")
         if scope == "channels":
             data = dict(time_s=trace["time"], signal=item["signal"], background=item["bg"],
                         channels={k: masks.with_gaps(item, k, trace["channels"][k]) for k in keys})
@@ -159,7 +160,8 @@ def apply_intervals(manager, proposal, session):
     settings = deepcopy(a.settings)
     item = settings["items"][proposal.index]
     bounds = proposal.result
-    item.update(bg=list(bounds["background"]), signal=list(bounds["signal"]), auto=True)
+    from .series import set_intervals
+    set_intervals(item, bounds["background"], bounds["signal"], auto=True)
     item["interval_method"] = {key: proposal.meta[key] for key in
                                ("id", "version", "sha256", "input_sha256", "algorithm_version", "parameters")}
     item["interval_method"].update(bg=item["bg"].copy(), signal=item["signal"].copy())

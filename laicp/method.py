@@ -58,7 +58,8 @@ def _windows(a, items, chosen, rules):
                     prefix + "Для нескольких участков одной записи задайте границы отдельно.")
             seen.add(item["trace"])
             if any(row[k] != item[k] for k in ("bg", "signal")):
-                item.update(bg=row["bg"], signal=row["signal"], auto=True)
+                from .series import set_intervals
+                set_intervals(item, row["bg"], row["signal"], auto=True)
                 if item.get("masks"):
                     from .masks import validate_masks
                     try:

@@ -1,13 +1,16 @@
 {
   "app_id": "ablate",
   "manifest_version": 1,
-  "published_at": "2026-12-17T07:56:49+00:00",
+  "published_at": "2026-12-17T08:26:39+00:00",
   "layers": {
     "shell": {
       "version": "0.7.4",
       "host_api": 1,
       "sdk_api": 1,
       "summary": [
+        "Новые измерения открываются без разметки. Задайте фон и сигнал вручную или выберите охват в меню «Авто».",
+        "Исключённые участки можно перемещать, менять по краям и удалять крестиком или клавишей Delete.",
+        "В фильтре видны количества измерений. Пустые состояния приглушены.",
         "В гиде нажмите на замечание, чтобы увидеть причину для конкретной пробы и канала.",
         "Можно отложить проверку, принять замечание к сведению или сразу перейти к исправлению.",
         "Для выбранных проб доступны автоматический подбор, закрепление и ручной выбор эталонов.",
@@ -15,8 +18,8 @@
       ],
       "name": "ablate_shell-0.7.4-py3-none-any.whl",
       "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.4/ablate_shell-0.7.4-py3-none-any.whl",
-      "size_bytes": 2666721,
-      "sha256": "e8f46f3ae9b11cf0086430c8f1244b5040c1ab92b1fa1d70f9b51457e7d204cb"
+      "size_bytes": 2714624,
+      "sha256": "e341d01d37c0486353e01edd29b806981aaaab95776c8fa4c12b7d034ede2016"
     },
     "plugin:workflow-guide": {
       "version": "1.0.0",
@@ -55,8 +58,8 @@
       ],
       "name": "ablate_plugin_lang_ru-1.5.4-py3-none-any.whl",
       "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.4/ablate_plugin_lang_ru-1.5.4-py3-none-any.whl",
-      "size_bytes": 278166,
-      "sha256": "2c5f9daf2c3211898c554cff09d27bc96df9cbcd4c1640ff40865bbab17767b8"
+      "size_bytes": 280744,
+      "sha256": "bfce01d6f8c6ce8c897bf52e2db761d44b1fcc0b0bcb1fa5ca67be0e42f7ee45"
     },
     "scientific:isotope-overlap": {
       "version": "1.0.0",

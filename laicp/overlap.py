@@ -13,6 +13,7 @@ from .series import require
 def calculate(a, index, finding, monitor, factor, source):
     require(type(index) is int and 0 <= index < len(a.items), "Выберите измерение.")
     item, trace = a.items[index], a.trace(index)
+    require(not item.get("unmarked"), "Сначала задайте фон и сигнал.")
     require(item.get("role") != "blank", "Для анализа выберите образец или эталон.")
     sci_contracts.validate_result("overlap", [finding], {"channels": list(trace["channels"])})
     target = finding["channel"]

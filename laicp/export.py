@@ -29,6 +29,7 @@ def _sample_ids(a, kind=None):
 
 
 def _require_profile(a, index):
+    require(not a.items[index].get("unmarked"), "Укажите интервалы фона и сигнала.")
     require(a.items[index].get("role") != "blank",
             "Для холостой пробы доступны исходный сигнал и БПФ. Профиль с вычетом фона не рассчитывается.")
 
@@ -220,7 +221,17 @@ def method_table(a, unit="ppm"):
         meta = trace.get("metadata", {})
         t = trace["time"]
         role = "reference" if i in a.references else s.get("role", "sample")
-        if role == "blank":
+        pending = s.get("unmarked")
+        active = role != "blank" and not pending
+        if pending:
+            # Retain whichever boundaries have been explicitly drawn. A partial
+            # selection has no integration count, method or calibration result.
+            windows = []
+            for key in ("bg", "signal"):
+                windows.extend([t[j] for j in s[key]] if s[key] else [None, None])
+            windows.extend([None, None])
+            calibration = [None, None, None]
+        elif role == "blank":
             windows = [None, None, t[0], t[-1], len(t), None]
             calibration = [None, None, None]
         else:
@@ -234,14 +245,14 @@ def method_table(a, unit="ppm"):
                s["speed"] if s["kind"] == "profile" else None, *calibration, a.raw["demo"],
                _ROLES[role], _KINDS[s["kind"]], "Да" if i in a.references else "Нет",
                meta.get("instrument"), meta.get("acquired"),
-               None if role == "blank" else s.get("background", "mean"),
-               False if role == "blank" else s.get("despike", False),
-               0 if role == "blank" else s.get("periods", 0),
+               s.get("background", "mean") if active else None,
+               None if pending else False if role == "blank" else s.get("despike", False),
+               None if pending else 0 if role == "blank" else s.get("periods", 0),
                "Да" if s.get("included", True) else "Нет", a.materials.get(i, ""),
-               "" if role == "blank" else ", ".join(f"{c} {convert(cal.internal_value(a, i, c), unit) or '—'}"
+               "" if not active else ", ".join(f"{c} {convert(cal.internal_value(a, i, c), unit) or '—'}"
                                                      for c in cal.selected_internals(a, i)),
-               s.get("despike_threshold", DEFAULT_DESPIKE_THRESHOLD) if role != "blank" and s.get("despike") else None,
-               a.reduction if role != "blank" else None, *([local_choices(s)] if extra else [])]
+               s.get("despike_threshold", DEFAULT_DESPIKE_THRESHOLD) if active and s.get("despike") else None,
+               a.reduction if active else None, *([local_choices(s)] if extra else [])]
 
 
 def masks_table(a):
@@ -407,7 +418,7 @@ def workbook(a, i, c, periods, *, result_label=None, unit="ppm"):
         tables["Исключённые участки"] = masks_table(a)
     if any(s.get("element_references") for s in a.items):
         tables["Привязки по каналам"] = element_references_table(a)
-    if periods and a.items[i].get("role") != "blank":
+    if periods and a.items[i].get("role") != "blank" and not a.items[i].get("unmarked"):
         tables["Выбранный с усреднением"] = profiles_table(a, i, periods)
     if not a.fft(i, c)["error"]:
         tables["БПФ выбранного канала"] = fft_table(a, i, c)
