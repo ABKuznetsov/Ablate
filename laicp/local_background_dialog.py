@@ -308,10 +308,12 @@ class LocalBackgroundDialog(Dialog):
         self.accept()
 
 
-def open_background(w, *, from_results=False):
+def open_background(w, *, from_results=False, channel=None):
     if not w.a.items:
         return
     dialog = LocalBackgroundDialog(w, from_results=from_results)
+    if channel in dialog.keys and dialog.i == w.index:
+        select_rows(dialog.grid, [dialog.keys.index(channel)])
     try:
         if dialog.exec():
             w.refresh()

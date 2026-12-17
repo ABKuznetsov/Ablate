@@ -1226,6 +1226,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.fill_table()
             before_status = self.review.status(self.index) if self.review.analysis is a else None
             self.review.update(a, self.index, self.rows)
+            self.guide_decisions.bind(a)
+            self.review.accepted_auto = self.guide_decisions.accepted_auto
             self.fill_tree()
             if before_status and before_status != self.review.status(self.index):
                 self.sync_review()

@@ -164,7 +164,7 @@ class ReviewActions:
         self.review_hint.setToolTip(hint)
         if n:
             step = "Проверить интервалы"
-        elif auto:
+        elif set(auto) - self.review.accepted_auto:
             step = "Проверить привязку…"
         elif "stale" in states:
             step = "Пересчитать ppm"
@@ -190,6 +190,8 @@ class ReviewActions:
             node.setFont(0, font)
             title = self.a.items[i]["name"] + "  ·  " + self.a.trace(i)["source"]
             description = measurement_status(self.a, i, status, self.review.details.get(i))
+            if i in self.review.accepted_auto:
+                description += "\n" + tr("Автоподбор эталонов подтверждён.")
             tip = "\n".join(filter(None, (title, description, self.binding_text(i))))
             marks = self.tags_for(i)
             if marks:
@@ -227,7 +229,7 @@ class ReviewActions:
             self.search.clear()
             self.state_filter.setCurrentIndex(self.state_filter.findData("unchecked"))
             self.focus_measurement(next(i for i in self._nodes if states[i] == "unchecked"))
-        elif review.automatic(self.a):
+        elif set(review.automatic(self.a)) - self.review.accepted_auto:
             self.confirm_references()
         elif any(s in states for s in ("stale", "partial", "qc_warning")):
             self.results_panel.set_view("ppm")
@@ -311,53 +313,13 @@ class ReviewActions:
         return self.apply(confirm)
 
     def confirm_references(self):
-        a = self.a
-        ids = review.automatic(a)
+        from .guide_decisions import auto_issue
+        from .guide_dialog import show_issues
+        ids = review.automatic(self.a)
         if not ids:
             self.bind_standards()
             return
-        groups = {}
-        for i in ids:
-            groups.setdefault(tuple(calibration.assigned(a, i)), []).append(i)
-        by_kind = a.cal.get("reference_mode") == "kind"
-        lines, details = [], []
-        for refs, samples in groups.items():
-            kind = a.items[samples[0]]["kind"]
-            caption = tr("Точки" if kind == "spot" else "Профили") if by_kind else tr("Проб")
-            names = [f"№{j+1} {a.items[j]['name']} · {a.materials[j] or '—'}" for j in refs]
-            summary = f"{caption}  {len(samples)}   ·   " + tr("Эталонов") + f"  {len(refs)}"
-            lines.extend([summary, *names[:4]])
-            if len(names) > 4:
-                lines.append("…")
-            details.extend([summary, *names, "", tr("Пробы")])
-            details.extend(f"№{i+1} {a.items[i]['name']}" for i in samples)
-            details.append("")
-        unmatched = review.automatic(a, unmatched=True)
-        if unmatched:
-            line = tr("Пропускаются пробы без эталона того же типа") + f"  {len(unmatched)}"
-            lines.append(line)
-            details.extend([line, *(f"№{i+1} {a.items[i]['name']}" for i in unmatched)])
-        prompt = QMessageBox(self)
-        prompt.setTextFormat(Qt.PlainText)
-        prompt.setWindowTitle(tr("Привязка эталонов"))
-        prompt.setText(tr("Закрепить эталоны по типу измерения?" if by_kind else
-                          "Закрепить все внешние эталоны за пробами без явной привязки?"))
-        lines.append(tr("Проверьте совместимость материалов. Полный список доступен в подробностях."))
-        prompt.setInformativeText("\n".join(lines))
-        prompt.setDetailedText("\n".join(details))
-        yes = prompt.addButton(tr("Закрепить"), QMessageBox.ButtonRole.AcceptRole)
-        choose = prompt.addButton(tr("Выбрать вручную…"), QMessageBox.ButtonRole.ActionRole)
-        prompt.setDefaultButton(prompt.addButton(QMessageBox.StandardButton.Cancel))
-        prompt.exec()
-        if self.a is a and prompt.clickedButton() is yes:
-            def assign(_, settings):
-                for refs, samples in groups.items():
-                    for i in samples:
-                        settings["items"][i].setdefault("reference_ids", list(refs))
-            self.apply(assign)
-        elif self.a is a and prompt.clickedButton() is choose:
-            self.bind_standards(ids)
-        prompt.deleteLater()
+        show_issues(self, tr("Привязка эталонов"), [auto_issue(i) for i in ids])
 
     def open_dashboard(self):
         from .plugin_commands import dispatch
@@ -380,7 +342,7 @@ class ReviewActions:
         issues = [tr(review.LABELS[status]) + f"  {states.count(status)}" for status in
                   ("unchecked", "error", "attention", "stale", "partial",
                    "not_calculated", "qc_warning") if status in states]
-        if review.automatic(self.a):
+        if set(review.automatic(self.a)) - self.review.accepted_auto:
             issues.append(tr(review.automatic_label(self.a)))
         if review.automatic(self.a, unmatched=True):
             issues.append(tr("Нет эталона того же типа"))

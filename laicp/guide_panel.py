@@ -1,10 +1,11 @@
 """Qt view of the enabled data-only workflow guides. No project edits or plugin callbacks."""
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
-from PySide6.QtWidgets import QComboBox, QScrollArea, QSizePolicy, QWidget
+from PySide6.QtWidgets import QComboBox, QLabel, QScrollArea, QSizePolicy, QWidget
 
 from . import workflow_inspector
 from .controls import button, frame, label, lay, row
 from .language import tr
+from .guide_decisions import auto_issue
 from .style import colors, icon
 
 
@@ -20,6 +21,15 @@ def _choice():
 def _text(widget):
     widget.setProperty("keepText", True)
     return widget
+
+
+class _IssueLabel(QLabel):
+    """Keep the text and icon clickable even when the step is collapsed."""
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.link.isVisible() and self.rect().contains(event.position().toPoint()):
+            self.link.click()
+        else:
+            super().mouseReleaseEvent(event)
 
 
 class GuidePanel(QWidget):
@@ -88,11 +98,21 @@ class GuidePanel(QWidget):
             toggle.setAccessibleName(title)
             toggle.setCursor(Qt.PointingHandCursor)
             toggle.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            state = _text(label("", "sub", True))
+            state = _text(_IssueLabel())
+            state.setTextFormat(Qt.PlainText)
+            state.setWordWrap(True)
+            state.setObjectName("sub")
+            state.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            state.link = _text(button("", lambda k=key: self.open_issues(k), "issueLink"))
+            state.link.setCursor(Qt.PointingHandCursor)
+            state.link.hide()
             col.addWidget(toggle)
-            state.mark = label()
+            state.mark = _IssueLabel()
+            state.mark.link = state.link
             state.mark.setFixedSize(15, 15)
-            col.addWidget(row(state.mark, state, spacing=4))
+            status_row = row(state.mark, state, state.link, spacing=4)
+            status_row.layout().setStretch(1, 1)
+            col.addWidget(status_row)
             more = QWidget()
             details = lay(more, 0, 5, True)
             why = _text(label(step["why" + suffix], "", True))
@@ -113,9 +133,7 @@ class GuidePanel(QWidget):
                 hint = ("Automatic assignment works for calculations. Pin the current list to keep it fixed for the series."
                         if self.english else "Для расчёта достаточно автопривязки. «Закрепить» зафиксирует список эталонов для проб серии.")
                 self.auto_hint = _text(label(hint, "sub", True))
-                self.check_references = _text(button(tr("Проверить привязку…"), self.check_assignments))
                 details.addWidget(self.auto_hint)
-                details.addWidget(self.check_references)
             col.addWidget(more)
             layout.addWidget(card)
             self.cards[key] = (card, toggle, title, state, more, why, jump, action)
@@ -144,8 +162,13 @@ class GuidePanel(QWidget):
         if not self.isVisible():
             return
         w = self.owner
+        accepted = w.review.accepted_auto
         self.status = workflow_inspector.inspect(w.a, w.review, self.scenario["kind"],
-                                                index=w.index, rows=w.rows)
+                                                index=w.index, rows=w.rows, accepted_auto=accepted)
+        # Keep a way back to the automatic choices after acknowledging them.
+        if accepted and "external" in self.cards:
+            self.status["external"]["issues"].extend(
+                auto_issue(i) for i in self.candidates(self.scenario["kind"]) if i in accepted)
         if self.expanded is None or (self.mode.currentData() == "issues" and self.expanded
                                      and self.status[self.expanded]["state"] == "ok"):
             self.expanded = next((k for k in self.cards if self.status[k]["state"] != "ok"), "")
@@ -173,7 +196,23 @@ class GuidePanel(QWidget):
             toggle.setIcon(arrows["down" if active else "right"])
             toggle.setText(title.replace("&", "&&"))
             line.mark.setPixmap(marks[state])
-            line.setText(status["en" if self.english else "text"])
+            issues = status["issues"]
+            line.link.setVisible(bool(issues))
+            line.link.setText(tr("Разобрать") + f"  {len(issues)}" if issues else "")
+            line.link.setToolTip(tr("Показать замечания по пробам и каналам"))
+            for widget in (line, line.mark):
+                widget.setCursor(Qt.PointingHandCursor if issues else Qt.ArrowCursor)
+            caption = status["en" if self.english else "text"]
+            if issues and w.a.items:
+                states = [w.guide_decisions.state(entry) for entry in issues]
+                if states.count("open") < len(issues):
+                    line.link.setText(tr("Разобрать") + f"  {states.count('open')}/{len(issues)}"
+                                      if "open" in states else tr("Решения") + f"  {len(issues)}")
+                    summary = [tr(text) + f" {states.count(k)}" for k, text in
+                               (("accepted", "Принято"), ("skipped", "Отложено")) if k in states]
+                    caption += "\n" + "   ·   ".join(summary)
+            line.link.setAccessibleName(title + " · " + line.link.text())
+            line.setText(caption)
             line.setAccessibleName(tr({"ok": "Готово", "missing": "Нет данных", "warn": "Проверьте",
                                        "todo": "Следующий шаг"}[state]) + " " + line.text())
             tip = title + "\n" + line.accessibleName()
@@ -190,7 +229,6 @@ class GuidePanel(QWidget):
             why.setVisible(mode == "learn")
             if key == "external":
                 self.auto_hint.setVisible(state == "warn")
-                self.check_references.setVisible(state == "warn")
             ids = status["indices"]
             jump.setVisible(bool(ids))
             with QSignalBlocker(jump):
@@ -203,9 +241,13 @@ class GuidePanel(QWidget):
                               (key != "profiles" or bool(self.candidates("profile"))))
         self.snapshot = w.a
 
-    def check_assignments(self):
-        if self.owner.a is getattr(self, "snapshot", None) and self.status.get("external", {}).get("state") == "warn":
-            self.owner.confirm_references()
+    def open_issues(self, key):
+        from .guide_dialog import show_issues
+        if key not in self.cards or self.owner.a is not getattr(self, "snapshot", None):
+            self.refresh()
+            return
+        self.refresh()
+        show_issues(self.owner, self.cards[key][2], self.status[key]["issues"])
         self.schedule()
 
     def jump(self, index):

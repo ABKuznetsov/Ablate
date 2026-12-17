@@ -165,6 +165,7 @@ class Review:
         self.analysis = None
         self.stale = set()
         self.calculated = set()
+        self.accepted_auto = set()
         self.details = {}
         self.failed = set()
         self.conditional_time = False
@@ -243,7 +244,7 @@ class Review:
             detail = self.details.get(i)
             if detail and detail["state"] != "calculated":
                 return detail["state"]
-            if not self.configured(i) or "reference_ids" not in s:
+            if not self.configured(i) or ("reference_ids" not in s and i not in self.accepted_auto):
                 return "attention"
             if i in self.calculated:
                 return "calculated"

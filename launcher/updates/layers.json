@@ -1,26 +1,22 @@
 {
   "app_id": "ablate",
   "manifest_version": 1,
-  "published_at": "2026-12-17T07:35:02+00:00",
+  "published_at": "2026-12-17T07:56:49+00:00",
   "layers": {
     "shell": {
-      "version": "0.7.3",
+      "version": "0.7.4",
       "host_api": 1,
       "sdk_api": 1,
       "summary": [
-        "Линейный тренд по собственному окну фона пробы. В предпросмотре видны наклон и прогноз под сигналом.",
-        "Режим «Плиткой» в сравнении подбирает сетку графиков по размеру окна и сохраняет её в PNG.",
-        "Подсказки на значках объясняют статус измерения, предупреждения по каналам и шаги гида.",
-        "После обновления оболочки или ядра появится напоминание о перезапуске.",
-        "Расчёт серии из гида, причины пропусков и расширенная библиотека эталонов.",
-        "Сравнение образцов на отдельных графиках с общей шкалой времени и сохранением в PNG.",
-        "Выбор новых плагинов и обновлений из каталога GitHub при запуске и в центре плагинов.",
-        "Спектр Фурье на шкале до 15 Гц с обозначением предела Найквиста."
+        "В гиде нажмите на замечание, чтобы увидеть причину для конкретной пробы и канала.",
+        "Можно отложить проверку, принять замечание к сведению или сразу перейти к исправлению.",
+        "Для выбранных проб доступны автоматический подбор, закрепление и ручной выбор эталонов.",
+        "У шагов проверки качества, итоговой таблицы и экспорта общий список решений с поиском и фильтрами."
       ],
-      "name": "ablate_shell-0.7.3-py3-none-any.whl",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.3/ablate_shell-0.7.3-py3-none-any.whl",
-      "size_bytes": 2634203,
-      "sha256": "41cf7ba4bb1a7dd57fd539f7de8076a2eacdf06868a8ea06b8737dfd1f5663a3"
+      "name": "ablate_shell-0.7.4-py3-none-any.whl",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.4/ablate_shell-0.7.4-py3-none-any.whl",
+      "size_bytes": 2666721,
+      "sha256": "e8f46f3ae9b11cf0086430c8f1244b5040c1ab92b1fa1d70f9b51457e7d204cb"
     },
     "plugin:workflow-guide": {
       "version": "1.0.0",
@@ -32,7 +28,7 @@
         "Гид по обработке. Требуется оболочка 0.7.1 или новее."
       ],
       "name": "ablate_plugin_workflow_guide-1.0.0-py3-none-any.whl",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.3/ablate_plugin_workflow_guide-1.0.0-py3-none-any.whl",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.4/ablate_plugin_workflow_guide-1.0.0-py3-none-any.whl",
       "size_bytes": 15228,
       "sha256": "8e610e13f57bf22d472dcf2064543d7060c805d12af257cef5521565681a427f"
     },
@@ -45,22 +41,22 @@
         "Таблица Менделеева и изотопы CIAAW 2024."
       ],
       "name": "ablate_plugin_periodic_table-1.0.0-py3-none-any.whl",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.3/ablate_plugin_periodic_table-1.0.0-py3-none-any.whl",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.4/ablate_plugin_periodic_table-1.0.0-py3-none-any.whl",
       "size_bytes": 21632,
       "sha256": "37bb9a0406da5f69caf535ee4d1613f915260878d5ea41522292a3bee4bace81"
     },
     "plugin:lang-ru": {
-      "version": "1.5.3",
+      "version": "1.5.4",
       "host_api": 1,
       "plugin_api": 1,
       "title": "Русский язык",
       "summary": [
         "Русский язык интерфейса Ablate."
       ],
-      "name": "ablate_plugin_lang_ru-1.5.3-py3-none-any.whl",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.3/ablate_plugin_lang_ru-1.5.3-py3-none-any.whl",
-      "size_bytes": 275429,
-      "sha256": "45fe4d63b13fb528b7227d0f9b251b53ad545137d170616a284294db1357e8cd"
+      "name": "ablate_plugin_lang_ru-1.5.4-py3-none-any.whl",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.4/ablate_plugin_lang_ru-1.5.4-py3-none-any.whl",
+      "size_bytes": 278166,
+      "sha256": "2c5f9daf2c3211898c554cff09d27bc96df9cbcd4c1640ff40865bbab17767b8"
     },
     "scientific:isotope-overlap": {
       "version": "1.0.0",
@@ -73,7 +69,7 @@
         "Проверка возможных спектральных наложений. Требуется подтверждение подписи."
       ],
       "name": "isotope-overlap-1.0.0.sciplugin",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.3/isotope-overlap-1.0.0.sciplugin",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.4/isotope-overlap-1.0.0.sciplugin",
       "size_bytes": 14678,
       "sha256": "d9396a2d49acaaa8e4f9d9d718b5c03c3d558dcfa4c7aab72388ec907578d2c5"
     }

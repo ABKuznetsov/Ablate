@@ -177,6 +177,9 @@ def theme(text_scale=100, button_scale=100, palette=None):
     QPushButton#guideTitle {{color:{accent_text};text-align:left;background:transparent;
         border:none;padding:1px 0px;font-weight:600}}
     QPushButton#guideTitle:hover {{background:{hover}}}
+    QPushButton#issueLink {{color:{accent_text};text-decoration:underline;border:none;
+        padding:1px 3px;background:transparent;font-weight:600}}
+    QPushButton#issueLink:hover,QPushButton#issueLink:focus {{background:{hover}}}
     QTabBar#inspectorTabs::tab {{padding:{b(8)}px {b(7)}px}}
     QFrame#rule {{background:{border};max-height:1px;border:none}}
     QFrame#formula,QFrame#interval {{background:{alt};border:1px solid {border};border-radius:6px}}

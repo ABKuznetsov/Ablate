@@ -80,6 +80,8 @@ class GroupActions:
         if self._series_raw is not self.a.raw:
             self._series_raw = self.a.raw
             self._digest = sha256(self.session.history.raw_bytes).hexdigest()
+            from .guide_decisions import Decisions
+            self.guide_decisions = Decisions(_read("guide/v1/" + self._digest))
             self._method = self._solo = self._tree_groups = None
             self._legend_keys = None
             self._check_options = {}
