@@ -10,6 +10,14 @@ def bindings(w):
     from .inspection_ui import open_inspection
     from .origin_dialog import open_export
 
+    def patterns():
+        from .pattern_dialog import PatternDialog
+        dlg = PatternDialog(w)
+        try:
+            dlg.exec()
+        finally:
+            dlg.deleteLater()
+
     def series():
         w.results_panel.set_view("ppm")
         w.show_results()
@@ -20,6 +28,7 @@ def bindings(w):
         "toggle_sidebar": w.toggle_sidebar, "undo": lambda: w.move_history(False),
         "redo": lambda: w.move_history(True), "regions": lambda: w.regions_b.toggle(),
         "calibration": w.calibration, "results": w.show_results, "series_results": series,
+        "element_patterns": patterns, "shortcuts": w.change_shortcuts,
         "search": lambda: command_palette.open_palette(w), "periodic": w.open_periodic,
         "plugins": w.open_plugin_center, "settings": w.open_preferences, "panels": w.panel_sizes,
         "help": w.help, "about": lambda: w.open_preferences("about"), "updates": w.check_updates,

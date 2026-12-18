@@ -11,6 +11,11 @@ MODES = {
 }
 
 
+def valid_pairs(analyte, internal):
+    return ((x, y) for x, y in zip(analyte, internal, strict=True)
+            if x is not None and y is not None and y > 0)
+
+
 def pointwise(mode, analyte, internal):
     """Reduce only simultaneous readings. Keep signed analyte residuals.
 
@@ -18,8 +23,7 @@ def pointwise(mode, analyte, internal):
     N counts the paired readings actually used, before any averaging for display.
     """
     aggregate = {"mean_ratios": fmean, "median_ratios": median}[mode]
-    ratios = [x / y for x, y in zip(analyte, internal, strict=True)
-              if x is not None and y is not None and y > 0]
+    ratios = [x / y for x, y in valid_pairs(analyte, internal)]
     n = len(ratios)
     if n < 2 or not all(map(isfinite, ratios)):
         return None, n

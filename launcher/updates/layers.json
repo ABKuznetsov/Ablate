@@ -1,23 +1,28 @@
 {
   "app_id": "ablate",
   "manifest_version": 1,
-  "published_at": "2026-12-18T03:54:17+00:00",
+  "published_at": "2026-12-18T07:26:53+00:00",
   "layers_v2": {
     "shell": {
-      "version": "0.7.9",
+      "version": "0.7.13",
       "host_api": 1,
       "sdk_api": 1,
       "summary": [
-        "Для перехода на 0.7.9 сохраните проект, установите обновление и перезапустите Ablate.",
-        "В установщик входят Python, Tk, поддержка RAR и стандартные плагины. Qt включается в центре плагинов.",
-        "Стандарты берутся из дерева. Добавлены образцы сравнения и двухэтапная калибровка.",
-        "«Авто» проверяет каждый спектр и запрашивает одно решение по выбросам для всей выборки.",
-        "Слабые сигналы отмечаются отдельно. Пробу можно исключить из расчёта через контекстное меню."
+        "Для перехода на 0.7.13 сохраните проект, установите обновление и перезапустите Ablate.",
+        "В «Анализе» появилась панель оформления. Для рисунка можно выбрать русский или английский язык, настроить формат, шрифт, оси, сетку, линии и легенду. Пустая подпись X оставляет только названия у делений.",
+        "В таблицах результатов можно перейти к изотопу и добавить рядом со значением погрешности и пределы обнаружения. В Qt при прокрутке видны номер и название пробы.",
+        "В Qt ускорен сдвиг серии и сохранена толщина линий при навигации. В настройках можно изменить размер подписей образцов над серией и шрифт таблиц.",
+        "Кнопка «Горячие клавиши» открывает список сочетаний. Поиск команд доступен через Ctrl+Shift+F.",
+        "В результатах шесть вкладок. Можно выбрать показатель, внешние эталоны и внутренние стандарты. Концентрации показаны отдельно по каждой паре.",
+        "Вкладка «Сигнал, CPS / сигнал ВС» показывает среднее отношений по общим отсчётам.",
+        "После чистого сигнала добавлено среднее поотсчётных отношений к ВС. В окне «Как рассчитано» показаны формулы с числами для выбранного канала.",
+        "Поиск выбросов учитывает соседние отсчёты и дискретность счёта. Можно проверить пики на графике и выбрать исключения сразу для серии.",
+        "Новые холостые пробы по умолчанию участвуют в тренде фона серии."
       ],
-      "name": "ablate_shell-0.7.9-py3-none-any.whl",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.9/ablate_shell-0.7.9-py3-none-any.whl",
-      "size_bytes": 3300528,
-      "sha256": "bb73e013ac81392a7e371ac32f0c0d02a6126a922ce6ee6f2bb381dd0e2a977f"
+      "name": "ablate_shell-0.7.13-py3-none-any.whl",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.13/ablate_shell-0.7.13-py3-none-any.whl",
+      "size_bytes": 3515936,
+      "sha256": "52c3fda1001cff5a755c9727a34762d61de93ce3be51690a307a1dcf84616a86"
     },
     "plugin:shell-qt": {
       "version": "1.0.0",
@@ -29,7 +34,7 @@
         "Дополнительная оболочка. При включении можно загрузить библиотеки Qt в Sci."
       ],
       "name": "ablate_plugin_shell_qt-1.0.0-py3-none-any.whl",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.9/ablate_plugin_shell_qt-1.0.0-py3-none-any.whl",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.13/ablate_plugin_shell_qt-1.0.0-py3-none-any.whl",
       "size_bytes": 1409,
       "sha256": "7a3a00a76d4591fc3fa5fb82b68f00881ecff86538857da9a24d14c9d262044a"
     },
@@ -43,7 +48,7 @@
         "Гид по обработке. Требуется оболочка 0.7.1 или новее."
       ],
       "name": "ablate_plugin_workflow_guide-1.0.0-py3-none-any.whl",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.9/ablate_plugin_workflow_guide-1.0.0-py3-none-any.whl",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.13/ablate_plugin_workflow_guide-1.0.0-py3-none-any.whl",
       "size_bytes": 15228,
       "sha256": "8e610e13f57bf22d472dcf2064543d7060c805d12af257cef5521565681a427f"
     },
@@ -56,22 +61,22 @@
         "Таблица Менделеева и изотопы CIAAW 2024."
       ],
       "name": "ablate_plugin_periodic_table-1.0.0-py3-none-any.whl",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.9/ablate_plugin_periodic_table-1.0.0-py3-none-any.whl",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.13/ablate_plugin_periodic_table-1.0.0-py3-none-any.whl",
       "size_bytes": 21632,
       "sha256": "37bb9a0406da5f69caf535ee4d1613f915260878d5ea41522292a3bee4bace81"
     },
     "plugin:lang-ru": {
-      "version": "1.5.9",
+      "version": "1.5.13",
       "host_api": 1,
       "plugin_api": 1,
       "title": "Русский язык",
       "summary": [
         "Русский язык интерфейса Ablate."
       ],
-      "name": "ablate_plugin_lang_ru-1.5.9-py3-none-any.whl",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.9/ablate_plugin_lang_ru-1.5.9-py3-none-any.whl",
-      "size_bytes": 298383,
-      "sha256": "0eca2f29c40430b384d5e763e2ce8aa7e077a2af6f6e79a3eaaf2183d9b0b49e"
+      "name": "ablate_plugin_lang_ru-1.5.13-py3-none-any.whl",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.13/ablate_plugin_lang_ru-1.5.13-py3-none-any.whl",
+      "size_bytes": 304949,
+      "sha256": "286f549405665c2ad884f6929957b68c058ce940a5559a8eef56ba8979bfebd2"
     },
     "scientific:isotope-overlap": {
       "version": "1.0.0",
@@ -84,7 +89,7 @@
         "Проверка возможных спектральных наложений. Требуется подтверждение подписи."
       ],
       "name": "isotope-overlap-1.0.0.sciplugin",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.9/isotope-overlap-1.0.0.sciplugin",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.13/isotope-overlap-1.0.0.sciplugin",
       "size_bytes": 14678,
       "sha256": "d9396a2d49acaaa8e4f9d9d718b5c03c3d558dcfa4c7aab72388ec907578d2c5"
     }
@@ -100,7 +105,7 @@
         "Гид по обработке. Требуется оболочка 0.7.1 или новее."
       ],
       "name": "ablate_plugin_workflow_guide-1.0.0-py3-none-any.whl",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.9/ablate_plugin_workflow_guide-1.0.0-py3-none-any.whl",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.13/ablate_plugin_workflow_guide-1.0.0-py3-none-any.whl",
       "size_bytes": 15228,
       "sha256": "8e610e13f57bf22d472dcf2064543d7060c805d12af257cef5521565681a427f"
     },
@@ -113,7 +118,7 @@
         "Таблица Менделеева и изотопы CIAAW 2024."
       ],
       "name": "ablate_plugin_periodic_table-1.0.0-py3-none-any.whl",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.9/ablate_plugin_periodic_table-1.0.0-py3-none-any.whl",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.13/ablate_plugin_periodic_table-1.0.0-py3-none-any.whl",
       "size_bytes": 21632,
       "sha256": "37bb9a0406da5f69caf535ee4d1613f915260878d5ea41522292a3bee4bace81"
     },
@@ -128,7 +133,7 @@
         "Проверка возможных спектральных наложений. Требуется подтверждение подписи."
       ],
       "name": "isotope-overlap-1.0.0.sciplugin",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.9/isotope-overlap-1.0.0.sciplugin",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.7.13/isotope-overlap-1.0.0.sciplugin",
       "size_bytes": 14678,
       "sha256": "d9396a2d49acaaa8e4f9d9d718b5c03c3d558dcfa4c7aab72388ec907578d2c5"
     }

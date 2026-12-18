@@ -4,6 +4,20 @@ from .language import tr
 from .notation import isotope, shown
 
 
+def pair_columns(a, i, rows, unit):
+    """Use exactly the individual estimates that formed the summary value."""
+    from .series_results import pair_keys, reference_name
+    keys = pair_keys(a, i) if rows else []
+    if len(keys) < 2:
+        return [], {}
+    headings = [f"{reference_name(a, j)} · {isotope(ic)}, {tr(units.title(unit))}" for j, ic in keys]
+    data = {}
+    for c, row in rows.items():
+        by_pair = {(p["reference"], p["internal"]): p["ppm"] for p in row.get("pairs", ())}
+        data[c] = [units.convert(by_pair.get(key), unit) for key in keys]
+    return headings, data
+
+
 def describe(a, i, c, unit, row):
     """Report only pair estimates contributing to the selected analyte's median."""
     def value(ppm):

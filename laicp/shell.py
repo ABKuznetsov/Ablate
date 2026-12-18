@@ -394,10 +394,12 @@ class Shell:
             self.commit_processing(draft)
         return rows
 
-    def measurement(self, i, kind, role, laser, speed, same_kind=False):
+    def measurement(self, i, kind, role, laser, speed, same_kind=False, *, gases=None):
         """Store the acquisition settings and optional frequency/speed propagation together."""
         self.session.check_index(i)
         params = self.session.history.settings
+        from .gases import store as store_gases
+        store_gases(params, gases)
         items = params["items"]
         require(kind in KINDS and role in ROLES, "Выберите тип измерения и роль.")
         require(i not in self.session.analysis.references or role != "blank",
@@ -406,6 +408,11 @@ class Shell:
         if role != "blank":
             current.pop("blank_range", None)
             current.pop("blank_anchor", None)
+            current.pop("blank_masks", None)
+        elif current.get("role") != "blank":
+            current["blank_anchor"] = True
+            if current.get("masks"):
+                current["blank_masks"] = current.pop("masks")
         if role != "reference" and i not in self.session.analysis.references:
             current.pop("comparison", None)
             current.pop("pending_standard", None)

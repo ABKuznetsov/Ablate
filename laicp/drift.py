@@ -104,7 +104,7 @@ class Drift:
                 item = self.a.items[i]
                 if item.get("role") == "blank":
                     trace = self.a.trace(i)
-                    nodes.setdefault(self.centres[i][0], fmean(trace["channels"][c][blanks.cut(item, trace)]))
+                    nodes.setdefault(self.centres[i][0], fmean(blanks.readings(item, trace, c)[1]))
                     continue
                 model = saved_baseline(item, c)
                 # The anchor is at the background interval, not at the later signal.
@@ -295,8 +295,8 @@ class Drift:
                         slope=x["slope"], slope_after=y["slope"], r2=x["r2"], r2_after=y["r2"])
 
         if s.get("role") == "blank":
-            part = blanks.cut(s, self.a.trace(i))
-            return dict(bg=pair(times[part], values[part], values[part]), signal=None)
+            t, y = blanks.readings(s, trace, c)
+            return dict(bg=pair(t, y, y), signal=None)
         local = self.a.local_stats(i)[c]
         b, t = (times[window(s[k])] for k in ("bg", "signal"))
         bg = processed_window(values, s, c, "bg", local["replaced_indices"])
@@ -325,7 +325,7 @@ class Drift:
                 ppm = known.get(c)
                 d = self.detail(i, c)
                 b, r = d["bg"], d["signal"] or {}
-                measured = row.get("bg_local", row.get("bg")) if row else fmean(values[blanks.cut(s, a.trace(i))])
+                measured = row.get("bg_local", row.get("bg")) if row else fmean(b["before"])
                 if row and (row["bg"] is None or row.get("local_background") == "linear"):
                     # The forecast at the signal is not an observation in the background window.
                     measured = row["bg_observed"]["mean"]

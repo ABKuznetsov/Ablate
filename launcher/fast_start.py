@@ -134,6 +134,9 @@ def main():
         _runtime(info, python_only=True)
         if (ROOT / "launcher/programdata.flag").is_file():
             import laicp  # Mount the selected Shell before importing its entry point.
+        if sys.argv[1:] in (["--setup-tk"], ["--setup-qt"]):
+            from laicp.shell_plugins import configure_desktop
+            return configure_desktop(sys.argv[1] == "--setup-qt")
         module = importlib.import_module(info["entry_module"])
         if probe:
             _runtime(info)

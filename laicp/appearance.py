@@ -10,11 +10,12 @@ from . import folders
 
 MIN_SCALE, MAX_SCALE, STEP = 80, 150, 5
 _TEXT = "appearance/text"
+_TABLES = "appearance/tables"
 _BUTTONS = "appearance/buttons"
 _LANGUAGE = "appearance/language"
 _MIGRATED = "migration/nativeAppearanceV1"
-_KEYS = {_TEXT, _BUTTONS, _LANGUAGE, "display/concentration",
-         "graphs/grid", "graphs/line_width", "graphs/axis_scale", "graphs/log",
+_KEYS = {_TABLES, _TEXT, _BUTTONS, _LANGUAGE, "display/concentration",
+         "graphs/grid", "graphs/line_width", "graphs/axis_scale", "graphs/sample_scale", "graphs/log",
          "export/format", "export/width", "export/dpi", "export/language"}
 
 
@@ -89,6 +90,16 @@ def _scale(value):
 def scales() -> tuple[int, int]:
     settings = QSettings("SCI", "Ablate")
     return _scale(settings.value(_TEXT)), _scale(settings.value(_BUTTONS))
+
+
+def table_scale():
+    return _scale(QSettings("SCI", "Ablate").value(_TABLES))
+
+
+def save_table_scale(value):
+    if type(value) is not int or value != _scale(value):
+        raise ValueError("Укажите масштаб от 80 до 150 % с шагом 5 %.")
+    _store({_TABLES: value})
 
 
 def concentration_unit():

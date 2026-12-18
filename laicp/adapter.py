@@ -35,13 +35,20 @@ def read_iolite(files, title, kind, laser, speed, *, auto_mark=True):
     return json.loads(result)
 
 
-def automatic(trace, *, inspect_spikes=False):
-    return json.loads(run("suggest", public.encode(trace), inspect_spikes=inspect_spikes)[0])
+def inspect_intervals(records, level):
+    """Detect spikes in existing windows without rerunning boundary detection."""
+    return json.loads(run("inspect_intervals", public.encode(records), spike_level=level)[0])
 
 
-def automatic_many(traces, *, inspect_spikes=False):
+def automatic(trace, *, inspect_spikes=False, limit_spot=False, spike_level="normal"):
+    return json.loads(run("suggest", public.encode(trace), inspect_spikes=inspect_spikes,
+                          limit_spot=limit_spot, spike_level=spike_level)[0])
+
+
+def automatic_many(traces, *, inspect_spikes=False, limit_spots=(), spike_level="normal"):
     """Run one Core task for the unique raw acquisitions in a selection."""
-    return json.loads(run("suggest_many", public.encode(traces), inspect_spikes=inspect_spikes)[0])
+    return json.loads(run("suggest_many", public.encode(traces), inspect_spikes=inspect_spikes,
+                          limit_spots=list(limit_spots), spike_level=spike_level)[0])
 
 
 class CoreAnalysis:

@@ -11,25 +11,48 @@ _ALIASES = dict(measurement="parameters", bind_standards="bindings", standards_r
                 integrate_series="regions", series_results="series", figure="publication")
 
 
-def _help(d):
+def _help(d, report=None):
     from .components import ROOT
+    from .method_info import help_text
+    from .language import tr
     win = tk.Toplevel(d.root)
-    win.title(d.text("Как работает Ablate", "Using Ablate"))
+    win.title(report["title"] if report else d.text("Как работает Ablate", "Using Ablate"))
     win.bind("<Escape>", lambda e: win.destroy())
     box = tk.Text(win, wrap="word", padx=12, pady=10, font="TkDefaultFont", width=85, height=28)
     scroll = ttk.Scrollbar(win, command=box.yview)
     box.configure(yscrollcommand=scroll.set)
     scroll.pack(side="right", fill="y")
     box.pack(fill="both", expand=True)
+    if report:
+        text = "\n".join(tr(line) for line in report["lines"])
+        bar = ttk.Frame(win)
+        bar.pack(fill="x", side="bottom", before=box)
+        ttk.Button(bar, text=d.text("Методика расчёта", "Calculation method"), command=lambda: _help(d)).pack(side="left")
+        def copy():
+            win.clipboard_clear()
+            win.clipboard_append(text)
+        ttk.Button(bar, text=d.text("Копировать", "Copy"), command=copy).pack(side="right")
+        box.insert("end", text)
+        box.configure(state="disabled")
+        return win
+    box.insert("end", help_text(d.lang) + "\n\n")
     for name in ("methods.md", "standards.md"):
         path = ROOT / "docs" / name
         if path.is_file():
             box.insert("end", path.read_text(encoding="utf-8") + "\n\n")
-    if not box.get("1.0", "end").strip():
-        box.insert("end", d.text("Меню всех команд открывается по Ctrl+Shift+F. Гид находится справа.",
-                                  "Press Ctrl+Shift+F to find commands. The guide is on the right."))
+    box.insert("end", d.text("Меню всех команд открывается по Ctrl+Shift+F. Гид находится справа.",
+                             "Press Ctrl+Shift+F to find commands. The guide is on the right."))
     box.configure(state="disabled")
     return win
+
+
+def _shortcuts(d):
+    from .tk_results import table
+    t = d.text
+    rows = [[t("Раздел", "Section"), t("Команда", "Command"), t("Сочетание клавиш", "Shortcut")]]
+    rows.extend(list(entry) for entry in ui_schema.menu_shortcuts(d.ui, d.lang))
+    return table(d, t("Горячие клавиши", "Keyboard shortcuts"), rows,
+                 t("Поиск по названию команды или сочетанию клавиш.", "Search by command or shortcut."), export=False)
 
 
 def _search(d):
@@ -98,6 +121,9 @@ def invoke(d, key):
                                     "Open a measurement or the demo project in Help."))
         if key in ("profile", "fft"):
             return d.show_mode(key)
+        if key == "element_patterns":
+            from .tk_patterns import PatternDialog
+            return PatternDialog(d)
         if key == "comparison":
             return d.compare()
         if key.endswith(("_csv", "_xlsx")):
@@ -142,6 +168,7 @@ def attach(d):
         "open": lambda: _open(d), "save": d.save, "save_as": lambda: d.save(True),
         "new": lambda: d.open_paths([]), "import": d.open_dialog, "import_iolite": d.open_dialog,
         "exit": d.close, "plugins": lambda: d.open_tool("plugins"), "periodic": lambda: _elements(d),
+        "shortcuts": lambda: _shortcuts(d),
         "search": lambda: _search(d), "settings": lambda: tk_preferences.settings(d),
         "updates": lambda: d.open_tool("updates"), "about": d.about, "help": lambda: _help(d),
         "toggle_sidebar": lambda: tk_layout.toggle(d), "panels": lambda: tk_layout.restore(d),

@@ -3,6 +3,7 @@ from bisect import bisect_left, bisect_right
 from statistics import fmean, stdev
 from math import sqrt, isfinite
 from .series import require
+from . import masks
 
 
 def bounds(item, trace):
@@ -14,15 +15,32 @@ def cut(item, trace):
     return slice(first, last + 1)
 
 
+def selection(item, trace, pair=None):
+    """Reuse range checks without turning a blank into a sample signal."""
+    return dict(signal=pair or bounds(item, trace), masks=item.get("blank_masks", []))
+
+
+def readings(item, trace, channel, pair=None):
+    """Time and CPS kept together for statistics, export, trends and models."""
+    t, y = trace["time"], trace["channels"][channel]
+    region = selection(item, trace, pair)
+    if not region["masks"]:
+        lo, hi = region["signal"]
+        return t[lo:hi+1], y[lo:hi+1]
+    ids = masks.valid_indices(region, channel)
+    require(len(ids) >= 2, "Оставьте минимум два отсчёта фона.")
+    return [t[j] for j in ids], [y[j] for j in ids]
+
+
 def caption(a, i, tr):
     item, trace = a.items[i], a.trace(i)
     lo, hi = bounds(item, trace)
     t = trace["time"]
     return (tr("Холостая проба") + f"  ·  {t[lo]:.6g}–{t[hi]:.6g} " + tr("с") +
-            f"  ·  N = {hi-lo+1}" + ("  ·  " + tr("Тренд фона") if item.get("blank_anchor") else ""))
+            f"  ·  N₀ = {hi-lo+1}" + ("  ·  " + tr("Тренд фона") if item.get("blank_anchor") else ""))
 
 
-def inspect(a, i, start=None, end=None):
+def inspect(a, i, start=None, end=None, *, clear_masks=False):
     item, trace = a.items[i], a.trace(i)
     require(item.get("role") == "blank", "Выберите холостую пробу.")
     t = trace["time"]
@@ -37,20 +55,24 @@ def inspect(a, i, start=None, end=None):
                 "Выберите границы внутри записи.")
         lo, hi = bisect_left(t, start), bisect_right(t, end) - 1
         require(hi > lo, "Для холостой пробы нужно не меньше двух отсчётов.")
-    n = hi - lo + 1
+    if clear_masks:
+        item = dict(item, blank_masks=[])
     rows = []
-    for c, all_values in trace["channels"].items():
-        values = all_values[lo:hi+1]
+    for c in trace["channels"]:
+        _, values = readings(item, trace, c, [lo, hi])
+        n = len(values)
         mean, sd = fmean(values), stdev(values)
         rows.append((c, n, mean, sd, 2 * sd / sqrt(n), 100 * sd / mean if mean > 0 else None))
     return [lo, hi], rows
 
 
-def apply(session, i, start, end, anchor):
+def apply(session, i, start, end, anchor, *, clear_masks=False):
     a = session.analysis
-    pair, _ = inspect(a, i, start, end)
+    pair, _ = inspect(a, i, start, end, clear_masks=clear_masks)
     settings = session.history.settings
     item = settings["items"][i]
+    if clear_masks:
+        item.pop("blank_masks", None)
     if pair == [0, len(a.trace(i)["time"]) - 1]:
         item.pop("blank_range", None)
     else:

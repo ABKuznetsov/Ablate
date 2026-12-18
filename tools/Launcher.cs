@@ -7,8 +7,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Ablate")]
 [assembly: AssemblyProduct("Ablate")]
 [assembly: AssemblyDescription("Ablate · LA-ICP-MS")]
-[assembly: AssemblyVersion("0.7.9.0")]
-[assembly: AssemblyFileVersion("0.7.9.0")]
+[assembly: AssemblyVersion("0.7.13.0")]
+[assembly: AssemblyFileVersion("0.7.13.0")]
 
 internal static class Launcher
 {
@@ -51,7 +51,8 @@ internal static class Launcher
 
             string arguments = "-I -B \"" + script + "\"";
             bool probe = args.Length == 1 && args[0] == "--probe";
-            if (probe || (args.Length == 1 && (args[0] == "--safe-qt" || args[0] == "--safe-tk")))
+            bool configure = args.Length == 1 && (args[0] == "--setup-tk" || args[0] == "--setup-qt");
+            if (probe || configure || (args.Length == 1 && (args[0] == "--safe-qt" || args[0] == "--safe-tk")))
                 arguments += " " + args[0];
             else if (args.Length == 1)
             {
@@ -91,7 +92,7 @@ internal static class Launcher
             using (Process child = Process.Start(start))
             {
                 if (child == null) return Fail("Не удалось запустить Python.");
-                if (!probe) return 0;
+                if (!probe && !configure) return 0;
                 child.WaitForExit();
                 return child.ExitCode;
             }

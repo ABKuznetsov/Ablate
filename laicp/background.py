@@ -36,7 +36,7 @@ def _count_windows(a, centres, channel):
         dwell = dwells.get(channel) if isinstance(dwells, dict) else None
         if not positive(dwell):
             return {}, "неизвестно время накопления канала"
-        values = trace["channels"][channel][lo:hi+1]
+        values = blanks.readings(item, trace, channel)[1] if blank else trace["channels"][channel][lo:hi+1]
         counts = 0
         for value in values:
             pulses = value*dwell
@@ -157,7 +157,7 @@ def robust_nodes(a, centres, channel):
         if t in windows or channel not in a.trace(i)["channels"]:
             continue
         raw = a.trace(i)["channels"][channel]
-        values = (raw[blanks.cut(item, a.trace(i))] if blank else
+        values = (blanks.readings(item, a.trace(i), channel)[1] if blank else
                   processed_window(raw, item, channel, "bg", a.local_stats(i)[channel]["replaced_indices"]))
         level, n, uncertainty, sample = _window_level(values, "mean" if blank else item.get("background", "mean"))
         if sample:

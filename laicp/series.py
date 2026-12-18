@@ -128,6 +128,8 @@ def _validate_extensions(trace, extensions):
 
 
 def validate(raw, settings):
+    from . import gases
+    gases.validate(settings)
     items = settings["items"]
     cal = settings["cal"]
     require(type(cal.get("comparison_only", False)) is bool, "Проверьте режим выбора эталонов.")
@@ -227,6 +229,12 @@ def validate(raw, settings):
                         and 0 <= pair[0] < pair[1] < len(t))
         if "extensions" in s:
             _validate_extensions(raw["traces"][s["trace"]], s["extensions"])
+        if "blank_masks" in s:
+            from .blanks import selection
+            from .masks import validate_masks
+            require(s.get("role") == "blank", "Исключения фона допустимы только для бланка.")
+            tr = raw["traces"][s["trace"]]
+            validate_masks(selection(s, tr), tr["channels"])
         if "masks" in s:
             from .masks import validate_masks
             validate_masks(s, raw["traces"][s["trace"]]["channels"])
@@ -295,8 +303,12 @@ def validate(raw, settings):
                 and len(set(is_ids)) == len(is_ids), "Проверьте выбор ВС для измерения.")
 
 
-def suggest(trace, *, strict=False):
-    """Vote on the pulse per acquisition. Use native indices, never display samples."""
+def suggest(trace, *, strict=False, limit_spot=False):
+    """Use adaptive boundaries for explicit Auto, keep legacy import defaults."""
+    if strict or limit_spot:
+        from .auto_intervals import detect
+        return detect(trace, limit_spot=limit_spot)
+
     t = trace["time"]
     n = len(t)
     k = max(2, min(n // 10, max(5, n // 20)))
@@ -334,8 +346,6 @@ def suggest(trace, *, strict=False):
                 runs.append((start, j-1))
             start = j + 1
     if not runs:
-        if strict:
-            return None
         # The legacy constructor for synthetic and already integrated traces
         # requires complete windows. The explicit Auto command never uses these.
         return [0, k - 1], [min(n - 2, max(k, n // 4)), n - 1]
@@ -366,7 +376,7 @@ def set_intervals(item, bg, signal, *, auto=False):
     item.update(bg=list(bg), signal=list(signal), auto=auto or bool(item.get("unmarked")))
 
 
-def make_series(traces, kind="spot", laser=None, speed=None, demo=False, *, background="local", auto_mark=True):
+def make_series(traces, kind="spot", laser=None, speed=None, demo=False, *, background="local", auto_mark=True, gases=None):
     require(traces, "Для импорта нужно хотя бы одно измерение.")
     raw = {"traces": traces, "demo": demo}
     validate_raw(raw)
@@ -399,6 +409,8 @@ def make_series(traces, kind="spot", laser=None, speed=None, demo=False, *, back
                           background="mean", despike=False, despike_threshold=DEFAULT_DESPIKE_THRESHOLD,
                           periods=0, included=True,
                           laser=laser, speed=speed, internal_ppm=None, auto=True))
+        if role == "blank":
+            items[-1]["blank_anchor"] = True
         if pending:
             items[-1].update(unmarked=True, included=False)
         elif not auto_mark and role == "blank":
@@ -407,6 +419,8 @@ def make_series(traces, kind="spot", laser=None, speed=None, demo=False, *, back
     title = next(iter(stems)) if len(stems) == 1 else "Новая серия"
     settings = dict(name=traces[0]["name"] if len(traces) == 1 else (title[:160] or "Новая серия"),
                     items=items, cal=dict(standard=None, internal="", ppm={}))
+    from .gases import store as store_gases
+    store_gases(settings, gases)
     if not demo and background != "local":
         settings["drift"] = dict(background=background)
     if demo:

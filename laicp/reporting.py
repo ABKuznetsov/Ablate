@@ -92,6 +92,10 @@ def _method_rows(a, result_label, unit):
     if not ids:
         yield "Ограничение", "Нет включённых измерений."
         return
+    from . import gases
+    for key, (gas_name, _) in gases.FIELDS.items():
+        if value := a.settings.get("gases", {}).get(key):
+            yield gas_name, gases.display(value)
     yield "Прибор по файлам", _names(t.get("metadata", {}).get("instrument") for t in traces)
     steps = [(t["time"][-1] - t["time"][0]) / (len(t["time"]) - 1) for t in traces]
     yield "Средний шаг записи", _range(steps, "с")
@@ -123,7 +127,7 @@ def _method_rows(a, result_label, unit):
         masked = 0
         for i in signals:
             s = a.items[i]
-            masked += len(s.get("masks", []))
+            masked += len(s.get("masks", [])) + len(s.get("blank_masks", []))
             for c in a.trace(i)["channels"]:
                 stages = active_stages(s, c)
                 if "despike" in stages:
@@ -263,7 +267,7 @@ def journal(a):
                    mark["version"], mark["sha256"]]
         for c, method in local_channels(item).items():
             yield ["Локальный фон", i+1, item["name"], c, method]
-        for mask in item.get("masks", []):
+        for mask in item.get("blank_masks" if item.get("role") == "blank" else "masks", []):
             yield ["Маска", i+1, item["name"], ", ".join(mask["channels"]) or "Все",
                    f"Индексы от нуля {mask['start']}–{mask['end']}. {mask.get('note', '')}".strip()]
         for c, snapshot in item.get("extensions", {}).items():

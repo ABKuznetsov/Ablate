@@ -4,13 +4,13 @@ from pathlib import Path
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer
 from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QFileDialog, QLineEdit, QListWidget, QListWidgetItem, QTableView
 
-from . import extensions, folders, sci_analysis, sci_contracts
+from . import extensions, folders, sci_analysis, sci_contracts, gases
 from .columns import columns
 from .controls import button, combo, label, lay, row, shown
 from .core_dialog import _WORKER
 from .dialogs import Dialog
 from .language import tr
-from .notation import isotope, species, channels, plain
+from .notation import isotope, species, channels, plain, ion_hint, isotope_hint
 from .panels import split
 
 
@@ -68,6 +68,7 @@ class AnalysisPlugin(Dialog):
         for key in keys:
             item = QListWidgetItem(isotope(key), self.keys)
             item.setData(Qt.UserRole, key)
+            item.setToolTip(isotope_hint(key, getattr(owner, "ui_language", "ru")))
             item.setCheckState(Qt.Unchecked if key in owner.hidden else Qt.Checked)
         left.addWidget(self.keys, 1)
         left.addWidget(row(button("Все", lambda: self.select(Qt.Checked)),
@@ -86,7 +87,16 @@ class AnalysisPlugin(Dialog):
             self.count = label("", "sub")
             right = lay(vertical=True)
             right.addWidget(row(self.search, self.kind, self.with_monitor, self.count))
+            gas_options = gases.filters(self.a.settings)
+            self.gas = None
+            if gas_options:
+                self.gas = combo({"": tr("Все ионы"), **gas_options})
+                self.gas.currentIndexChanged.connect(self.filter_rows)
+                right.addWidget(row(tr("Газы серии"), self.gas,
+                                    label(tr("Фильтр по элементу в формуле иона"), "sub"), None))
             right.addWidget(self.grid, 1)
+            self.ion_info = label("", "teal", True)
+            right.addWidget(self.ion_info)
             self.kind.currentIndexChanged.connect(self.filter_rows)
             self.search.textChanged.connect(self.filter_rows)
             self.with_monitor.toggled.connect(self.filter_rows)
@@ -118,6 +128,7 @@ class AnalysisPlugin(Dialog):
         self.save.setEnabled(False)
         if self.method == "overlap":
             self.count.clear()
+            self.ion_info.clear()
             self.save.setToolTip(tr("Экспортирует все строки расчёта независимо от фильтра."))
         self.note.setToolTip("")
         self.note.setText(tr("Только обозначения изотопов") if self.method == "overlap"
@@ -159,6 +170,7 @@ class AnalysisPlugin(Dialog):
             self.note.setText(tr("Предварительные результаты") + "  ·  " + tr("Строк") +
                               f"  {self.model.rowCount()}   " + " · ".join(notes)[:360])
             if self.method == "overlap":
+                self.grid.selectionModel().currentRowChanged.connect(self.show_ion)
                 self.filter_rows()
                 self.note.setText(tr("Совпадение по номинальному m/z не доказывает помеху. Выберите строку для проверки вклада.")
                                   if self.proposal.result else tr("Для выбранных каналов в справочнике совпадений нет."))
@@ -175,6 +187,7 @@ class AnalysisPlugin(Dialog):
             return
         word = plain(self.search.text().strip()).casefold()
         kind = self.kind.currentData()
+        element = self.gas.currentData() if self.gas is not None else ""
         selected = {self.keys.item(i).data(Qt.UserRole) for i in range(self.keys.count())
                     if self.keys.item(i).checkState() == Qt.Checked}
         matches = []
@@ -183,6 +196,7 @@ class AnalysisPlugin(Dialog):
                              plain(species(risk["species"])), plain(isotope(risk["channel"])),
                              isotope(risk["channel"]).translate(str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹","0123456789"))))
             show = (word in text.casefold() and (not kind or kind == risk["kind"])
+                    and gases.matches(risk["species"], element)
                     and (not self.with_monitor.isChecked() or risk["monitor"] in selected))
             self.grid.setRowHidden(i, not show)
             if show:
@@ -191,6 +205,16 @@ class AnalysisPlugin(Dialog):
         self.compare.setEnabled(bool(matches))
         if matches and self.grid.currentIndex().row() not in matches:
             self.grid.selectRow(matches[0])
+        self.show_ion()
+
+    def show_ion(self, *_):
+        idx = self.grid.currentIndex()
+        if not self.proposal or not idx.isValid() or self.grid.isRowHidden(idx.row()):
+            self.ion_info.clear()
+            return
+        risk = self.proposal.result[idx.row()]
+        info = ion_hint(risk["species"], getattr(self.owner, "ui_language", "ru"))
+        self.ion_info.setText(isotope(risk["channel"]) + "   ←   " + info)
 
     def authorize_export(self):
         sci_analysis.authorize(self.manager, self.proposal, self.owner.a, "export.csv")

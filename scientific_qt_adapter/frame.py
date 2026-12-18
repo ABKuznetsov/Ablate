@@ -25,7 +25,27 @@ def application_group():
     if not hasattr(app, "_scientific_display_group"):
         from scientific_core.lifecycle import ResourceScope
         scope = ResourceScope()
-        host = resources.ResourceHost.local()
+        # Core caps slots at the detected CPU width. Its default memory grant
+        # is zero, so give the desktop a shared ceiling for transient rasters.
+        limits = resources.Resources(slots=64, memory_bytes=48*1024**2)
+        if hasattr(resources, "LocalTelemetry"):
+            host = resources.ResourceHost.local(limits, policy=resources.Policy(mode="balanced"))
+            # Collect only local process data. One timer for the entire desktop,
+            # outside paintEvent, with no polling while the application is idle.
+            readings = scope.enter(resources.LocalTelemetry())
+            timer = QTimer(app, singleShot=True, interval=1000)
+            timer.timeout.connect(partial(host.sample, readings))
+            scope.on_stop(timer.stop)
+
+            def record(timing):
+                if not scope.closed:
+                    readings.record_frame(timing)
+                    if not timer.isActive():
+                        timer.start()
+
+            app._scientific_display_timing = record
+        else:
+            host = resources.ResourceHost.local(limits)
         app._scientific_display_group = resources.ResourceGroup(host, scope, host.limits)
         app.aboutToQuit.connect(scope.close)
     return app._scientific_display_group
@@ -67,6 +87,8 @@ class FrameBridge(QObject):
         self._last_cpu = self._mode = self._ticket = self._region = None
         self._queued = self._closed = False
         self._visible = widget.isVisible()
+        self._group = resource_group
+        self._motion_cpu = None
         self._pacer = None
         factory = (getattr(resources, "FramePacer", None) if resource_group is None
                    else getattr(resource_group, "frame_pacer", None))
@@ -194,10 +216,16 @@ class FrameBridge(QObject):
         ticket, self._ticket = self._ticket, None
         self._timer.stop()
         self._last_cpu = float(cpu_ms)
+        if self._mode == "motion":
+            self._motion_cpu = self._last_cpu
         self._rendered += 1
         if self._pacer is not None:
             self._pacer.rendered(ticket)
-            self._pacer.complete(ticket, resources.FrameTiming(cpu_ms=self._last_cpu))
+            timing = resources.FrameTiming(cpu_ms=self._last_cpu)
+            self._pacer.complete(ticket, timing)
+            record = getattr(QGuiApplication.instance(), "_scientific_display_timing", None)
+            if record and self._group is not None:
+                record(timing)
         if self._queued:
             self._schedule()
         elif self._pacer is not None and self._mode in ("motion", "overlay"):
@@ -225,6 +253,26 @@ class FrameBridge(QObject):
             self._closed = True
             if self._pacer is not None:
                 self._pacer.close()
+
+    def motion_columns(self, initial=1200):
+        """Use Core's live frame allowance for transient detail only."""
+        if self._closed or not self._pacer or not hasattr(self._group, "frame_budget_ms"):
+            return initial
+        target = 800 / self._pacer.display_hz
+        budget = self._group.frame_budget_ms(target)
+        cost = self._motion_cpu
+        factor = min(1., budget / max(target, cost or 0.))
+        if self._group.pressure:
+            factor = min(factor, .5)
+        return max(initial//4, round(initial*factor))
+
+    def reserve_pixels(self, size):
+        if self._closed or not hasattr(self._group, "reserve") or getattr(self._group, "pressure", None):
+            return None
+        try:
+            return self._group.reserve(resources.Resources(memory_bytes=size))
+        except (ScopeClosed, resources.ResourceBusy, ValueError):
+            return None
 
     def stats(self):
         rates = hz = None

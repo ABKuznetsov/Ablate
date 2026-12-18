@@ -2,7 +2,7 @@
 from functools import lru_cache
 
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QPainterPath, QPen
 
 
 @lru_cache(maxsize=256)
@@ -23,23 +23,25 @@ class PainterRenderer:
         p = self.painter
         p.save()
         try:
-            if plan.fast:
-                p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+            # Motion changes sampling density, never the chosen pen width.
+            x0, x1 = plan.xlim
+            y0, y1 = plan.ylim
+            sx, sy = plan.width/(x1-x0), plan.height/(y1-y0)
+            bottom = self.top + plan.height
             for key, curve in plan.curves.items():
                 color = plan.colors.get(key, "#0072b2")
-                p.setPen(_pen(color, 1.0 if plan.fast else self.weight))
+                p.setPen(_pen(color, self.weight))
                 path = QPainterPath()
                 isolated = []
                 for i, point in enumerate(curve):
                     if point is None:
-                        # Keep a real break. On a thin preview pen a compound
-                        # path is cheaper than thousands of individual strokes.
-                        if self.split and not plan.fast:
+                        # Each run starts with moveTo, even on a compound path.
+                        if self.split:
                             p.drawPath(path)
                             path = QPainterPath()
                         continue
-                    x = self.left + plan.x(point[0])
-                    y = self.top + plan.y(point[1])
+                    x = self.left + (point[0]-x0)*sx
+                    y = bottom - (point[1]-y0)*sy
                     if i == 0 or curve[i-1] is None:
                         path.moveTo(x, y)
                         if i + 1 == len(curve) or curve[i+1] is None:

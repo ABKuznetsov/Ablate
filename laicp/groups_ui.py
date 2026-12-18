@@ -147,6 +147,16 @@ class GroupActions:
         self.hidden = (self.hidden | keys) - visible
         self.finish_toggle()
 
+    def channel_hint(self, key, chip):
+        from .notation import isotope_hint
+        chip.setToolTip(isotope_hint(key, self.ui_language) + "\n" +
+                        tr("Shift / Alt — один канал, повторно — вернуть набор. Правой кнопкой — закрепить."))
+
+    def show_notation(self):
+        from PySide6.QtWidgets import QMessageBox
+        from .notation import notation_guide
+        QMessageBox.information(self, tr("Как читать обозначения"), notation_guide(self.ui_language))
+
     def channel_menu(self, key=None):
         if not self.a.items:
             return
@@ -168,6 +178,8 @@ class GroupActions:
                 _write("channels/groups", self._channel_groups)
             for name in self._channel_groups:
                 remove.addAction(_caption(name), lambda checked=False, k=name: delete(k))
+        menu.addSeparator()
+        menu.addAction(tr("Как читать обозначения"), self.show_notation)
         origin = self.legend_buttons.get(key, self.channels_button) if key else self.channels_button
         menu.exec(origin.mapToGlobal(origin.rect().bottomLeft()))
         menu.deleteLater()

@@ -29,11 +29,12 @@ def _windows(a, i):
     item = a.items[i]
     if item.get("role") == "blank":
         trace = a.trace(i)
-        from .blanks import cut
-        part = cut(item, trace)
-        return part.stop - part.start, 0, {
-            c: dict(bg=fmean(values[part]), bg_sd=stdev(values[part]), mean=None, sd=None, net=None, u_net=None)
-            for c, values in trace["channels"].items()}
+        from .blanks import inspect
+        _, rows = inspect(a, i)
+        counts = {r[1] for r in rows}
+        return counts.pop() if len(counts) == 1 else "По каналам", 0, {
+            c: dict(bg=mean, bg_sd=sd, mean=None, sd=None, net=None, u_net=None, n_bg=n)
+            for c, n, mean, sd, *_ in rows}
 
     nb, ns = (item[k][1] - item[k][0] + 1 for k in ("bg", "signal"))
     original = (_simple(item) and not item.get("local_background")
@@ -71,6 +72,20 @@ def _restriction(a, i, role, j, ic, c):
     if not cal.internal_value(a, i, ic) or not a.references[j].get(ic):
         return "Укажите концентрацию ВС в образце и эталоне."
     return ""
+
+
+def pair_threshold(a, i, c, j, ic, factor, sd):
+    """Single-reading screening threshold for one assigned calibration pair."""
+    restriction = _restriction(a, i, "sample", j, ic, c)
+    if restriction:
+        return None, restriction
+    if not sd:
+        return None, "SD фона равна нулю. Порог по такому фону недостоверен."
+    _, internal = a.paired_rates(i, c, ic)
+    if internal is None or internal <= 0:
+        return None, "Нужны общие отсчёты и положительный чистый сигнал ВС."
+    value = cal.pair_value({"factor": factor}, 3 * sd, internal)
+    return (value, "3 SD") if value else (None, "Порог в ppm вне численного диапазона.")
 
 
 def _ppm(a, i, j, ic, sample, reference, row):
@@ -211,5 +226,5 @@ def detection_table(report):
     for r in report["rows"]:
         yield [r["channel"], r["net"], r["threshold_net"], r["threshold_raw"], r["u_net"],
                r["threshold_ppm"], r["ppm"], r["u_ppm"], r["status"], r["bg"], r["bg_sd"],
-               r["mean"], r["sd"], report["n_bg"], r.get("n_signal", report["n_signal"]), report["name"],
+               r["mean"], r["sd"], r.get("n_bg", report["n_bg"]), r.get("n_signal", report["n_signal"]), report["name"],
                r["reference"], report["internal"]]

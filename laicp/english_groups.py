@@ -28,6 +28,7 @@ EN = {
     "Метки и сохранённые фильтры": "Tags and saved filters",
     "Только избранные измерения": "Favorites only",
     "Каналы ▾": "Channels ▾",
+    "Как читать обозначения": "Reading isotope labels",
     "Группы и закрепление каналов": "Channel groups and pins",
     "Элемент, масса": "Element, mass",
     "Shift / Alt — один канал, повторно — вернуть набор. Правой кнопкой — закрепить.":

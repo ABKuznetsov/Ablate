@@ -3,11 +3,11 @@ import json
 import tkinter as tk
 from tkinter import ttk, simpledialog, messagebox
 
-from . import inspection_data, qa_overview, review, series_results, units
+from . import inspection_data, qa_overview, review, series_results, units, result_columns
 from .export import csv_bytes
 from .language import tr
 from .notation import isotope, channels, shown
-from .result_normalization import describe
+from .result_normalization import describe, pair_columns
 
 
 def table(d, title, rows, note="", *, export=True, details=None, activate=None):
@@ -60,10 +60,13 @@ def table(d, title, rows, note="", *, export=True, details=None, activate=None):
         detail.insert("1.0", text)
         detail.configure(state="disabled")
 
+    win.row_filter = None
     def refresh(*_):
         tree.delete(*tree.get_children())
         term = find.get().strip().casefold()
         for i, values in enumerate(win.display):
+            if win.row_filter and not win.row_filter(i):
+                continue
             if not term or term in "  ".join(values).casefold():
                 tree.insert("", "end", iid=str(i), values=values)
         visible = tree.get_children()
@@ -91,13 +94,15 @@ def table(d, title, rows, note="", *, export=True, details=None, activate=None):
         find.delete(0, "end")
         refresh()
     win.load = load
+    win.refresh = refresh
     find.bind("<KeyRelease>", refresh)
     tree.bind("<<TreeviewSelect>>", update_note)
+    win.activate = activate
     if activate:
         def jump(event):
             row = tree.identify_row(event.y) if event.keysym != "Return" else tree.focus()
-            if row:
-                activate(int(row))
+            if row and win.activate:
+                win.activate(int(row))
         tree.bind("<Double-1>", jump)
         tree.bind("<Return>", jump)
 
@@ -127,9 +132,9 @@ def table(d, title, rows, note="", *, export=True, details=None, activate=None):
     return win
 
 
-def _chooser(win, options, current, on_change):
+def _chooser(win, options, current, on_change, *, parent=None):
     keys = list(options)
-    box = ttk.Combobox(win.tools, values=list(options.values()), state="readonly", width=25)
+    box = ttk.Combobox(parent or win.tools, values=list(options.values()), state="readonly", width=25)
     box.current(keys.index(current))
     box.pack(side="left", padx=6)
     box.bind("<<ComboboxSelected>>", lambda e: on_change(keys[box.current()]))
@@ -144,15 +149,22 @@ def measurement(a, i, unit):
         data.extend([isotope(c), *values] for c, *values in rows)
         return data, [tr("Холостая проба")] * len(rows), [r[0] for r in rows]
     rows = a.results(i)
-    header = ["Канал", "Фон, CPS", "Среднее, CPS", "Чистый, CPS", "SD", "RSD, %", "К ВС",
+    from .calibration import primary
+    ic = primary(a, i)
+    ratio_title = tr("Среднее Aᵢ / Iᵢ") + (" · " + isotope(ic) if ic else "")
+    header = ["Канал", "Фон, CPS", "Среднее, CPS", "Чистый, CPS", ratio_title, "SD", "RSD, %", "Q",
               units.title(unit), "2SE, CPS", "N", "Проверка"]
+    labels, pairs = pair_columns(a, i, rows, unit)
+    if labels:
+        header[8] = tr("Медиана") + ", " + units.title(unit)
+        header.extend(labels)
     data, notes = [header], []
     for c, row in rows.items():
         state = row.get("status", "")
         if review.sample(a, i) and row.get("ppm") is None:
             state = " · ".join(filter(None, (state, review.missing_reason(a, i, c, row))))
-        data.append([isotope(c), *(row.get(k) for k in ("bg", "mean", "net", "sd", "rsd", "ratio")),
-                     units.convert(row.get("ppm"), unit), row.get("two_se"), row.get("n"), tr(state)])
+        data.append([isotope(c), *(row.get(k) for k in ("bg", "mean", "net", "mean_ratio", "sd", "rsd", "ratio")),
+                     units.convert(row.get("ppm"), unit), row.get("two_se"), row.get("n"), tr(state), *pairs.get(c, ())])
         notes.append("\n".join(filter(None, (tr(state), *describe(a, i, c, unit, row)))))
     return data, notes, list(rows)
 
@@ -196,7 +208,7 @@ def _analytics(d, mode, options):
     return win
 
 
-def _quality(d):
+def _quality(d, win=None):
     from .quality import eligible_indices
     from .standard_library import StandardLibrary
     a, t = d.session.analysis, d.text
@@ -211,8 +223,12 @@ def _quality(d):
     def points(j):
         return "\n".join(f"№{p['index']+1}  {p['name']}   {shown(p['value'])}  {p['status']}"
                          for p in groups[j]["points"])
-    win = table(d, "QA/QC", rows, "\n".join(result["warnings"]), details=points)
-    options = ttk.Frame(win, padding=(10, 4))
+    if win is None:
+        win = table(d, "QA/QC", rows, "\n".join(result["warnings"]), details=points)
+    else:
+        win.load(rows, "\n".join(result["warnings"]), points)
+        win.activate = None
+    options = win.quality_controls = ttk.Frame(win, padding=(10, 4))
     options.pack(fill="x")
     entries = list(StandardLibrary().entries())
     ids = eligible_indices(a)
@@ -239,6 +255,201 @@ def _quality(d):
     return win
 
 
+def _choose_standards(win, d, title, labels, field, refresh):
+    t = d.text
+    popup = tk.Toplevel(win)
+    popup.title(title)
+    popup.transient(win)
+    popup.geometry("420x350")
+    popup.bind("<Escape>", lambda e: popup.destroy())
+    box = ttk.Frame(popup, padding=10)
+    box.pack(fill="both", expand=True)
+    bar = ttk.Frame(box)
+    bar.pack(fill="x")
+    listing = tk.Listbox(box, selectmode="multiple", exportselection=False)
+    scroll = ttk.Scrollbar(box, command=listing.yview)
+    listing.configure(yscrollcommand=scroll.set)
+    ttk.Button(bar, text=t("Все", "All"), command=lambda: listing.select_set(0, "end")).pack(side="left")
+    ttk.Button(bar, text=t("Снять все", "Clear"), command=lambda: listing.select_clear(0, "end")).pack(side="left")
+    keys = list(labels)
+    for n, k in enumerate(keys):
+        listing.insert("end", channels(tr(labels[k])))
+        if k in win.filters.get(field, keys):
+            listing.select_set(n)
+    def commit():
+        chosen = [keys[j] for j in listing.curselection()]
+        if not chosen:
+            listing.bell()
+            return
+        if len(chosen) == len(keys):
+            win.filters.pop(field, None)
+        else:
+            win.filters[field] = chosen
+        popup.destroy()
+        refresh(win.view)
+    bottom = ttk.Frame(box)
+    bottom.pack(side="bottom", fill="x", pady=6)
+    ttk.Button(bottom, text=t("Применить", "Apply"), command=commit).pack(side="right")
+    ttk.Button(bottom, text=t("Отмена", "Cancel"), command=popup.destroy).pack(side="right")
+    scroll.pack(side="right", fill="y")
+    listing.pack(fill="both", expand=True)
+    popup.grab_set()
+
+
+def _result_tabs(d, a, i, h, revision, unit, go, key):
+    t = d.text
+    views = {k: tr(v).replace("ppm", tr(units.title(unit))) for k, v in series_results.PRIMARY_VIEWS.items()}
+    views["measurement"] = tr("Выбранное измерение")
+    extras = {k: tr(v) for k, v in series_results.EXTRA_VIEWS.items()}
+    extras["pairs"] = t("Калибровочные пары", "Calibration pairs")
+    start = "measurement" if key == "results" else "ppm"
+    win = table(d, t("Результаты", "Results"), [["№"]], activate=lambda j: None)
+    win.view, win.extras, win.filters = start, {}, {}
+    tabs = win.views = ttk.Notebook(win, height=1)
+    tabs.pack(fill="x", before=win.tools, padx=8)
+    for title in views.values():
+        tabs.add(ttk.Frame(tabs), text=title)
+    tabs.select(list(views).index(start))
+    controls = ttk.Frame(win, padding=(8, 0, 8, 6))
+    controls.pack(fill="x", after=win.tools)
+    more = ttk.Menubutton(controls, text=t("Ещё", "More"))
+    menu = tk.Menu(more, tearoff=False)
+    for k, title in extras.items():
+        menu.add_command(label=title, command=lambda k=k: show(k))
+    more.configure(menu=menu)
+    more.pack(side="right")
+    jump = ttk.Combobox(controls, width=14, state="readonly")
+    positions = {}
+    prompt = t("К изотопу…", "Go to isotope…")
+
+    def goto_channel(_):
+        name = jump.get()
+        if name in positions:
+            widths = [win.tree.column(c, "width") for c in win.tree["columns"]]
+            win.tree.xview_moveto(sum(widths[:positions[name]])/max(1, sum(widths)))
+        jump.set(prompt)
+
+    jump.bind("<<ComboboxSelected>>", goto_channel)
+
+    def choose_columns():
+        view = win.view
+        dialog = tk.Toplevel(win)
+        dialog.transient(win)
+        dialog.title(t("Столбцы для каждого изотопа", "Columns for each isotope"))
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+        box = ttk.Frame(dialog, padding=14)
+        box.pack(fill="both", expand=True)
+        ttk.Label(box, text=t("Добавить к значению", "Show alongside the value")).pack(anchor="w", pady=6)
+        fields = {}
+        for k, (code, ru, en) in result_columns.FIELDS[view].items():
+            fields[k] = tk.BooleanVar(dialog, k in win.extras.get(view, []))
+            ttk.Checkbutton(box, text=code + "   ·   " + t(ru, en), variable=fields[k]).pack(anchor="w", pady=3)
+        ttk.Label(box, text=tr(result_columns.HINT[view]), wraplength=415).pack(anchor="w", pady=8)
+        def apply():
+            win.extras[view] = [k for k, state in fields.items() if state.get()]
+            dialog.destroy()
+            show(view)
+        def clear():
+            for state in fields.values():
+                state.set(False)
+        ttk.Button(box, text=t("Только значения", "Values only"), command=clear).pack(side="left")
+        ttk.Button(box, text=t("Применить", "Apply"), command=apply).pack(side="right")
+        ttk.Button(box, text=t("Отмена", "Cancel"), command=dialog.destroy).pack(side="right", padx=5)
+        dialog.grab_set()
+    metric = win.metric = ttk.Button(controls, command=choose_columns)
+    choices = series_results.filter_choices(a)
+    selectors = {}
+    for field, names, title in (("reference_ids", choices[0], t("Внешние эталоны", "External references")),
+                                ("internal_ids", choices[1], t("Внутренние стандарты", "Internal standards"))):
+        btn = ttk.Button(controls, command=lambda k=field, v=names, name=title: _choose_standards(win,d,name,v,k,show))
+        if not names:
+            btn.state(["disabled"])
+        selectors[field] = btn, names, title
+
+    def explain():
+        from .tk_workbench import _help
+        chosen = win.tree.selection() or win.tree.get_children()
+        if chosen:
+            try:
+                data = inspection_data.run(h, "explanation", revision, index=i, channel=win.keys[int(chosen[0])],
+                                           unit=unit, lang=d.lang)[0]
+                _help(d, data)
+            except ValueError as exc:
+                d.error(exc)
+
+    formula = ttk.Button(controls, text=t("Как рассчитано", "How calculated"), command=explain)
+    name = ttk.Label(controls)
+    def show(view):
+        if a is not d.session.analysis:
+            return d.error(t("Данные изменились. Обновите отчёт.", "Reopen the report on the current data."))
+        opts = {"extras": win.extras.get(view, [])} if view in result_columns.FIELDS else {}
+        if view == "ppm":
+            opts.update(win.filters)
+        if view == "normalized" and "internal_ids" in win.filters:
+            opts["internal_ids"] = win.filters["internal_ids"]
+        if hasattr(win, "quality_controls"):
+            win.quality_controls.destroy()
+            del win.quality_controls
+        try:
+            if view == "measurement":
+                rows, notes, win.keys = measurement(a, i, unit)
+                win.load(rows, t("Двойной щелчок открывает ход расчёта.", "Double-click for calculation details."), notes.__getitem__)
+                win.activate = lambda j: explain()
+                if d.channels.selection() and d.channels.selection()[0] in win.keys:
+                    idx = str(win.keys.index(d.channels.selection()[0]))
+                    win.tree.selection_set(idx)
+                    win.tree.see(idx)
+            elif view == "quality":
+                _quality(d, win)
+            else:
+                data, ids, message, info = series_sheet(a, view, unit, **opts)
+                win.load(data, message, info.__getitem__)
+                win.activate = lambda j: go(ids[j][0]) if ids[j] else None
+        except ValueError as exc:
+            d.error(exc)
+            tabs.select(list(views).index(win.view if win.view in views else "details"))
+            return
+        win.view = view
+        jump.pack_forget()
+        positions.clear()
+        if view in ("net", "normalized", "ppm"):
+            start = 6 if "Внешний эталон" in win.rows[0] else 5 if view == "normalized" else 4
+            for col in range(start, len(win.rows[0])-1):
+                positions.setdefault(isotope(win.rows[0][col].split(",")[0]), col)
+            if positions:
+                jump.configure(values=list(positions))
+                jump.set(prompt)
+                jump.pack(side="right", padx=4)
+        for widget in (metric, formula, name, *(b for b, _, _ in selectors.values())):
+            widget.pack_forget()
+        if opts:
+            metric.configure(text=result_columns.caption(view, win.extras.get(view, []), d.lang))
+            metric.pack(side="left", padx=4)
+        if view == "measurement" or view in extras:
+            name.configure(text=extras.get(view, a.items[i]["name"]))
+            name.pack(side="left", padx=4)
+        if view == "measurement":
+            formula.pack(side="left", padx=5)
+        for field, (btn, names, title) in selectors.items():
+            if view == "ppm" or (view == "normalized" and field == "internal_ids"):
+                selected = win.filters.get(field)
+                label = (t("Все", "All") if names else "—") if not selected else f"{len(selected)} / {len(names)}"
+                if selected and len(selected)==1:
+                    label = channels(tr(names[selected[0]]))[:25]
+                btn.configure(text=title + " · " + label + " ▾")
+                btn.pack(side="left", padx=4)
+
+    def switch(event):
+        key = list(views)[tabs.index("current")]
+        if key != win.view:
+            show(key)
+    tabs.bind("<<NotebookTabChanged>>", switch)
+    tabs.bind("<Button-1>", lambda e: switch(e) if win.view in extras and
+              tabs.identify(e.x,e.y) and tabs.index("@%s,%s"%(e.x,e.y))==tabs.index("current") else None)
+    show(start)
+    return win
+
+
 def report(d, key):
     t, i, a, h = d.text, d.index, d.session.analysis, d.session.history
     unit = d.unit.get()
@@ -251,43 +462,8 @@ def report(d, key):
         select_measurement(d, index)
         d.root.lift()
 
-    if key == "results":
-        rows, notes, keys = measurement(a, i, unit)
-        def calculation(j):
-            try:
-                data = inspection_data.run(h, "calculation", revision, index=i, channel=keys[j], unit=unit)[0]
-                return table(d, isotope(keys[j]), [[t("Параметр", "Parameter"), t("Значение", "Value"),
-                                                   t("Единица", "Unit")], *data["rows"]], notes[j])
-            except ValueError as exc:
-                return d.error(exc)
-        win = table(d, a.items[i]["name"], rows, t("Двойной щелчок открывает ход расчёта.",
-                                                    "Double-click for calculation details."),
-                    details=notes.__getitem__, activate=calculation)
-        if d.channels.selection():
-            c = d.channels.selection()[0]
-            if c in keys:
-                win.tree.selection_set(str(keys.index(c)))
-                win.tree.see(str(keys.index(c)))
-        return win
-    if key == "series":
-        views = {k: tr(v) for k, v in series_results.VIEWS.items() if k != "quality"}
-        views["pairs"] = t("Калибровочные пары", "Calibration pairs")
-        rows, ids, note, notes = series_sheet(a, "ppm", unit)
-        def show(view):
-            nonlocal ids
-            try:
-                data, ids, message, info = series_sheet(a, view, unit)
-                win.load(data, message, info.__getitem__)
-            except ValueError as exc:
-                d.error(exc)
-                chooser.current(list(views).index(win.view))
-                return
-            win.view = view
-        win = table(d, t("Итоговая таблица", "Series results"), rows, note, details=notes.__getitem__,
-                    activate=lambda j: go(ids[j][0]) if ids[j] else None)
-        win.view = "ppm"
-        chooser = _chooser(win, views, "ppm", show)
-        return win
+    if key in ("results", "series"):
+        return _result_tabs(d, a, i, h, revision, unit, go, key)
     if key == "overview":
         data = inspection_data.run(h, "overview", revision, unit=unit)[0]
         rows = [["№", "Измерение", *map(isotope, data["channels"])]]

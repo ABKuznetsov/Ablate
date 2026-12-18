@@ -1,5 +1,15 @@
 """Translations for the optional interference subtraction preview."""
 EN = {
+    "Газ плазмы": "Plasma gas",
+    "Газ-носитель": "Carrier gas",
+    "Импорт проекта Iolite": "Import Iolite project",
+    "Проверьте газы серии.": "Check the gases for this series.",
+    "Газы серии": "Series gases",
+    "Все ионы": "All ions",
+    "Газы всей серии · поиск наложений": "Gases for the entire series · overlap screening",
+    "Фильтр по элементу в формуле иона": "Filter by element in the ion formula",
+    "Газы серии можно указать позже в параметрах измерения. Они нужны для поиска возможных наложений.":
+        "You can specify gases later in measurement settings to screen for possible overlaps.",
     "Вычитание помехи": "Interference subtraction",
     "Возможная помеха": "Possible interference",
     "Из чистого сигнала вычитается чистый сигнал монитора, умноженный на k. Предпросмотр не меняет проект и результаты.":

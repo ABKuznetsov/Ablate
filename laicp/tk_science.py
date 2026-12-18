@@ -183,6 +183,8 @@ class _Guide(tk.Toplevel):
         self.task.current(0)
         self.task.bind("<<ComboboxSelected>>", lambda _: _guard(d, self.refresh))
         ttk.Button(row, text=t("Обновить", "Refresh"), command=lambda: _guard(d, self.refresh)).pack(side="right")
+        from .tk_workbench import _help
+        ttk.Button(row, text=t("Методика расчёта", "Calculation method"), command=lambda: _help(d)).pack(side="right", padx=6)
         self.steps = _table(body, [(t("Этап", "Step"), 240), (t("Проверка", "Check"), 490)], 9)
         self.steps.configure(selectmode="browse")
         self.steps.bind("<<TreeviewSelect>>", lambda _: self.details())
@@ -485,10 +487,24 @@ class _Method(tk.Toplevel):
         proposal = self.proposal
         def compare(row):
             return _guard(self.d, lambda: self.compare(proposal, row))
+        def ion_details(i):
+            from .notation import ion_hint
+            risk = proposal.result[i]
+            return isotope(risk["channel"]) + "   ←   " + ion_hint(risk["species"], self.d.lang)
         self.preview = table(self.d, self.name, rows, note=self.note.get(), export=False,
+                             details=ion_details if self.method == "overlap" else None,
                              activate=compare if self.method == "overlap" else None)
         if self.method == "overlap" and proposal.result:
+            from . import gases
+            from .tk_processing import _Choice
             tree = self.preview.tree
+            options = gases.filters(self.snapshot.settings)
+            if options:
+                preview = self.preview
+                ttk.Label(preview.tools, text=t("Газы серии", "Series gases")).pack(side="left")
+                gas = _Choice(preview.tools, {"": t("Все ионы", "All ions"), **options}, "", 12)
+                preview.row_filter = lambda i: gases.matches(proposal.result[i]["species"], gas.key())
+                gas.bind("<<ComboboxSelected>>", preview.refresh)
             ttk.Button(self.preview.tools, text=t("Вычесть вклад…", "Compare contribution…"),
                        command=lambda: tree.selection() and compare(int(tree.selection()[0]))).pack(side="right")
         for button, right in ((self.commit, "project.apply"), (self.save, "export.csv")):

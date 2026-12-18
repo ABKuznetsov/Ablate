@@ -81,12 +81,13 @@ class _Graph(QWidget):
         super().__init__(parent)
         from .display_options import graph_settings
         self._grid = True
-        self._axis_scale = self._line_width = 1.
+        self._sample_scale = self._axis_scale = self._line_width = 1.
         self._read_options(graph_settings())
 
     def _read_options(self, options):
         self._grid = options.get("grid", self._grid)
         self._line_width = options.get("line_width", self._line_width)
+        self._sample_scale = options.get("sample_scale", self._sample_scale)
         self._axis_scale = options.get("axis_scale", self._axis_scale)
         # Reserve room for large labels without shrinking the default margins.
         self._space = max(1., self._axis_scale)
@@ -107,6 +108,7 @@ class _Graph(QWidget):
         p.drawText(QRectF(center - w / 2, area.bottom() + 1, w, 20 * self._space), _CENTER, text)
 
     def _x_title(self, p, area, title):
+        p.setPen(QColor("#263449"))
         self._axis_font(p, 12, True)
         box = QRectF(area.left(), area.bottom() + 21 * self._space, area.width(), 20 * self._space)
         text = p.fontMetrics().elidedText(_isotope(tr(title)), Qt.TextElideMode.ElideRight, int(box.width()))
@@ -146,6 +148,7 @@ class Plot(_Graph):
         self.destroyed.connect(self._motion.close)
         if budget is not None:
             self.destroyed.connect(resource_group.close)
+        self._strip = self._strip_reservation = None
         self._fast = False
         self._settle = QTimer(self, singleShot=True, interval=130)
         self._settle.timeout.connect(self._finish_motion)
@@ -222,14 +225,6 @@ class Plot(_Graph):
             self._length = bisect_right(x, self._selected["end"]) - self._offset
         elif self._segments:
             windows = None
-        self._top = 31
-        if self._segments:
-            font = self.font()
-            font.setPixelSize(11)
-            font.setWeight(QFont.Weight.DemiBold)
-            metrics = QFontMetrics(font)
-            length = max(metrics.horizontalAdvance(s["name"]) for s in self._segments)
-            self._top = min(155, length) + 22
         if segments and not self._separate:
             self._motion.retain_if_equal(x, series, log)
         else:
@@ -302,6 +297,8 @@ class Plot(_Graph):
                           and self._area.width() > 0
                           and bisect_right(self._x, self._limits[1]) - bisect_left(
                               self._x, self._limits[0]) > self._area.width() * 1.5)
+        if not self._fast or not self._pan:
+            self._release_strip()
         if self._fast:
             self._frames.request("motion")
         else:
@@ -314,6 +311,7 @@ class Plot(_Graph):
 
     def set_graph_settings(self, options):
         super().set_graph_settings(options)
+        self._release_strip()
         self._image = self._layer = self._previous_layer = None
         self._y_title_rect = QRectF()
         self._size_for_axes()
@@ -321,11 +319,32 @@ class Plot(_Graph):
             status, self._pick_status = self._pick_status, None
             self._pick_hint(status)
 
+    def _layout_segment_labels(self):
+        self._label_px = round(11 * self._sample_scale)
+        self._label_pitch = self._label_px + 4
+        font = self.font()
+        font.setPixelSize(self._label_px)
+        font.setWeight(QFont.Weight.DemiBold)
+        names = tuple(seg["name"] for seg in self._segments)
+        key = font.key(), names
+        if key == getattr(self, "_label_key", None):
+            return
+        self._label_key = key
+        self._top = 31
+        self._segment_text = {}
+        if names:
+            metrics = QFontMetrics(font)
+            length = max(map(metrics.horizontalAdvance, names))
+            self._top = min(round(155*self._sample_scale), length) + 22
+            self._segment_text = {name: metrics.elidedText(name, Qt.TextElideMode.ElideRight, self._top-14)
+                                  for name in names}
+
     def _size_for_axes(self):
+        self._layout_segment_labels()
         self._left = round(87 * self._space)
         self._bottom = round(44 * self._space)
         lanes = round(len(self._series) * (22 if self._heatmap else 78) * self._space) if self._separate else 0
-        self.setMinimumWidth(max(230, len(self._segments) * 15 + self._left + 25))
+        self.setMinimumWidth(max(230, len(self._segments) * self._label_pitch + self._left + 25))
         self.setMinimumHeight(self._top + self._bottom + max(125, lanes))
 
     @property
@@ -422,6 +441,7 @@ class Plot(_Graph):
     def hideEvent(self, event):
         self._settle.stop()
         self._previous_layer = None
+        self._release_strip()
         self._motion.close()
         if self._fast:
             self._fast = False
@@ -1142,6 +1162,60 @@ class Plot(_Graph):
                 u = (t-x0)/(x1-x0)
                 yield math.log10(_fit_value(y0, y1, u)) if self._log else y0+(y1-y0)*u
 
+    def _release_strip(self):
+        self._strip = None
+        if self._strip_reservation is not None:
+            self._strip_reservation.close()
+            self._strip_reservation = None
+
+    def _preview_window(self, a, b, width):
+        # Keep a margin on either side while dragging at a constant X scale.
+        # Overlays and axes still follow the actual viewport on every frame.
+        ratio = self.devicePixelRatioF()
+        columns = self._frames.motion_columns()
+        if self._pan and self._renderer is PainterRenderer and self._motion.poll():
+            height = self._area.height()
+            span = b-a
+            if self._strip:
+                start, end, size, data, _, _ = self._strip
+                if (start <= a and b <= end and size == (width, height, ratio)
+                        and math.isclose(end-start, 1.5*span, rel_tol=1e-10)):
+                    return data
+                self._release_strip()
+            cost = math.ceil(width*1.5*ratio)*math.ceil(height*ratio)*4
+            if cost <= _PREVIOUS_LAYER_BYTES:
+                self._strip_reservation = self._frames.reserve_pixels(cost)
+                if self._strip_reservation is not None:
+                    start, end = a-span/4, b+span/4
+                    data = self._motion.window((start, end), width*1.5, ratio, round(columns*1.5))
+                    if data is not None:
+                        self._strip = (start, end, (width, height, ratio), data, None, None)
+                        return data
+                    self._release_strip()
+        return self._motion.window((a, b), width, ratio, columns)
+
+    def _draw_strip(self, p, area, curves, lo, hi):
+        start, end, size, data, key, layer = self._strip
+        style = (lo, hi, self._line_width, tuple(self._colors.get(k) for k in curves))
+        width, height, ratio = size
+        if style != key:
+            # Drop the old pixels before reusing the reservation for a new Y range.
+            self._strip = (start, end, size, data, None, None)
+            del layer
+            layer = QPixmap(math.ceil(width*1.5*ratio), math.ceil(height*ratio))
+            if layer.isNull():
+                self._release_strip()
+                self._stroke_curves(p, curves, area, (lo, hi), True)
+                return
+            layer.setDevicePixelRatio(ratio)
+            layer.fill(Qt.GlobalColor.transparent)
+            with QPainter(layer) as painter:
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                plan = RenderPlan(width*1.5, height, curves, (start, end), (lo, hi), self._colors, fast=True)
+                self._renderer(painter, weight=1.55*self._line_width).render(plan, self._chart)
+            self._strip = (start, end, size, data, style, layer)
+        p.drawPixmap(QPointF(self._px(start), area.top()), layer)
+
     def _prepare_curves(self, *, screen=True):
         """Keep just the current viewport. Compare samples, not list identities.
 
@@ -1161,7 +1235,7 @@ class Plot(_Graph):
         if pixel and not self._separate:
             self._motion.prime(self._x, self._series, self._log)
             if self._fast:
-                preview = self._motion.window((a, b), width, self.devicePixelRatioF())
+                preview = self._preview_window(a, b, width)
                 if preview is not None:
                     self._prepared, self._curve_axis, self._layer = preview, None, None
                     return {k: preview[k][1] for k in self._series}
@@ -1204,7 +1278,12 @@ class Plot(_Graph):
     def _draw_curves(self, p):
         area = self._area
         curves = self._prepare_curves(screen=isinstance(p.device(), QPixmap))
-        ys = [v for _, _, limits in self._prepared.values() for v in limits]
+        if self._strip and isinstance(p.device(), QPixmap) and self._prepared is self._strip[3]:
+            # Extra samples outside the screen must not set the visible Y range.
+            a, b = self._limits
+            ys = [pt[1] for curve in curves.values() for pt in curve if pt and a <= pt[0] <= b]
+        else:
+            ys = [v for _, _, limits in self._prepared.values() for v in limits]
         if not ys:
             if isinstance(p.device(), QPixmap):
                 self._layer = self._previous_layer = None
@@ -1262,21 +1341,21 @@ class Plot(_Graph):
             visible.append((seg, (left+right)/2, ink))
         # Reserve a distinct label for every visible measurement, even when
         # several short acquisitions are adjacent to a long pause.
-        edge = r.left() + 7
+        pitch = self._label_pitch
+        edge = r.left() + pitch/2
         for j, (seg, center, ink) in enumerate(visible):
-            last = r.right() - 7 - (len(visible)-j-1)*15
+            last = r.right() - pitch/2 - (len(visible)-j-1)*pitch
             x = max(edge, min(last, center))
-            edge = x + 15
+            edge = x + pitch
             if abs(center-x) > 1:
                 _line(p, center, r.top()-5, x, r.top()-12, ink, False)
-            self._labels.append((QRectF(x-7.5, 0, 15, r.top()), seg["index"]))
+            self._labels.append((QRectF(x-pitch/2, 0, pitch, r.top()), seg["index"]))
             p.save()
             p.translate(x, r.top()-13)
             p.rotate(-90)
             p.setPen(QColor(ink))
-            _font(p, 11, seg["index"] == self._active)
-            name = p.fontMetrics().elidedText(seg["name"], Qt.TextElideMode.ElideRight, self._top-14)
-            p.drawText(QPointF(0, 4), name)
+            _font(p, self._label_px, seg["index"] == self._active)
+            p.drawText(QPointF(0, round(self._label_px*.35)), self._segment_text[seg["name"]])
             p.restore()
         p.restore()
 
@@ -1366,7 +1445,12 @@ class Plot(_Graph):
         # without stroking every channel again. Snapshots always redraw at 3x.
         screen = isinstance(p.device(), QPixmap)
         p.setClipRect(area)
-        if screen and not self._separate:
+        if screen and self._fast:
+            if self._strip and self._prepared is self._strip[3]:
+                self._draw_strip(p, area, curves, lo, hi)
+            else:
+                self._stroke_curves(p, curves, area, (lo, hi), True)
+        elif screen and not self._separate:
             style = tuple((k, self._colors.get(k)) for k in curves)
             # Compare the actual prepared coordinates (including gaps), never
             # the mutable input arrays. The style tuple also fixes draw order.

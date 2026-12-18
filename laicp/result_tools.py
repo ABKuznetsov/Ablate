@@ -69,6 +69,9 @@ def _single_value(grid, r, c):
         return None
     if c == 0:
         return item.text()
+    numeric = item.data(Qt.UserRole)
+    if type(numeric) in (float, int):
+        return numeric
     try:
         v = float(item.toolTip())
         if isfinite(v):

@@ -1,10 +1,11 @@
 """Review transient positive excursions on native signal readings before masking."""
 import os
+from math import expm1
 from pathlib import Path
 from statistics import median
 from tempfile import NamedTemporaryFile
 
-from . import masks
+from . import masks, blanks
 from .notation import isotope
 
 CHOICES = {
@@ -34,55 +35,141 @@ def preference():
 def remember(mode):
     if mode not in CHOICES:
         raise ValueError("Unknown spike policy")
-    path = _path()
+    _save(_path(), mode)
+
+
+def _save(path, mode):
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, delete=False) as out:
         out.write(mode.encode("ascii"))
     os.replace(out.name, path)
 
 
-def _events(values, lo, hi, dwell):
-    # A single count must not turn a sparse channel into a list of exclusions.
+# (robust noise multiplier, minimum relative height). The two tests
+# are complementary: stable high-count traces and sparse channels differ.
+LEVELS = {"strict": ("Только явные", "Strong only", 8., .5),
+          "normal": ("Обычная", "Normal", 6., .25),
+          "sensitive": ("Повышенная", "High", 4.5, .15)}
+
+
+def sensitivity():
+    try:
+        mode = _path().with_name("spike-level.txt").read_text(encoding="utf-8").strip()
+        if mode in LEVELS:
+            return mode
+    except (OSError, UnicodeError):
+        pass
+    return "normal"
+
+
+def set_sensitivity(mode):
+    if mode not in LEVELS:
+        raise ValueError("Unknown spike sensitivity")
+    _save(_path().with_name("spike-level.txt"), mode)
+
+
+def _quantum(values, dwell):
     if isinstance(dwell, (int, float)) and dwell > 0:
-        quantum = 1.0 / dwell
-    else:
-        # With no dwell metadata even a lone nonzero reading may be one count.
-        quantum = min((v for v in values if v > 0), default=0.) if 0 in values else 0.
-    j = lo + 4
-    while j <= hi - 4:
-        if values[j] <= values[j-1]:
-            j += 1
+        return 1. / dwell
+    if 0 not in values:
+        return 0.
+    # No dwell metadata. A single isolated nonzero count is ambiguous.
+    positives = [v for v in values if v > 0]
+    if not positives:
+        return 0.
+    step = min(positives)
+    if (len(positives) < 6 or max(positives) == step
+            or (len(positives) < len(values)//2 and max(positives) > 3*step)
+            or any(1.98*step <= v <= 2.02*step or 2.97*step <= v <= 3.03*step for v in positives)):
+        return step
+    return 0.
+
+
+def _events(values, lo, hi, dwell, level="normal"):
+    """Detect positive excursions bounded on both sides by ordinary readings.
+
+    Seed at a prominent local maximum, then expand with a lower threshold.
+    Reject the entire candidate if its shoulders never return to the local
+    level or it spans more than four scans. Never clip a broad peak to fit.
+    """
+    _, _, z, relative = LEVELS[level]
+    quantum = _quantum(values, dwell)
+    last = lo - 1
+    for j in range(lo+2, hi-1):
+        peak = values[j]
+        if (j <= last or peak <= values[j-1] or peak < values[j+1]
+                or peak <= quantum*z*z/4):
             continue
-        for end in (j, j+1):
-            if end > hi - 4:
-                break
-            peak = min(values[j:end+1])
-            flank = max(values[j-1], values[end+1], 0.)
-            if peak <= 1.5 * flank or peak <= 10 * quantum:
-                continue
-            sides = values[j-4:j] + values[end+1:end+5]
-            base = median(sides)
-            mad = median(abs(v-base) for v in sides)
-            limit = max(6 * 1.4826 * mad, 1.25 * abs(base), 10 * quantum,
-                        6 * (max(base, 0.) * quantum) ** .5)
-            if peak > base + limit and flank <= base + limit * .6:
-                yield j, end
-                j = end
-                break
-        j += 1
+        if peak <= (1+relative) * max(min(values[max(lo,j-5):j]), min(values[j+1:min(hi+1,j+6)])):
+            continue
+        # Ignore the possible shoulders of the peak in the broad estimate.
+        # Near a boundary still require two real readings on each side.
+        left = values[max(lo,j-14):max(lo+2,j-3)]
+        right = values[min(hi-1,j+4):min(hi+1,j+15)]
+        a, b = median(left), median(right)
+        base = max(a, b, 0.)
+        if peak <= base * (1+relative):
+            continue
+        scatter = 1.4826 * median([abs(v-a) for v in left] + [abs(v-b) for v in right])
+        # Count variance after conversion to CPS, with a nonzero floor at zero.
+        shot = (base*quantum)**.5
+        height = max(relative*base, z*scatter, z*shot+z*z*quantum/4)
+        # Allow greater absolute fluctuations as a multiplicatively noisy
+        # channel rises, without treating a small local median as exact.
+        if base > 0 and scatter > shot:
+            height = max(height, base * expm1(min(1.25, .92*z*scatter/base)))
+        if peak <= base + height:
+            continue
+        # Check the immediate neighbourhood too. A step, a broad inclusion
+        # or a sloping plateau must not be reduced to the highest one or two scans.
+        edge = base + max(.4*relative*base, 2.7*scatter, 2.7*shot+2*quantum)
+        start = end = j
+        while start > lo and values[start-1] > edge and j-start < 4:
+            start -= 1
+        while end < hi and values[end+1] > edge and end-start < 4:
+            end += 1
+        if end-start >= 4 or start-lo < 2 or hi-end < 2 or start <= last:
+            continue
+        sides = values[max(lo,start-4):start] + values[end+1:min(hi+1,end+5)]
+        centre = median(sides)
+        if peak <= centre + max(height*.75, z*1.4826*median(abs(v-centre) for v in sides)):
+            continue
+        if max(values[start:end+1]) != peak:
+            continue
+        last = end
+        yield start, end
 
 
-def proposal(trace, intervals):
+def _segments(trace, lo, hi):
+    times = trace.get("time")
+    if times and hi > lo:
+        dt = median(times[j]-times[j-1] for j in range(lo+1, hi+1))
+        for j in range(lo+1, hi+1):
+            if times[j]-times[j-1] > 4*dt:
+                yield lo, j-1
+                lo = j
+    yield lo, hi
+
+
+def proposal(trace, intervals, level="normal"):
     """Called inside the same Core task that found the integration windows."""
     hits = {}
     if intervals:
-        lo, hi = intervals[1]
+        regions = list(_segments(trace, *intervals[1]))
         dwell = trace.get("metadata", {}).get("dwell_s", {})
         for c, values in trace["channels"].items():
-            for begin, end in _events(values, lo, hi, dwell.get(c) if isinstance(dwell, dict) else None):
-                for j in range(begin, end+1):
-                    hits.setdefault(j, []).append(c)
+            seconds = dwell.get(c) if isinstance(dwell, dict) else None
+            for lo, hi in regions:
+                if hi-lo < 4:
+                    continue
+                for begin, end in _events(values, lo, hi, seconds, level):
+                    for j in range(begin, end+1):
+                        hits.setdefault(j, []).append(c)
     return dict(intervals=intervals, hits=sorted(hits.items()))
+
+
+def mask_key(item):
+    return "blank_masks" if item.get("role") == "blank" else "masks"
 
 
 def candidates(item, hits):
@@ -107,28 +194,61 @@ def describe(i, item, trace, event):
     return (f"№{i+1}  {item['name']}", span, peaks)
 
 
-def decide(settings, raw, found, ask):
+class ReviewRows(list):
+    """One review per command. Check boxes affect this batch only."""
+
+    def __init__(self, items, raw, found):
+        super().__init__()
+        self.unchecked = set()
+        self.windows = []
+        for i, events in found.items():
+            item = items[i]
+            trace = raw["traces"][item["trace"]]
+            for event in events:
+                self.append(describe(i, item, trace, event))
+                first, last = event["start"], event["end"]
+                pair = blanks.bounds(item, trace) if item.get("role") == "blank" else item["signal"]
+                lo = max(pair[0], first-10)
+                hi = min(pair[1], last+10)
+                y = trace["channels"][event["channels"][0]][lo:hi+1]
+                self.windows.append((y, first-lo, last-lo))
+
+    def preview(self, row, width, height):
+        """Raw CPS around the candidate, normalized for a small preview."""
+        y, start, end = self.windows[row]
+        floor, span = min(y), max(y)-min(y)
+        dx = (width-20)/max(len(y)-1, 1)
+        points = [(10+j*dx, height-9-(v-floor)*(height-18)/(span or 1.))
+                  for j, v in enumerate(y)]
+        return points, start, end
+
+
+def decide(settings, raw, found, ask, *, review=False):
     """One decision per command, even when the selection spans the whole series."""
     if not found:
         return True
-    mode = preference()
+    mode = "ask" if review else preference()
     items = settings["items"]
     if mode == "ask":
-        rows = [describe(i, items[i], raw["traces"][items[i]["trace"]], e)
-                for i, events in found.items() for e in events]
+        rows = ReviewRows(items, raw, found)
         mode, persist = ask(rows)
         if mode not in ("all", "channel", "keep"):
             return False
         if persist:
             remember(mode)
+        if rows.unchecked:
+            keep = iter(n not in rows.unchecked for n in range(len(rows)))
+            found = {i: [e for e in events if next(keep)] for i, events in found.items()}
     if mode == "keep":
         return True
     for i, events in found.items():
         item = items[i]
-        exclusions = list(item.get("masks", []))
+        key = mask_key(item)
+        exclusions = list(item.get(key, []))
         for event in events:
             keys = event["channels"]
             note = "Auto · " + ", ".join(map(isotope, keys))
             exclusions.append(dict(event, channels=[] if mode == "all" else keys, note=note))
-        item["masks"] = exclusions
+        if events:
+            item[key] = exclusions
     return True

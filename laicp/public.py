@@ -64,13 +64,21 @@ def calculate(payload: bytes, params: dict) -> bytes:
             raise ValueError("В этом проекте нет готовых таблиц Iolite.")
         validate_iolite(tables)
         return tables_xlsx(tables)
-    if op in ("suggest", "suggest_many"):
-        from .auto_spikes import proposal
-        def propose(trace):
-            intervals = suggest(trace, strict=True)
-            return proposal(trace, intervals) if params.get("inspect_spikes") else intervals
+    if op in ("suggest", "suggest_many", "inspect_intervals"):
+        from .auto_spikes import LEVELS, proposal
+        level = params.get("spike_level", "normal")
+        if level not in LEVELS:
+            raise ValueError("Unknown spike sensitivity")
+        if op == "inspect_intervals":
+            return encode([proposal(tr, pair, level)["hits"] for tr, pair in json.loads(payload)])
+        def propose(trace, limit):
+            intervals = suggest(trace, strict=True, limit_spot=limit)
+            return proposal(trace, intervals, level) if params.get("inspect_spikes") else intervals
         data = json.loads(payload)
-        return encode(propose(data) if op == "suggest" else [propose(trace) for trace in data])
+        if op == "suggest":
+            return encode(propose(data, params.get("limit_spot", False)))
+        spots = set(params.get("limit_spots", ()))
+        return encode([propose(trace, i in spots) for i, trace in enumerate(data)])
     if op == "local_background_preview":
         from .analysis import raw_stats
         return encode(raw_stats(json.loads(payload), params["item"]))
@@ -78,6 +86,9 @@ def calculate(payload: bytes, params: dict) -> bytes:
     if op == "comparison_standard":
         from .comparison_standard import calculate as characterise
         return encode(characterise(a, params["selected"]))
+    if op == "element_patterns":
+        from .element_patterns import matrix
+        return encode(matrix(a, params["ids"], params["mode"], params.get("denominator", ""), params.get("pair")))
     if op == "series_sheet":
         from .series_results import sheet
         return encode(sheet(a, params["view"], params.get("options", {})))

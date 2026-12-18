@@ -8,7 +8,7 @@ from . import shell_plugins, units, ui_schema, standards_workflow
 from .review import inclusion_actions
 from .shell import Shell, compose
 from .ui_chart import caption
-from .notation import isotope, plain
+from .notation import isotope
 from .tk_workbench import invoke
 
 
@@ -55,7 +55,7 @@ def _group(parent, d, side="left"):
 
 
 _ICONS = dict(hide_left="◧", folder="▱", save="▣", upload="↥", download="↧", undo="↶", redo="↷",
-              timeline="▥", cal="☷", table="▦", search="⌕", periodic="▤", plugins="♧", settings="⚙",
+              timeline="▥", profile="⌁", cal="☷", table="▦", keyboard="⌨", search="⌕", periodic="▤", plugins="♧", settings="⚙",
               panels="◫", help="?")
 
 
@@ -287,7 +287,13 @@ def _strip(d, parent):
     win.title(t("Каналы", "Channels"))
     win.protocol("WM_DELETE_WINDOW", win.withdraw)
     win.bind("<Escape>", lambda e: win.withdraw())
-    win.geometry("280x480")
+    win.geometry("310x480")
+    def show_notation():
+        from tkinter import messagebox
+        from .notation import notation_guide
+        messagebox.showinfo(t("Как читать обозначения", "Reading isotope labels"), notation_guide(d.lang), parent=win)
+    ttk.Button(win, text=t("Как читать обозначения", "Reading isotope labels"), command=show_notation).pack(
+        side="bottom", fill="x", padx=5, pady=5)
     d.channels = d.tree(win, t("Каналы · Ctrl / Shift", "Channels · Ctrl / Shift"), "extended")
     d.channels.bind("<<TreeviewSelect>>", lambda e: (chips(d), d.redraw()))
     d.channel_filter = tk.StringVar(row)
@@ -315,17 +321,37 @@ def _strip(d, parent):
                 d.channels.selection_toggle(k)
             d.channels.focus(k)
     d.strip.bind("<Button-1>", select)
+    # Restore the previous status only if no other command has replaced the hint.
+    previous = current = None
+    def hover(event):
+        nonlocal previous, current
+        from .notation import isotope_hint
+        tag = d.strip.gettags("current") if event.type == tk.EventType.Motion else ()
+        if current and d.status.get() != current:
+            previous = current = None
+        if tag and tag[0] in d.colors:
+            if current is None:
+                previous = d.status.get()
+            current = isotope_hint(tag[0], d.lang)
+            if d.status.get() != current:
+                d.status.set(current)
+        elif current is not None:
+            d.status.set(previous)
+            previous = current = None
+    d.strip.bind("<Motion>", hover)
+    d.strip.bind("<Leave>", hover)
 
 
 def chips(d):
     p, canvas, face = d.palette, d.strip, d.strip_font
     canvas.delete("all")
-    filt = plain(d.channel_filter.get().strip()).casefold()
+    from .groups import channel_matches
+    filt = d.channel_filter.get().strip()
     selected = set(d.channels.selection())
     ids = d.channels.get_children()
     left = 2
     for key in ids:
-        if filt and filt not in key.casefold() and filt not in isotope(key).casefold():
+        if filt and not channel_matches(key, filt):
             continue
         color = d.colors[key] if key in selected else p["base"]
         r, g, b = canvas.winfo_rgb(color)
@@ -472,6 +498,28 @@ def _interval_buttons(d, spec):
                 menu.add_command(label=d.text(ru, en), command=lambda key=op: d.edit(key))
             from . import auto_spikes
             menu.add_separator()
+            limit = tk.BooleanVar(menu, d.session.limit_spots)
+            menu.configure(postcommand=lambda: limit.set(d.session.limit_spots))
+            menu.add_checkbutton(label=d.text("Точки · до смены состава", "Spots · stop at composition change"),
+                                 variable=limit, command=lambda: setattr(d.session, "limit_spots", limit.get()))
+            review = tk.Menu(menu, tearoff=False)
+            menu.add_cascade(label=d.text("Проверить выбросы в заданных границах", "Review spikes in existing intervals"),
+                             menu=review)
+            for op, ru, en in (("current", "Текущее измерение", "Current measurement"),
+                               ("selected", "Выделенные в дереве", "Selected measurements"),
+                               ("all", "Вся серия", "Entire series")):
+                review.add_command(label=d.text(ru, en), command=lambda key=op: d.review_spikes(key))
+            levels = tk.Menu(menu, tearoff=False)
+            menu.add_cascade(label=d.text("Чувствительность к выбросам", "Spike sensitivity"), menu=levels)
+            level = tk.StringVar(menu, auto_spikes.sensitivity())
+            levels.configure(postcommand=lambda: level.set(auto_spikes.sensitivity()))
+            def set_level():
+                try:
+                    auto_spikes.set_sensitivity(level.get())
+                except OSError as exc:
+                    d.error(exc)
+            for key, titles in auto_spikes.LEVELS.items():
+                levels.add_radiobutton(label=d.text(*titles[:2]), value=key, variable=level, command=set_level)
             policy = tk.Menu(menu, tearoff=False)
             menu.add_cascade(label=d.text("Выбросы сигнала", "Signal spikes"), menu=policy)
             choice = tk.StringVar(menu, auto_spikes.preference())

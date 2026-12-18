@@ -44,7 +44,7 @@ def _read():
 
     unit = cfg.get("display", "concentration", fallback="ppm")
     theme = cfg.get("appearance", "tkTheme", fallback="system")
-    return dict(text=scale("text"), buttons=scale("buttons"),
+    return dict(text=scale("text"), buttons=scale("buttons"), tables=scale("tables"),
                 unit=unit if unit in units.UNITS else "ppm",
                 theme=theme if theme in _THEMES else "system",
                 language=cfg.get("appearance", "language", fallback="ru"))
@@ -181,10 +181,13 @@ def _style(d, prefs):
     style.configure("Head.TLabel", foreground=accent, font=(default.actual("family"), size+1, "bold"))
     style.configure("Muted.TLabel", foreground=muted)
     style.configure("Bar.TLabel", background=accent, foreground=strong, padding=(12, 8))
-    style.configure("Treeview", background=base, fieldbackground=base, foreground=text,
-                    rowheight=max(round(27*scale), default.metrics("linespace")+8))
+    table_size = round(size * prefs.get("tables", 100)/100)
+    table_font = (default.actual("family"), table_size)
+    height = font.Font(root=root, font=table_font).metrics("linespace")
+    style.configure("Treeview", font=table_font, background=base, fieldbackground=base, foreground=text,
+                    rowheight=max(round(27*scale), height+8))
     style.map("Treeview", background=[("selected", selected)], foreground=[("selected", text)])
-    style.configure("Treeview.Heading", foreground=text, background=panel, padding=(4, 5))
+    style.configure("Treeview.Heading", font=(*table_font, "bold"), foreground=text, background=panel, padding=(4, 5))
     style.map("Treeview.Heading", background=[("active", hover)])
     style.configure("TNotebook.Tab", padding=padding)
     style.map("TNotebook.Tab", background=[("selected", selected), ("active", hover), ("!selected", panel)],
@@ -289,15 +292,16 @@ class _Settings(tk.Toplevel):
         add(4, "text", t("Размер шрифта", "Font size"), sizes, prefs["text"])
         add(5, "buttons", t("Размер кнопок", "Button size"), sizes, prefs["buttons"])
         labels = {key: t(name, {"wt": "wt. %", "gt": "g/t"}.get(key, name)) for key, name in units.UNITS.items()}
-        add(6, "unit", t("Концентрации", "Concentrations"), labels, d.unit.get())
+        add(6, "tables", t("Шрифт таблиц", "Table font size"), sizes, prefs["tables"])
+        add(7, "unit", t("Концентрации", "Concentrations"), labels, d.unit.get())
         note = t("Язык и оболочка изменятся при следующем запуске. Дополнительные оболочки и русский язык "
                  "включаются в Центре плагинов.",
                  "Language and shell changes take effect on next launch. Enable other shells and Russian "
                  "in the Plugin Center.")
         ttk.Label(body, text=note, style="Muted.TLabel", wraplength=420, justify="left").grid(
-            row=7, columnspan=2, sticky="w", pady=(10, 14))
+            row=8, columnspan=2, sticky="w", pady=(10, 14))
         bottom = ttk.Frame(body)
-        bottom.grid(row=8, columnspan=2, sticky="ew")
+        bottom.grid(row=9, columnspan=2, sticky="ew")
         ttk.Button(bottom, text=t("Отмена", "Cancel"), command=self.destroy).pack(side="right")
         ttk.Button(bottom, text=t("Сохранить", "Save"), command=self.save, style="Open.TButton").pack(
             side="right", padx=8)
@@ -305,7 +309,7 @@ class _Settings(tk.Toplevel):
         self.grab_set()
 
     def reset(self):
-        for key in ("text", "buttons"):
+        for key in ("text", "buttons", "tables"):
             box, keys = self.inputs[key]
             box.current(keys.index(100))
 
@@ -313,7 +317,7 @@ class _Settings(tk.Toplevel):
         values = {key: keys[box.current()] for key, (box, keys) in self.inputs.items()}
         lang = values.pop("language")
         shell = values.pop("shell")
-        prefs = dict(unit=values["unit"], text=values["text"], buttons=values["buttons"], tkTheme=values["theme"])
+        prefs = dict(unit=values["unit"], text=values["text"], buttons=values["buttons"], tables=values["tables"], tkTheme=values["theme"])
         if self.saved_language != lang:
             if lang not in _languages():
                 messagebox.showerror(self.title(), self.d.text("Проверьте разрешения языка.",

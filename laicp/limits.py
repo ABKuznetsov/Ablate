@@ -111,8 +111,8 @@ def table(a, unit="ppm"):
             status, reporting, value = _status(a, i, channel, role, result, internal, rule)
             raw = a.trace(i)["channels"].get(channel)
             # Same screening statistic as detection_report, before any processing.
-            from .blanks import cut
-            screen = None if raw is None else 3 * stdev(raw[cut(item, a.trace(i))] if role == "blank" else raw[start:end+1])
+            from .blanks import readings
+            screen = None if raw is None else 3 * stdev(readings(item, a.trace(i), channel)[1] if role == "blank" else raw[start:end+1])
             if role != "blank" and result and result["bg"] is None:
                 screen = None
                 if role == "sample" and item.get("included", True) and channel not in internal:

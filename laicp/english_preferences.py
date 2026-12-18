@@ -151,6 +151,9 @@ EN = {
     "Оболочка недоступна. Проверьте плагин и его разрешения.": "Shell unavailable. Check the plugin and its permissions.",
     "Выбор вступит в силу при следующем запуске. Другие оболочки можно установить и включить в Центре плагинов.":
         "Your choice takes effect the next time you start Ablate. Install and enable other shells in the Plugin Center.",
+    "Шрифт таблиц": "Table font size",
+    "Размер подписей образцов в серии": "Sample label size above series",
+    "К изотопу…": "Go to isotope…",
     "Размер шрифта": "Font size",
     "Кнопки и значки": "Buttons and icons",
     "Вернуть 100 %": "Reset to 100%",

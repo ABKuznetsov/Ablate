@@ -123,6 +123,7 @@ def move(session, indices, destination):
             continue
         if row.get("role") == "blank":
             row.pop("blank_range", None)
+            row.pop("blank_masks", None)
             row.pop("blank_anchor", None)
             if row.pop("whole_trace", False):
                 row.update(unmarked=True, included=False, auto=True, bg=[], signal=[])
@@ -136,7 +137,9 @@ def move(session, indices, destination):
             if row.get("unmarked"):
                 set_intervals(row, [0, 1], [2, 3], auto=True)
                 row["whole_trace"] = True
-            row.update(role="blank", periods=0)
+            row.update(role="blank", periods=0, blank_anchor=True)
+            if row.get("masks"):
+                row["blank_masks"] = row.pop("masks")
         elif standard:
             row["role"] = "reference"
         else:

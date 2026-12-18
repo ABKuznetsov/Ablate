@@ -512,7 +512,7 @@ class Preferences(Dialog):
         self.from_center = isinstance(parent, PluginCenter)
         self.setWindowTitle("Настройки Ablate")
         self.setSizeGripEnabled(True)
-        self._saved_scales = tuple(owner.ui_scales)
+        self._saved_scales = (*owner.ui_scales, getattr(owner, "table_scale", 100))
         self._saved_language = owner.ui_language
         self._preview_scales = self._saved_scales
         self._preview_language = self._saved_language
@@ -627,10 +627,11 @@ class Preferences(Dialog):
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(10)
         grid.setColumnStretch(1, 1)
-        self.text_scale, self.button_scale = QSpinBox(), QSpinBox()
+        self.text_scale, self.button_scale, self.table_scale = QSpinBox(), QSpinBox(), QSpinBox()
         self.sliders = []
         for i, (name, spin) in enumerate((("Размер шрифта", self.text_scale),
-                                           ("Кнопки и значки", self.button_scale))):
+                                           ("Кнопки и значки", self.button_scale),
+                                           ("Шрифт таблиц", self.table_scale))):
             slider = QSlider(Qt.Orientation.Horizontal)
             slider.setAccessibleName(name)
             slider.setRange(appearance.MIN_SCALE, appearance.MAX_SCALE)
@@ -715,20 +716,21 @@ class Preferences(Dialog):
         self.libraries.open()
 
     def _resize_sidebar(self):
-        text, buttons = self._preview_scales
+        text, buttons = self._preview_scales[:2]
         size = round(23 * buttons / 100)
         self.sidebar.setIconSize(QSize(size, size))
         self.side.setMinimumWidth(round(85 * text / 100) + size + 22)
 
     def reset_sizes(self):
-        with QSignalBlocker(self.text_scale), QSignalBlocker(self.button_scale):
+        with QSignalBlocker(self.text_scale), QSignalBlocker(self.button_scale), QSignalBlocker(self.table_scale):
             self.text_scale.setValue(100)
             self.button_scale.setValue(100)
+            self.table_scale.setValue(100)
         self.preview_appearance()
 
     def preview_appearance(self):
         scales = []
-        for spin, slider in zip((self.text_scale, self.button_scale), self.sliders):
+        for spin, slider in zip((self.text_scale, self.button_scale, self.table_scale), self.sliders):
             value = round(spin.value() / appearance.STEP) * appearance.STEP
             with QSignalBlocker(spin), QSignalBlocker(slider):
                 spin.setValue(value)
@@ -739,7 +741,8 @@ class Preferences(Dialog):
     def _apply(self, scales, language):
         if scales != self._preview_scales:
             self._preview_scales = scales
-            self.owner.set_ui_scales(*scales)
+            self.owner.table_scale = scales[2]
+            self.owner.set_ui_scales(*scales[:2])
             self._resize_sidebar()
         if language != self._preview_language:
             self._preview_language = language
@@ -751,7 +754,8 @@ class Preferences(Dialog):
         target = self.shell.currentData()
         changes = (
             (shell_plugins.select, (self._saved_shell,), (target,)),
-            (appearance.save_scales, self._saved_scales, self._preview_scales),
+            (appearance.save_scales, self._saved_scales[:2], self._preview_scales[:2]),
+            (appearance.save_table_scale, self._saved_scales[2:], self._preview_scales[2:]),
             (appearance.save_language, (self._saved_language,), (self._preview_language,)),
         )
         applied = []

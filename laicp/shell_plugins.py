@@ -79,6 +79,37 @@ def select(identifier):
             path.unlink(missing_ok=True)
 
 
+def configure_desktop(qt):
+    """Installer only, in the original user's Sci. No download on normal startup."""
+    try:
+        if not qt:
+            select("tk")
+            return 0
+        from launcher import sci
+        from . import extensions
+        key = "shell-qt"
+        manager = extensions.controller()
+        manager.host.verify(key)
+        if manager.host.details[key].get("shell", {}).get("backend") != "qt":
+            raise ValueError(_UNAVAILABLE)
+        sci.install_qt()
+        manager.configure(key, True, ["ui.shell"], manager.center.policy(key)["settings"])
+        select(key)
+        return 0
+    except Exception:
+        import sys
+        import traceback
+        if sys.stderr:
+            traceback.print_exc()
+        if qt:
+            try:
+                select("tk")
+                return 81
+            except OSError:
+                pass
+        return 82
+
+
 def _language(manager):
     config = configparser.ConfigParser(interpolation=None)
     try:

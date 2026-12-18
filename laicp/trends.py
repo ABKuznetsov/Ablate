@@ -40,9 +40,8 @@ def local_trends(analysis, i, channel) -> dict:
     times = trace["time"]
     values = trace["channels"][channel]
     if item.get("role") == "blank":
-        from .blanks import cut
-        part = cut(item, trace)
-        return {"bg": line(times[part], values[part]), "signal": None}
+        from .blanks import readings
+        return {"bg": line(*readings(item, trace, channel)), "signal": None}
     indices = analysis.stats(i)[channel]["replaced_indices"]
     fits = {}
     for key in ("bg", "signal"):

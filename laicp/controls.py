@@ -114,14 +114,26 @@ def select_rows(grid, rows):
         grid.setCurrentCell(rows[0], 0, QItemSelectionModel.SelectionFlag.NoUpdate)
 
 
+def gas_fields(form, settings):
+    from . import gases
+    boxes = {}
+    for key, (title, _) in gases.FIELDS.items():
+        current = settings.get("gases", {}).get(key, "")
+        boxes[key] = combo(gases.choices(key, tr("Не указан")), current)
+        form.addRow(tr(title), boxes[key])
+    return boxes
+
+
 class ImportOptions(Dialog):
-    def __init__(self, count, parent):
+    def __init__(self, count, parent, *, archive=False):
         super().__init__(parent)
         self.setWindowTitle("Импорт измерений")
         self.setMinimumWidth(420)
         col = lay(self, 18, 12, True)
         col.addWidget(label(f"Новая серия  ·  файлов {count}", "heading"))
-        col.addWidget(label("Первая колонка — время, остальные — каналы в CPS. "
+        self.archive = archive
+        col.addWidget(label("Импорт проекта Iolite" if archive else
+                            "Первая колонка — время, остальные — каналы в CPS. "
                             "Для колонок без единиц принимаются секунды и CPS. "
                             "После импорта выберите фон и сигнал вручную или нажмите «Авто».", "sub", True))
         form = QFormLayout()
@@ -133,17 +145,22 @@ class ImportOptions(Dialog):
         self.background = combo({"local": "Локальный", "robust": "Устойчивый по серии",
                                  "poisson": "Редкий счёт · Пуассон", "series": "Окна одного типа",
                                  "linear": "Линейный по окну"})
-        form.addRow("Модель фона", self.background)
+        if not archive:
+            form.addRow("Модель фона", self.background)
         form.addRow("Частота лазера, Гц", self.laser)
         form.addRow("Скорость, мкм/с", self.speed)
+        self.gas_boxes = gas_fields(form, {})
         col.addLayout(form)
+        col.addWidget(label("Газы серии можно указать позже в параметрах измерения. Они нужны для поиска возможных наложений.", "sub", True))
         col.addWidget(row(None, button("Отмена", self.reject), button("Импортировать", self.accept, "primary")))
 
     def accept(self):
         try:
             self.options = dict(kind=self.kind.currentData(), laser=number(self.laser),
-                                background=self.background.currentData(),
+                                gases={k: box.currentData() for k, box in self.gas_boxes.items()},
                                 speed=number(self.speed) if self.speed.isEnabled() else None)
+            if not self.archive:
+                self.options["background"] = self.background.currentData()
             if any(v is not None and v <= 0 for v in (self.options["speed"], self.options["laser"])):
                 raise ValueError("Частота и скорость должны быть положительными.")
             super().accept()

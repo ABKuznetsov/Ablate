@@ -8,6 +8,7 @@ _GRAPH = {
     "grid": ("Показывать сетку", (True, False)),
     "line_width": ("Толщина линий", (1.0, .75, 1.25, 1.5, 2.0)),
     "axis_scale": ("Размер подписей осей", (1.0, .9, 1.1, 1.25, 1.5)),
+    "sample_scale": ("Размер подписей образцов в серии", (1.0, .75, .9, 1.1, 1.25, 1.5, 1.75, 2.0)),
     "log": ("Шкала Y при импорте", ("auto", "linear", "log")),
 }
 _EXPORT = {
@@ -39,7 +40,7 @@ def export_settings():
 
 
 def _caption(key, value):
-    if key in ("axis_scale", "line_width"):
+    if key in ("axis_scale", "sample_scale", "line_width"):
         return f"{value:.0%}"
     if key == "width":
         return f"{value} мм"

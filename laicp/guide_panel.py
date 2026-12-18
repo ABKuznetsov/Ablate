@@ -55,6 +55,7 @@ class GuidePanel(QWidget):
         layout.addWidget(row(self.heading, None, self.mode))
         layout.addWidget(self.task)
         layout.addWidget(self.summary)
+        layout.addWidget(button("Методика расчёта", lambda: self.owner.help(), "flat"))
         layout.addWidget(self.area, 1)
         self.pending = QTimer(self, singleShot=True)
         self.pending.timeout.connect(self.refresh)

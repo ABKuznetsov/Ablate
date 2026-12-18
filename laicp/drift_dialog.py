@@ -86,7 +86,7 @@ class DriftDialog(Dialog):
             settings.setColumnStretch(col, 1)
             if widget is not self.level:
                 widget.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-                widget.setMinimumContentsLength(15 if widget is self.background else 12)
+                widget.setMinimumContentsLength(13 if widget is self.background else 10)
                 widget.setAccessibleName(title)
                 widget.currentIndexChanged.connect(self._changed)
         self.level.toggled.connect(self._changed)

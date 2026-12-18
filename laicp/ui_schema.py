@@ -37,6 +37,10 @@ _ACTIONS = (
     _action("calibration", "Стандарты…", "Standards…", "cal", short=("Стандарты", "Standards")),
     _action("results", "Результаты измерения…", "Measurement results…", "table", "Ctrl+T",
             short=("Результаты", "Results")),
+    _action("element_patterns", "Анализ по элементам…", "Element plots…", "profile",
+            short=("Анализ", "Analysis")),
+    _action("shortcuts", "Горячие клавиши…", "Keyboard shortcuts…", "keyboard",
+            short=("Горячие клавиши", "Shortcuts"), when="always"),
     _action("search", "Поиск команд…", "Find command…", "search", "Ctrl+Shift+F", when="always", compact=True),
     _action("periodic", "Таблица Менделеева с изотопами", "Periodic table with isotopes", "periodic",
             short=("Элементы", "Elements"), when="always", feature="ui.periodic"),
@@ -77,8 +81,8 @@ _ACTIONS = (
 
 TOOLBAR = (
     dict(id="files", side="left", items=["toggle_sidebar", "open", "save", "import", "export"]),
-    dict(id="analysis", side="left", items=["undo", "redo", "regions", "calibration", "results"]),
-    dict(id="tools", side="right", items=["search", "periodic", "plugins", "settings", "panels", "help"]),
+    dict(id="analysis", side="left", items=["undo", "redo", "regions", "calibration", "results", "element_patterns"]),
+    dict(id="tools", side="right", items=["shortcuts", "periodic", "plugins", "settings", "panels", "help"]),
 )
 REVIEW = ["overview", "protocol", "quality"]
 MENUS = (
@@ -87,7 +91,7 @@ MENUS = (
      ["undo", "redo", "measurement", "processing", "protocol", "quality", "overview", "history",
       "comparison", "profile", "fft", "drift", "integrate_series", "standards_read", "calibration",
       "longerich", "detection", "stability", "bind_standards"]),
-    ("view", "Вид", "View", ["search", "toggle_sidebar", "regions", "results", "series_results", "panels"]),
+    ("view", "Вид", "View", ["search", "shortcuts", "toggle_sidebar", "regions", "results", "element_patterns", "series_results", "panels"]),
     ("export", "Экспорт", "Export", ["xlsx", "origin", "iolite_xlsx", "csv", "profile_csv",
                                   "drift_csv", "pairs_csv", "fft_csv", "figure"]),
     ("plugins", "Плагины", "Plugins", ["plugins"]),
@@ -117,6 +121,17 @@ def definition():
 def label(action, lang, *, short=False):
     key = "short" if short and "short" in action else "label"
     return action[key].get(lang, action[key]["en"])
+
+
+def menu_shortcuts(spec, lang):
+    """Bindings installed by the menu adapter, grouped in display order."""
+    seen = set()
+    for menu in spec["menus"]:
+        for key in menu["items"]:
+            action = spec["actions"][key]
+            if key not in seen and action["shortcut"]:
+                yield label(menu, lang), label(action, lang).rstrip("…"), action["shortcut"]
+                seen.add(key)
 
 
 def availability(session, features=()):

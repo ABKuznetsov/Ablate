@@ -166,6 +166,43 @@ class _Dialog(tk.Toplevel):
         return KINDS if self.d.lang == "ru" else {"spot": "Spot", "profile": "Profile"}
 
 
+def _gas_fields(body, settings, t):
+    from . import gases
+    boxes = {}
+    for key, names in gases.FIELDS.items():
+        row = _line(body)
+        ttk.Label(row, text=t(*names), width=25).pack(side="left")
+        options = gases.choices(key, t("Не указан", "Not specified"))
+        boxes[key] = _Choice(row, options, settings.get("gases", {}).get(key, ""))
+    return boxes
+
+
+def import_gases(d):
+    t = d.text
+    win = tk.Toplevel(d.root)
+    win.title(t("Импорт измерений", "Import measurements"))
+    if d.root.winfo_viewable():
+        win.transient(d.root)
+    body = ttk.Frame(win, padding=16)
+    body.pack(fill="both", expand=True)
+    ttk.Label(body, text=t("Газы серии можно указать позже в параметрах измерения. Они нужны для поиска возможных наложений.",
+                           "You can specify gases later in measurement settings to screen for possible overlaps."),
+              wraplength=410).pack(anchor="w", pady=6)
+    boxes = _gas_fields(body, {}, t)
+    result = {}
+    def submit(*_):
+        result.update({k: box.key() for k, box in boxes.items()})
+        win.destroy()
+    buttons = _line(body)
+    ttk.Button(buttons, text=t("Импортировать", "Import"), command=submit).pack(side="right")
+    ttk.Button(buttons, text=t("Отмена", "Cancel"), command=win.destroy).pack(side="right", padx=8)
+    win.bind("<Escape>", lambda _: win.destroy())
+    win.bind("<Return>", submit)
+    win.grab_set()
+    win.wait_window()
+    return result or None
+
+
 class _Parameters(_Dialog):
     def __init__(self, d):
         t = d.text
@@ -185,6 +222,9 @@ class _Parameters(_Dialog):
         ttk.Label(speed, text=t("Скорость, мкм/с", "Speed, µm/s"), width=25).pack(side="left")
         self.speed = _field(speed, s["speed"])
         self.speed_entry = speed.winfo_children()[-1]
+        ttk.Label(self.body, text=t("Газы всей серии · поиск наложений",
+                                    "Gases for the entire series · overlap screening")).pack(anchor="w", pady=(8, 0))
+        self.gas_boxes = _gas_fields(self.body, self.session.analysis.settings, t)
         self.kind.bind("<<ComboboxSelected>>", self.sync)
         self.sync()
         self.same = tk.BooleanVar(self)
@@ -198,7 +238,7 @@ class _Parameters(_Dialog):
     def apply(self):
         speed = _number(self.speed.get(), True) if self.kind.key() == "profile" else self.item["speed"]
         self.shell.measurement(self.i, self.kind.key(), self.role.key(), _number(self.laser.get(), True),
-                               speed, self.same.get())
+                               speed, self.same.get(), gases={k: box.key() for k, box in self.gas_boxes.items()})
         self.done()
 
 

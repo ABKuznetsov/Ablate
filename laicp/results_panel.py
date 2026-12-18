@@ -3,17 +3,17 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QAbstractTableModel, QEvent, QModelIndex, QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFileDialog,
-                               QStackedWidget, QTableView, QWidget)
+                               QStackedWidget, QTabBar, QTableView, QWidget, QListWidget, QListWidgetItem)
 
-from . import folders, language, notation, units
-from .controls import button, combo, label, lay, row, shown
+from . import folders, language, notation, units, result_columns
+from .controls import Dialog, button, combo, label, lay, row, shown
 from .columns import columns
 from .export import csv_bytes
 from .quality import eligible_indices
 from .result_tools import ResultProxy, ResultTools, copy_rows
-from .series_results import VIEWS, display_rows, marked_rows
+from .series_results import VIEWS, PRIMARY_VIEWS, EXTRA_VIEWS, filter_choices, display_rows, marked_rows
 from .workbook import xlsx
 
 
@@ -86,6 +86,110 @@ class _Grid(QAbstractTableModel):
         return str(val)
 
 
+class _ResultGrid(QTableView):
+    """Keep the two identifiers visible over a horizontally scrolled sheet."""
+
+    def __init__(self):
+        super().__init__()
+        self._pin = False
+        self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.pinned = side = QTableView(self)
+        side.hide()
+        side.setAlternatingRowColors(True)
+        side.setFocusPolicy(Qt.NoFocus)
+        side.setFrameShape(QTableView.NoFrame)
+        side.verticalHeader().hide()
+        side.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        side.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        side.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        side.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        side.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        side.doubleClicked.connect(self.doubleClicked)
+        header = side.horizontalHeader()
+        header.setSectionsClickable(True)
+        header.setMinimumSectionSize(32)
+        header.sectionClicked.connect(self._sort)
+        header.sectionResized.connect(self._resize_main)
+        header.sectionHandleDoubleClicked.connect(self.resizeColumnToContents)
+        self.horizontalHeader().sortIndicatorChanged.connect(self._sort_indicator)
+        self.horizontalHeader().sectionResized.connect(self._resize_side)
+        self.horizontalScrollBar().valueChanged.connect(self._place)
+        self.verticalScrollBar().valueChanged.connect(side.verticalScrollBar().setValue)
+        side.verticalScrollBar().valueChanged.connect(self.verticalScrollBar().setValue)
+        self.viewport().installEventFilter(self)
+
+    def pin_identifiers(self, enabled):
+        side = self.pinned
+        self._pin = False
+        side.hide()
+        side.setModel(self.model() if enabled else None)
+        if not enabled:
+            return
+        side.setSelectionModel(self.selectionModel())
+        for col in range(2, self.model().columnCount()):
+            side.hideColumn(col)
+        for col in (0, 1):
+            side.setColumnWidth(col, self.columnWidth(col))
+        header = self.horizontalHeader()
+        self._sort_indicator(header.sortIndicatorSection(), header.sortIndicatorOrder())
+        # Share drag/double-click persistence with the real header.
+        layout = header._column_layout
+        side.horizontalHeader().viewport().installEventFilter(layout)
+        self._pin = True
+        self._place()
+
+    def _sort_indicator(self, col, order):
+        header = self.pinned.horizontalHeader()
+        header.setSortIndicatorShown(0 <= col < 2)
+        header.setSortIndicator(col, order)
+
+    def _sort(self, col):
+        header = self.horizontalHeader()
+        reverse = header.sortIndicatorSection() == col and header.sortIndicatorOrder() == Qt.AscendingOrder
+        self.sortByColumn(col, Qt.DescendingOrder if reverse else Qt.AscendingOrder)
+
+    def _resize_main(self, col, old, size):
+        if self._pin and col < 2 and self.columnWidth(col) != size:
+            self.setColumnWidth(col, size)
+
+    def _resize_side(self, col, old, size):
+        if self._pin and col < 2:
+            self.pinned.setColumnWidth(col, size)
+            self._place()
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Resize and obj is self.viewport():
+            self._place()
+        return super().eventFilter(obj, event)
+
+    def _place(self, *_):
+        side = self.pinned
+        if not self._pin or not self.horizontalScrollBar().value():
+            side.hide()
+            return
+        rect = self.viewport().geometry()
+        width = self.columnWidth(0) + self.columnWidth(1)
+        if width + 140 > rect.width():
+            side.hide()
+            return
+        height = self.horizontalHeader().height()
+        side.horizontalHeader().setFixedHeight(height)
+        side.verticalHeader().setDefaultSectionSize(self.verticalHeader().defaultSectionSize())
+        side.setGeometry(rect.x(), rect.y()-height, width, rect.height()+height)
+        side.show()
+        side.raise_()
+        side.verticalScrollBar().setValue(self.verticalScrollBar().value())
+
+    def scrollTo(self, index, hint=QAbstractItemView.EnsureVisible):
+        super().scrollTo(index, hint)
+        if self._pin and index.isValid() and index.column() >= 2 and not self.pinned.isHidden():
+            x = self.columnViewportPosition(index.column())
+            if x < self.pinned.width():
+                bar = self.horizontalScrollBar()
+                bar.setValue(bar.value()+x-self.pinned.width())
+
+
 class ResultsPanel(QWidget):
     def __init__(self, owner):
         super().__init__(owner)
@@ -99,7 +203,23 @@ class ResultsPanel(QWidget):
         self.timer = QTimer(self, interval=40)
         self.timer.timeout.connect(self._finish)
         col = lay(self, 0, 8, True)
-        self.views = combo(VIEWS, "ppm")
+        self._extra_view = None
+        self.views = QTabBar()
+        self.views.setDrawBase(False)
+        self.views.setUsesScrollButtons(True)
+        self.views.setExpanding(False)
+        self.tab_keys = list(PRIMARY_VIEWS)
+        for key, title in PRIMARY_VIEWS.items():
+            self.views.setTabData(self.views.addTab(title), key)
+        self.views.setCurrentIndex(self.tab_keys.index("ppm"))
+        self.filters = {}
+        self.external = button("Внешние эталоны", lambda: self.choose("reference_ids"))
+        self.internal = button("Внутренние стандарты", lambda: self.choose("internal_ids"))
+        self.extra_title = label("", "heading")
+        col.addWidget(self.views)
+        self.extras = {}
+        self.metric_box = button("Столбцы…", self.choose_columns, symbol="table")
+        self.metric_box.setProperty("keepText", True)
         self.views.setAccessibleName("Лист результатов")
         self.status = label("", "teal", True)
         self.unit_box = combo(units.UNITS, getattr(owner, "unit", "ppm"))
@@ -109,9 +229,18 @@ class ResultsPanel(QWidget):
         self.review_bg = button("", self.review_background, symbol="warning")
         self.review_bg.setProperty("keepText", True)
         self.review_bg.hide()
-        col.addWidget(row(self.views, self.unit_box, self.status, self.review_bg))
+        self.jump = combo({})
+        self.jump.setAccessibleName("К изотопу…")
+        self.jump.setMinimumContentsLength(12)
+        self.jump.activated.connect(self._jump)
+        self.jump.hide()
+        col.addWidget(row(self.extra_title, self.metric_box, self.unit_box, self.external, self.internal,
+                          None, self.jump))
         self.stack = QStackedWidget()
         col.addWidget(self.stack, 1)
+        footer = row(self.status, self.review_bg)
+        footer.layout().setStretch(0, 1)
+        col.addWidget(footer)
         page = QWidget()
         self.stack.addWidget(page)
         box = lay(page, 0, 7, True)
@@ -124,7 +253,7 @@ class ResultsPanel(QWidget):
         box.addWidget(self.pairs)
         self.hint = label("", "sub", True)
         box.addWidget(self.hint)
-        self.grid = QTableView()
+        self.grid = _ResultGrid()
         self.grid.setAlternatingRowColors(True)
         self.grid.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)
         self.grid.setSortingEnabled(True)
@@ -136,7 +265,6 @@ class ResultsPanel(QWidget):
         self.grid.doubleClicked.connect(self._open)
         box.addWidget(self.grid, 1)
         self.note = label("", "sub", True)
-        box.addWidget(self.note)
         self.group_button = button("Сводка выделенных…", self.group_selected)
         self.group_button.setToolTip("Выделите повторы одного образца. Точки и профили будут рассчитаны отдельно.")
         self.reset = button("Все образцы", self.all_samples)
@@ -145,31 +273,159 @@ class ResultsPanel(QWidget):
         self.excel = button("Excel…", lambda: self.export("xlsx"), "primary", "download")
         self.origin = button("OriginPro…", self.export_origin)
         self.exports = row(self.copy, self.csv, self.origin, self.excel)
-        box.addWidget(row(self.group_button, self.reset, None, self.exports))
+        box.addWidget(row(self.note, self.group_button, self.reset, None, self.exports))
         self.tools = ResultTools(self)
-        col.insertWidget(1, self.tools.bar)
+        self.tools.setup(self.grid.pinned)
+        extra = self.tools.menu.menu()
+        extra.addSeparator()
+        for key, title in EXTRA_VIEWS.items():
+            extra.addAction(title, lambda checked=False, k=key: self.set_view(k))
+        col.insertWidget(2, self.tools.bar)
         self.repeat.toggled.connect(self.refresh)
         self.pairs.toggled.connect(self.refresh)
-        self.views.currentIndexChanged.connect(self.refresh)
+        self.views.currentChanged.connect(self._activate)
+        self.views.tabBarClicked.connect(self._same_tab)
         self.exports.setEnabled(False)
+
+    def _activate(self, _index):
+        self._extra_view = None
+        self.refresh()
+
+    def _same_tab(self, index):
+        if self._extra_view and index == self.views.currentIndex():
+            self._activate(index)
 
     @property
     def view(self):
-        return self.views.currentData()
+        return self._extra_view or self.tab_keys[self.views.currentIndex()]
 
     def attach_details(self, container):
         self.stack.addWidget(container)
-        self.views.addItem("Выбранное измерение", "measurement")
+        self.tab_keys.append("measurement")
+        self.views.setTabData(self.views.addTab("Выбранное измерение"), "measurement")
         if hasattr(self.owner, "table"):
             self.tools.attach(self.owner.table)
 
     def set_view(self, key):
-        i = self.views.findData(key)
-        if i >= 0:
-            self.views.setCurrentIndex(i)
+        if key not in self.tab_keys and key not in EXTRA_VIEWS:
+            return
+        old = self.view
+        self._extra_view = key if key in EXTRA_VIEWS else None
+        with QSignalBlocker(self.views):
+            self.views.setCurrentIndex(self.tab_keys.index("details" if self._extra_view else key))
+        if old != key and not self.views.signalsBlocked():
+            self.refresh()
+
+    def _filters(self, view):
+        choices = filter_choices(self.a)
+        for field, names, widget, title, visible in (
+                ("reference_ids", choices[0], self.external, "Внешние эталоны", view == "ppm"),
+                ("internal_ids", choices[1], self.internal, "Внутренние стандарты", view in ("ppm", "normalized"))):
+            widget.setVisible(visible)
+            widget.setEnabled(bool(names))
+            selected = self.filters.get(field)
+            caption = language.tr("Все") if names else "—"
+            labels = [notation.channels(language.tr(names[k])) for k in (selected or names)]
+            if selected:
+                caption = labels[0] if len(labels) == 1 else f"{len(labels)} / {len(names)}"
+            widget.setText(language.tr(title) + " · " + (caption if len(caption) < 22 else caption[:19] + "…") + " ▾")
+            widget.setToolTip("\n".join(labels))
+
+    def choose(self, field):
+        a = self.a
+        names = filter_choices(a)[int(field == "internal_ids")]
+        dlg = Dialog(self, layout_key="results." + field)
+        dlg.setWindowTitle(language.tr("Внутренние стандарты" if field == "internal_ids" else "Внешние эталоны"))
+        dlg.resize(440, 380)
+        layout = lay(dlg, 12, 9, True)
+        listing = QListWidget()
+        listing.setAlternatingRowColors(True)
+        checks = {}
+        for k, name in names.items():
+            check = checks[k] = QListWidgetItem(notation.channels(language.tr(name)), listing)
+            check.setCheckState(Qt.Checked if k in self.filters.get(field, names) else Qt.Unchecked)
+        def select(state):
+            for check in checks.values():
+                check.setCheckState(state)
+        def selection():
+            return [k for k, check in checks.items() if check.checkState() == Qt.Checked]
+        apply = button("Применить", dlg.accept, "primary")
+        listing.itemChanged.connect(lambda: apply.setEnabled(bool(selection())))
+        layout.addWidget(row(button("Все", lambda: select(Qt.Checked)),
+                             button("Снять все", lambda: select(Qt.Unchecked)), None))
+        layout.addWidget(listing, 1)
+        layout.addWidget(row(None, button("Отмена", dlg.reject), apply))
+        if dlg.exec() and a is self.owner.a and selection():
+            keys = selection()
+            if len(keys) == len(names):
+                self.filters.pop(field, None)
+            else:
+                self.filters[field] = keys
+            self.refresh()
+        dlg.deleteLater()
+
+    def choose_columns(self):
+        view = self.view
+        lang = getattr(self.owner, "ui_language", "ru")
+        tr = language.tr
+        dlg = Dialog(self, layout_key="results.columns." + view)
+        dlg.setWindowTitle(tr("Столбцы для каждого изотопа"))
+        col = lay(dlg, 15, 9, True)
+        col.addWidget(label(tr("Добавить к значению"), "heading"))
+        checks = {}
+        for key, (code, ru, en) in result_columns.FIELDS[view].items():
+            check = checks[key] = QCheckBox(code + "   ·   " + (ru if lang == "ru" else en))
+            check.setChecked(key in self.extras.get(view, []))
+            col.addWidget(check)
+        col.addWidget(label(tr(result_columns.HINT[view]), "sub", True))
+        def clear():
+            for check in checks.values():
+                check.setChecked(False)
+        col.addWidget(row(button("Только значения", clear), None, button("Отмена", dlg.reject),
+                          button("Применить", dlg.accept, "primary")))
+        dlg.setMinimumWidth(420)
+        if dlg.exec():
+            self.extras[view] = [k for k, check in checks.items() if check.isChecked()]
+            self.refresh()
+        dlg.deleteLater()
 
     def show_details(self):
         self.set_view("measurement")
+
+    def _jump(self, n):
+        col = self.jump.itemData(n)
+        model = self.grid.model()
+        if col is None or model is None or not model.rowCount():
+            return
+        row = self.grid.currentIndex().row()
+        idx = model.index(row if row >= 0 else max(0, self.grid.rowAt(0)), col)
+        self.grid.setCurrentIndex(idx)
+        bar = self.grid.horizontalScrollBar()
+        left = self.grid.columnWidth(0)+self.grid.columnWidth(1)
+        if left+140 > self.grid.viewport().width():
+            left = 0
+        bar.setValue(bar.value()+self.grid.columnViewportPosition(col)-left)
+        self.grid.setFocus()
+        self.jump.setCurrentIndex(0)
+
+    def _channel_start(self):
+        headers = self.report["rows"][0]
+        return 6 if "Внешний эталон" in headers else 5 if self.view == "normalized" else 4
+
+    def _navigation(self):
+        wide = self.view in ("ppm", "net", "normalized")
+        self.grid.pin_identifiers(wide)
+        self.jump.clear()
+        if wide:
+            self.jump.addItem(language.tr("К изотопу…"))
+            seen = set()
+            headers = self.report["rows"][0]
+            for col in range(self._channel_start(), len(headers)-1):
+                name = headers[col].split(",")[0]
+                if name not in seen:
+                    seen.add(name)
+                    self.jump.addItem(notation.isotope(name), col)
+        self.jump.setVisible(self.jump.count() > 1)
 
     def target(self, index):
         source = self.grid.model().mapToSource(index)
@@ -177,7 +433,8 @@ class ResultsPanel(QWidget):
         members = self.report["ids"][r]
         headers = self.report["rows"][0]
         channel = None
-        if self.view in ("ppm", "net") and 4 <= c < len(headers)-1:
+        first = self._channel_start()
+        if self.view in ("ppm", "net", "normalized") and first <= c < len(headers)-1:
             channel = headers[c].split(",")[0]
         elif "Канал" in headers:
             channel = self.report["rows"][r+1][headers.index("Канал")]
@@ -200,7 +457,7 @@ class ResultsPanel(QWidget):
         """Store a source row, never a sorted proxy index or a Qt object."""
         proxy = self.grid.model()
         member, channel = self.target(index)
-        return dict(view=self.view, row=proxy.mapToSource(index).row(), column=index.column(),
+        return dict(view=self.view, filters=self.filters.copy(), extras=self.extras.get(self.view, []).copy(), row=proxy.mapToSource(index).row(), column=index.column(),
                     member=member, channel=channel, series=id(self.a.raw),
                     trace=self.a.items[member]["trace"] if member is not None else None,
                     sort=proxy.sortColumn(), descending=proxy.sortOrder() == Qt.DescendingOrder,
@@ -212,7 +469,9 @@ class ResultsPanel(QWidget):
         if not state or state["series"] != id(self.owner.a.raw):
             return
         self._return_cell = None
-        with QSignalBlocker(self.views), QSignalBlocker(self.pairs), QSignalBlocker(self.repeat):
+        with QSignalBlocker(self.views), QSignalBlocker(self.pairs), QSignalBlocker(self.repeat), QSignalBlocker(self.metric_box):
+            self.extras[state["view"]] = state.get("extras", []).copy()
+            self.filters = state.get("filters", {}).copy()
             self.set_view(state["view"])
             self.pairs.setChecked(state["pairs"])
             self.repeat.setChecked(state["repeat"])
@@ -291,6 +550,8 @@ class ResultsPanel(QWidget):
         self.exports.setEnabled(False)
         self.group_button.setEnabled(False)
         old = self.grid.model()
+        self.jump.hide()
+        self.grid.pin_identifiers(False)
         self.grid.setModel(None)
         if old is not None:
             old.deleteLater()
@@ -321,6 +582,7 @@ class ResultsPanel(QWidget):
         if a is not self.a:
             self._clear()
             self.cache.clear()
+            self.filters.clear()
             self.a, self.record, self.indices, self.group = a, None, [], []
         self.status.setText(self.owner.result_label() if a.items else "")
         if a.items and view == "measurement" and hasattr(self.owner, "review"):
@@ -331,6 +593,11 @@ class ResultsPanel(QWidget):
         self.stack.setCurrentIndex(int(view == "measurement"))
         self.qc.setVisible(view == "quality")
         self.pairs.setVisible(view == "details")
+        self._filters(view)
+        self.extra_title.setVisible(bool(self._extra_view))
+        self.extra_title.setText(language.tr(VIEWS[view]) if self._extra_view else "")
+        self.metric_box.setVisible(view in ("ppm", "net", "normalized"))
+        self.unit_box.setVisible(view not in ("net", "normalized"))
         self.group_button.setVisible(view in ("ppm", "net"))
         self.reset.setVisible(view == "summary" and bool(self.group))
         pending = sum(bool(item.get("unmarked")) for item in a.items)
@@ -354,7 +621,16 @@ class ResultsPanel(QWidget):
             self.tools.bind()
             return
         options = {}
-        if view == "quality":
+        if view in ("ppm", "net", "normalized"):
+            if view == "ppm":
+                options.update(self.filters)
+            elif view == "normalized" and "internal_ids" in self.filters:
+                options["internal_ids"] = self.filters["internal_ids"]
+            extras = self.extras.get(view, [])
+            if extras:
+                options["extras"] = extras
+            self.metric_box.setText(result_columns.caption(view, extras, getattr(self.owner, "ui_language", "ru")))
+        elif view == "quality":
             self.pick.setText(f"Выбрано измерений · {len(self.indices)}" if self.indices else "Выбрать измерения…")
             self.card.setText(self.record["name"][:30] if self.record else "Карточка эталона…")
             if not self.indices or not self.record:
@@ -415,12 +691,16 @@ class ResultsPanel(QWidget):
                           note=report["note"].replace("ppm", units.title(unit)))
         self.report, self.checkpoint = report, checkpoint
         hint = language.tr(notation.channels(report["note"]))
-        if report.get("coverage"):
+        if report.get("coverage") and "Внешний эталон" not in report["rows"][0]:
             details = report["coverage"].values()
             total = sum(len(d["required"]) for d in details)
             done = total - sum(len(d["missing"]) for d in details)
             if total:
                 hint = language.tr("Каналов рассчитано") + f"  {done}/{total}   ·   " + hint
+        if self.view == "ppm" and "Внешний эталон" in report["rows"][0]:
+            count = sum(1 for line in report["rows"][1:] if line[4])
+            if not count:
+                hint = language.tr("Нет проб с выбранной парой. Проверьте привязки.") + "  " + hint
         self.hint.setText(hint)
         if len(report["rows"]) < 2:
             self.note.setText("На листе нет данных для экспорта.")
@@ -434,16 +714,21 @@ class ResultsPanel(QWidget):
             old.deleteLater()
         self.grid.resizeColumnsToContents()
         key = self.view
+        if self.view == "ppm" and "Внешний эталон" in report["rows"][0]:
+            key += ".by-pair"
         if key == "details" and self.pairs.isChecked():
             key += ".pairs"
         if key == "quality" and self.repeat.isChecked():
             key += ".repeatability"
+        if self.extras.get(key.split(".")[0]):
+            key += "." + "-".join(self.extras[self.view])
         widths = [min(self.grid.columnWidth(i) + 10, 480) for i in range(model.columnCount())]
         columns(self.grid, "results." + key, widths, measured=True)
         self.note.setText(f"Строк · {model.rowCount()}")
         self.exports.setEnabled(True)
         self.group_button.setEnabled(True)
         self.tools.bind()
+        self._navigation()
         self._restore_ready()
 
     def _current(self):
@@ -469,7 +754,8 @@ class ResultsPanel(QWidget):
         if not self.owner.confirm_export():
             return
         if kind != "copy":
-            dest = folders.last("export") / f"results-{view}.{kind}"
+            tag = "-" + "-".join(self.extras[view]) if self.extras.get(view) else ""
+            dest = folders.last("export") / f"results-{view}{tag}.{kind}"
             name, _ = QFileDialog.getSaveFileName(self, "Сохранить лист", str(dest),
                                                   f"{kind.upper()} (*.{kind})")
             if not name:

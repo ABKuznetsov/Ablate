@@ -3,7 +3,7 @@
 from PySide6.QtWidgets import QCheckBox, QFormLayout, QLineEdit, QMessageBox
 
 from .dialogs import Dialog
-from .controls import button, combo, frame, label, lay, number, row
+from .controls import button, combo, frame, label, lay, number, row, gas_fields
 from .shell import KINDS, ROLES
 
 
@@ -41,6 +41,8 @@ class MeasurementDialog(Dialog):
         self.form.addRow("Роль", self.role)
         self.form.addRow("Частота лазера, Гц", self.laser)
         self.form.addRow("Скорость, мкм/с", self.speed)
+        self.form.addRow(label("Газы всей серии · поиск наложений", "sub"))
+        self.gas_boxes = gas_fields(self.form, analysis.settings)
 
         self.same = QCheckBox()
         root.addWidget(self.same)
@@ -64,7 +66,8 @@ class MeasurementDialog(Dialog):
             laser = number(self.laser)
             speed = number(self.speed) if kind == "profile" else self.original_speed
             self.shell.measurement(self.index, kind, self.role.currentData(), laser, speed,
-                                   same_kind=self.same.isChecked())
+                                   same_kind=self.same.isChecked(),
+                                   gases={k: box.currentData() for k, box in self.gas_boxes.items()})
         except ValueError as exc:
             QMessageBox.warning(self, self.windowTitle(), str(exc))
             return

@@ -79,3 +79,54 @@ def species(text):
         body = re.sub(r"[0-9]+(?=[A-Z])", lambda m: m[0].translate(_UP), body)
         body = formula(body)
     return body + (("" if amount == "1" else amount) + sign).translate(_UP) if sign else body
+
+
+def isotope_hint(key, lang):
+    """Expand a known channel without inferring an ion charge from its name."""
+    label = isotope(key)
+    match = _MASS.fullmatch(label)
+    if not match or match[2] not in _ATOMIC_NUMBER:
+        return label
+    symbol, mass = match[2], match[1].translate(_BASE)
+    name, number = ("элемент", "массовое число") if lang == "ru" else ("element", "mass number")
+    return f"{label}  ·  {name} {symbol} (Z = {_ATOMIC_NUMBER[symbol]})  ·  {number} {mass}"
+
+
+def ion_hint(raw, lang):
+    """Explain only explicit isotope formulas. Do not assign a charge to an unlabelled ion."""
+    ion = species(raw)
+    match = re.fullmatch(r"((?:[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3}[A-Z][a-z]?)+)([⁰¹²³⁴⁵⁶⁷⁸⁹]*)([⁺⁻])", ion)
+    if not match:
+        return ion
+    atoms = _MASS.findall(match[1])
+    masses = [int(n.translate(_BASE)) for n, _ in atoms]
+    z = int(match[2].translate(_BASE) or "1")
+    if not z or any(el not in _ATOMIC_NUMBER for _, el in atoms):
+        return ion
+    numerator = " + ".join(map(str, masses))
+    if z != 1:
+        numerator = (f"({numerator})" if len(atoms) > 1 else numerator) + f" / {z}"
+    value = f"{sum(masses)/z:.7g}"
+    charge, nominal = ("заряд", "номинальное") if lang == "ru" else ("charge", "nominal")
+    expression = numerator + " = " if numerator != value else ""
+    return f"{ion}  ·  {charge} {match[3].translate(_BASE)}{z}  ·  {nominal} m/z = {expression}{value}"
+
+
+def notation_guide(lang):
+    if lang == "ru":
+        return """Как читать обозначения
+
+⁵⁷Fe  ·  Fe — железо. Слева сверху стоит массовое число 57. В файле этот канал может называться Fe57 или 57Fe. Обозначение канала само по себе не указывает заряд.
+¹⁵⁰Nd²⁺  ·  Справа сверху указан заряд +2. Номинальное m/z = 150 / 2 = 75.
+⁴⁰Ar³⁵Cl⁺  ·  Массовые числа относятся к отдельным атомам. Заряд всего иона +1. Номинальное m/z = 40 + 35 = 75.
+N₂  ·  Индекс справа внизу показывает число атомов в молекуле.
+
+В плагине «Наложения изотопов» выберите строку, чтобы проверить возможную помеху. Оба иона выше могут совпадать с ⁷⁵As⁺ по номинальному m/z. Фильтр газов находит элемент в формуле иона. Совпадение не доказывает присутствие помехи."""
+    return """Reading isotope labels
+
+⁵⁷Fe  ·  Fe is iron. The upper left number is the mass number, 57. The file may call this channel Fe57 or 57Fe. The channel name alone does not specify a charge.
+¹⁵⁰Nd²⁺  ·  The upper right index indicates a charge of +2. Nominal m/z = 150 / 2 = 75.
+⁴⁰Ar³⁵Cl⁺  ·  Each mass number belongs to one atom. The ion has charge +1. Nominal m/z = 40 + 35 = 75.
+N₂  ·  The lower right index gives the number of atoms in a molecule.
+
+Select a row in Isotope Overlaps to inspect a possible interference. Both ions above can match ⁷⁵As⁺ at nominal m/z. The gas filter matches an element in the ion formula. A match does not establish interference."""

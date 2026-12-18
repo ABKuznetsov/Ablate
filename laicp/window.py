@@ -42,7 +42,7 @@ from .style import PALETTE, icon, isotope, theme, colors, set_symbol, channel_st
 
 
 USER = Qt.ItemDataRole.UserRole
-_RESULT_FIELDS = ("bg", "mean", "net", "sd", "rsd", "ratio", "ppm", "two_se")
+_RESULT_FIELDS = ("bg", "mean", "net", "mean_ratio", "sd", "rsd", "ratio", "ppm", "two_se")
 OPTIONS = {"save": ("Проект Ablate", ".acf", ""), "xlsx": ("Книга Excel", ".xlsx", ""),
            "iolite_xlsx": ("Исходные таблицы Iolite", ".xlsx", "-Iolite"),
            "drift_csv": ("Дрейф", ".csv", "-drift"), "pairs_csv": ("Калибровка", ".csv", "-pairs"),
@@ -126,6 +126,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.hidden = set()
         self.channel = "Sr88" if demo else ""
         self.ui_scales = appearance.scales()
+        self.table_scale = appearance.table_scale()
         self.ui_language = appearance.language()
         self._languages = {}
         self._periodic_dialog = None
@@ -332,7 +333,6 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                             ("delete", "Удалить раскладку…")):
             self.action(spaces, caption, lambda op=op: workspaces.manage(self, op))
         self.action(view_menu, "Вернуть панели", self.restore_panels)
-        self.action(view_menu, "Горячие клавиши…", self.change_shortcuts)
         export_menu.addSeparator()
         self.action(export_menu, "Текущий вид графика · PNG…", self.save_plot, "Ctrl+Shift+P")
         self.action(export_menu, "Рисунок, таблицы и проект · ZIP…", self.package)
@@ -593,13 +593,17 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.selection = label("", "sub")
         self.longerich_b = button("Longerich (1996)…", self.longerich_action.trigger, "blue", "cal",
                                   "Концентрации в ppm по Longerich et al., 1996. Расчёт по парам и погрешности.")
-        box.addWidget(row(self.result_title, self.selection, None, self.longerich_b,
+        box.addWidget(row(self.result_title, self.selection, None,
+                          button("Как рассчитано", self.explain_result, "flat", "help"), self.longerich_b,
                           button("Копировать", self.copy_table, "flat", "copy", "Скопировать таблицу")))
-        self.table = table(["Канал", "Фон", "Среднее", "Чистый", "SD", "RSD, %", "К ВС", "ppm", "2SE, CPS"],
-                           "measurement.results", (99, 85, 92, 92, 81, 80, 75, 80, 87))
-        self.table.horizontalHeaderItem(7).setToolTip(
-            "Концентрация по Longerich et al., 1996. Звёздочкой отмечены заданные значения.")
+        self.table = table(["Канал", "Фон", "Среднее", "Чистый, CPS", "Среднее Aᵢ / Iᵢ", "SD", "RSD, %", "Q", "ppm", "2SE, CPS"],
+                           "measurement.results.v2", (91, 83, 90, 106, 134, 78, 71, 84, 83, 85))
+        self.table.horizontalHeaderItem(4).setToolTip(
+            "Среднее отношений чистых сигналов по общим отсчётам с положительным сигналом ВС. Без единиц.")
+        self.table.horizontalHeaderItem(7).setToolTip("Отношение по методике калибровки")
         self.table.horizontalHeaderItem(8).setToolTip(
+            "Концентрация по Longerich et al., 1996. Звёздочкой отмечены заданные значения.")
+        self.table.horizontalHeaderItem(9).setToolTip(
             "Две стандартные ошибки среднего чистого сигнала при фиксированном фоне. "
             "Независимые отсчёты, без вклада калибровки.")
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -700,6 +704,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         col.addWidget(self.blank_note)
         self.blank_button = button("Обработка бланка…", self.edit_blank, "primary")
         col.addWidget(self.blank_button)
+        self.blank_review = button("Проверить выбросы фона", lambda: self.review_spikes([self.index]), "flat")
+        col.addWidget(self.blank_review)
         self.interval_lock = QCheckBox(captions["lock"])
         self.interval_lock.setToolTip("Защищает фон и сигнал всех подтверждённых измерений до конца сеанса. "
                                       "Снимите флажок, чтобы снова менять границы.")
@@ -851,7 +857,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         with QSignalBlocker(self.interval_lock):
             self.interval_lock.setChecked(self.session.lock_intervals)
         self.plot.intervals_locked = locked
-        self.auto_button.setEnabled(not self.blank and not locked)
+        self.auto_button.setEnabled(self.blank or not locked)
         for key, pick in self.pick_buttons.items():
             pick.setEnabled(not self.blank and (not self.unmarked if key == "mask" else not locked))
         for key in self.durations:
@@ -942,7 +948,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
 
     def apply_appearance(self):
         palette = colors()
-        css = theme(*self.ui_scales, palette=palette)
+        css = theme(*self.ui_scales, palette=palette, table_scale=self.table_scale)
         if self.styleSheet() == css:
             return
         self.setStyleSheet(css)
@@ -980,6 +986,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         if getattr(self, "_plugin_dialog", None) is not None:
             self._plugin_dialog.refresh_languages()
         self.toolbar_layout.set_labels(language.tr)
+        for channel, chip in getattr(self, "legend_buttons", {}).items():
+            self.channel_hint(channel, chip)
         command_palette.refresh_pins(self)
         if self._periodic_dialog:
             self._periodic_dialog.retranslate()
@@ -1180,6 +1188,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.sync_interval_lock()
             self.blank_note.setVisible(self.blank)
             self.blank_button.setVisible(self.blank)
+            self.blank_review.setVisible(self.blank)
             if self.blank:
                 from .blanks import caption
                 from .language import tr
@@ -1371,7 +1380,15 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         t = self.table
         self.result_title.setText(self.item["name"])
         self.rows = {} if self.unmarked else self.a.results(self.index)
-        t.horizontalHeaderItem(7).setText(units.title(self.unit))
+        from .result_normalization import pair_columns
+        headers, self.pair_values = pair_columns(self.a, self.index, self.rows, self.unit)
+        base = 1 + len(_RESULT_FIELDS)
+        t.setColumnCount(base + len(headers))
+        for k, caption in enumerate(headers, base):
+            heading = QTableWidgetItem(caption)
+            heading.setToolTip(caption)
+            t.setHorizontalHeaderItem(k, heading)
+        t.horizontalHeaderItem(8).setText((tr("Медиана") + ", " if headers else "") + tr(units.title(self.unit)))
         if self.unmarked:
             t.setRowCount(0)
             self.selection.setText(tr("Без разметки"))
@@ -1379,18 +1396,19 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             return
         n = next(iter(self.rows.values()))["n"] if self.blank else self.item["signal"][1] - self.item["signal"][0] + 1
         self.selection.setText(f"  ·  N = {n}   ·   CPS")
-        if self.item.get("masks"):
+        if self.item.get("masks") or self.blank:
             self.selection.setText(f"  ·  N = {self.rows[self.channel].get('n', n)}   ·   CPS")
         t.setRowCount(len(self.rows))
         ic = cal.primary(self.a, self.index)
-        t.horizontalHeaderItem(6).setText("/ "+isotope(ic) if ic else "К ВС")
+        t.horizontalHeaderItem(4).setText(tr("Среднее Aᵢ / Iᵢ") + (" · " + isotope(ic) if ic and not self.blank else ""))
+        t.horizontalHeaderItem(7).setText("Q · "+isotope(ic) if ic and not self.blank else "Q")
         for j, (c, data) in enumerate(self.rows.items()):
             for k, key in enumerate(("channel", *_RESULT_FIELDS)):
                 value = units.convert(data.get(key), self.unit) if key == "ppm" else data.get(key)
                 txt = shown(value, 5)
                 if not k:
                     txt = isotope(c)
-                elif k == 7 and data.get(key) is not None and (c in cal.selected_internals(self.a, self.index) or self.index in self.a.references):
+                elif key == "ppm" and data.get(key) is not None and (c in cal.selected_internals(self.a, self.index) or self.index in self.a.references):
                     txt += " *"
                 cell = QTableWidgetItem(txt)
                 if not k:
@@ -1403,10 +1421,20 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                     cell.setToolTip(channel_tip(c, data))
                 else:
                     cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                    if key == "ppm" and value is None:
+                    if value is not None:
+                        cell.setData(USER, value)
+                    if key == "mean_ratio":
+                        cell.setToolTip(f"{isotope(ic) if ic else '—'}  ·  N = {data.get('mean_ratio_n', 0)}  ·  {txt}")
+                    elif key == "ppm" and value is None:
                         cell.setToolTip(tr(review.missing_reason(self.a, self.index, c, data)))
                     else:
                         cell.setToolTip(str(value) if value is not None else tr("Нет расчёта"))
+                t.setItem(j, k, cell)
+            for k, value in enumerate(self.pair_values.get(c, ()), base):
+                cell = QTableWidgetItem(shown(value, 5))
+                cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                cell.setData(USER, value)
+                cell.setToolTip(str(value) if value is not None else tr("Нет расчёта"))
                 t.setItem(j, k, cell)
         t.setCurrentCell(list(self.rows).index(self.channel), 0)
         self.show_calc()
@@ -1416,6 +1444,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         grid = [[t.horizontalHeaderItem(i).text() for i in range(t.columnCount())]]
         for k, r in self.rows.items():
             vals = [units.convert(r.get(c), self.unit) if c == "ppm" else r.get(c) for c in _RESULT_FIELDS]
+            vals.extend(self.pair_values.get(k, ()))
             grid.append([k]+[str(v).replace(".", ",") if v is not None else "" for v in vals])
         QApplication.clipboard().setText("\n".join("\t".join(line) for line in grid))
         self.message("Таблица скопирована")
@@ -1491,8 +1520,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             for c in keys:
                 key = button(("• " if c in self._pins else "") + isotope(c), lambda c=c: self.toggle(c))
                 key.setFixedHeight(22)
-                key.setToolTip(isotope(c) + " · Shift / Alt — один канал, повторно — вернуть набор. "
-                               "Правой кнопкой — закрепить.")
+                self.channel_hint(c, key)
                 key.setContextMenuPolicy(Qt.CustomContextMenu)
                 key.customContextMenuRequested.connect(lambda pos, k=c: self.channel_menu(k))
                 self.legend_buttons[c] = key
@@ -1731,6 +1759,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.show_calc()
 
     def show_calc(self):
+        from .language import tr
         from . import result_normalization
         if self.unmarked:
             self.calc_header.setText("Без разметки")
@@ -1738,7 +1767,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.normalization_header.clear()
             self.note.clear()
             return
-        if self.item.get("masks") and self.channel in self.rows:
+        if (self.item.get("masks") or self.blank) and self.channel in self.rows:
             self.selection.setText(f"  ·  N = {self.rows[self.channel].get('n', '—')}   ·   CPS")
         c = self.channel
         r = self.rows[c]
@@ -1766,7 +1795,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                     text += "   ·   " + shown(r["local_slope"], 4) + " CPS/с   ·   " + forecast(r) + " CPS"
             ic = cal.primary(self.a, self.index)
             if ic:
-                text += f"\nКанал / {isotope(ic)}   {shown(r['ratio'])}"
+                text += f"\n{tr('Среднее Aᵢ / Iᵢ')} · {isotope(ic)}   {shown(r.get('mean_ratio'))}  ·  N = {r.get('mean_ratio_n', 0)}"
+                text += f"\nQ · {isotope(ic)}   {shown(r['ratio'])}"
             if r["ppm"] is not None:
                 concentration = shown(units.convert(r["ppm"], self.unit)) + " " + units.title(self.unit)
                 if c in cal.selected_internals(self.a, self.index) or self.index in self.a.references:
@@ -1931,11 +1961,11 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             QApplication.restoreOverrideCursor()
         dlg = Dialog(self, layout_key="auto.spikes")
         dlg.setWindowTitle("Выбросы сигнала")
-        dlg.resize(645, 438)
+        dlg.resize(750, 555)
         col = lay(dlg, 15, 9, True)
         col.addWidget(label(f"Подозрительные участки · {len(rows)}", "sampleTitle"))
-        col.addWidget(label("Решение применяется ко всей выборке. Узкие пики профиля могут быть реальными. "
-                            "Исключения можно изменить или удалить.", "sub", True))
+        col.addWidget(label("Снимите отметки с реальных пиков. Красным показан участок исключения для первого канала строки.",
+                            "sub", True))
         grid = table(["Измерение", "Время, с", "Пик, CPS"], "auto.spikes", (185, 140, 171), (0, 2))
         grid.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         grid.setRowCount(len(rows))
@@ -1943,14 +1973,52 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             for c, value in enumerate(values):
                 cell = QTableWidgetItem(value)
                 cell.setToolTip(value)
+                if c == 0:
+                    cell.setFlags(cell.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    cell.setCheckState(Qt.CheckState.Checked)
                 grid.setItem(r, c, cell)
         col.addWidget(grid, 1)
+        preview = label()
+        preview.setFixedHeight(95)
+        preview.setScaledContents(True)
+        preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        col.addWidget(preview)
+
+        def plot_peak():
+            idx = grid.currentRow()
+            if idx < 0:
+                return
+            canvas = QPixmap(720, 95)
+            canvas.fill(QColor("white"))
+            points, a, b = rows.preview(idx, 720, 95)
+            painter = QPainter(canvas)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.fillRect(int(points[a][0])-6, 0, int(points[b][0]-points[a][0])+13, 95, QColor("#ffe5e9"))
+            painter.setPen(QPen(QColor("#713db0"), 1.6))
+            for p, q in zip(points, points[1:]):
+                painter.drawLine(round(p[0]), round(p[1]), round(q[0]), round(q[1]))
+            for n, (x, y) in enumerate(points):
+                painter.setPen(QPen(QColor("#c62546" if a <= n <= b else "#713db0"), 6))
+                painter.drawPoint(round(x), round(y))
+            painter.end()
+            preview.setPixmap(canvas)
+
+        def check_all(checked):
+            for r in range(len(rows)):
+                grid.item(r, 0).setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+
+        grid.currentCellChanged.connect(plot_peak)
+        grid.setCurrentCell(0, 0)
         policy = combo({k: v[0] for k, v in CHOICES.items() if k != "ask"}, "all")
         persist = QCheckBox("Запомнить выбор")
         col.addWidget(row(policy, None, persist))
-        col.addWidget(row(None, button("Отмена", dlg.reject), button("Применить", dlg.accept, "primary")))
+        col.addWidget(row(button("Выбрать все", lambda: check_all(True)), button("Снять все", lambda: check_all(False)),
+                          None, button("Отмена", dlg.reject), button("Применить", dlg.accept, "primary")))
         try:
-            return (policy.currentData(), persist.isChecked()) if dlg.exec() else (None, False)
+            if not dlg.exec():
+                return None, False
+            rows.unchecked = {j for j in range(len(rows)) if grid.item(j, 0).checkState() != Qt.CheckState.Checked}
+            return policy.currentData(), persist.isChecked()
         finally:
             dlg.deleteLater()
             if waiting:
@@ -1960,11 +2028,14 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         from .language import tr
         items = self.a.items
         selected = self.selected_indices()
-        all_ids = [i for i, item in enumerate(items) if item.get("role") != "blank"]
+        all_ids = list(range(len(items)))
         pending = [i for i in all_ids if items[i].get("unmarked") and not items[i]["bg"] and not items[i]["signal"]]
         menu = QMenu(self.auto_button)
-        menu.addAction(tr("Текущее измерение") + f"  ·  №{self.index+1}", self.auto).setEnabled(
-            not self.blank and not self.session.intervals_locked(self.index))
+        if self.blank:
+            menu.addAction(tr("Проверить выбросы фона") + f"  ·  №{self.index+1}", lambda: self.review_spikes([self.index]))
+        else:
+            menu.addAction(tr("Текущее измерение") + f"  ·  №{self.index+1}", self.auto).setEnabled(
+                not self.session.intervals_locked(self.index))
         menu.addAction(tr("Выделенные") + f"  ·  {len(selected)}",
                        lambda: self.auto_batch(selected)).setEnabled(bool(selected))
         if pending:
@@ -1973,6 +2044,29 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         menu.addAction(tr("Вся серия") + f"  ·  {len(all_ids)}", lambda: self.auto_batch(all_ids))
         from . import auto_spikes
         menu.addSeparator()
+        limit = menu.addAction(tr("Точки · до смены состава"))
+        limit.setCheckable(True)
+        limit.setChecked(self.session.limit_spots)
+        limit.setToolTip(tr("При совместном росте одних каналов и снижении других сократить сигнал точки. Профили сохраняются целиком."))
+        menu.setToolTipsVisible(True)
+        limit.toggled.connect(lambda checked: setattr(self.session, "limit_spots", checked))
+        review = menu.addMenu(tr("Проверить выбросы в заданных границах"))
+        for title, ids in (("Текущее измерение", [self.index]), ("Выделенные", selected), ("Вся серия", all_ids)):
+            valid = [i for i in ids if items[i].get("role") == "blank" or (items[i]["signal"] and items[i]["bg"])]
+            review.addAction(tr(title) + f"  ·  {len(valid)}",
+                             lambda checked=False, ids=valid: self.review_spikes(ids)).setEnabled(bool(valid))
+        levels = menu.addMenu(tr("Чувствительность к выбросам"))
+        def set_level(key):
+            try:
+                auto_spikes.set_sensitivity(key)
+            except OSError as exc:
+                self.error(exc)
+        level = auto_spikes.sensitivity()
+        for key, titles in auto_spikes.LEVELS.items():
+            action = levels.addAction(tr(titles[0]))
+            action.setCheckable(True)
+            action.setChecked(key == level)
+            action.triggered.connect(lambda _, k=key: set_level(k))
         policy = menu.addMenu(tr("Выбросы сигнала"))
         current = auto_spikes.preference()
         def remember(key):
@@ -1987,6 +2081,19 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             action.triggered.connect(lambda _, k=key: remember(k))
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.auto_button.mapToGlobal(self.auto_button.rect().bottomLeft()))
+
+    def review_spikes(self, indices):
+        from .language import tr
+        try:
+            count = self.session.review_spikes(indices, ask_spikes=self._auto_spikes)
+        except (ValueError, OSError) as exc:
+            self.error(exc)
+            return
+        added = self.session.last_auto_exclusions
+        if added:
+            self.refresh()
+        self.message(tr("Подозрительные участки") + f" · {count}   " +
+                     tr("Исключено участков") + f" · {added}" + ("   ·   Ctrl+Z" if added else ""))
 
     def auto_batch(self, indices):
         from .dialogs import settings
@@ -2417,6 +2524,11 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             elif any(p.suffix.casefold() in (".pxp", ".rar", ".zip") for p in paths):
                 if len(paths) != 1:
                     raise ValueError("Открывайте один архив или проект Iolite за раз.")
+                if options is None and not example:
+                    dlg = ImportOptions(1, self, archive=True)
+                    if not dlg.exec():
+                        return False
+                    options = dlg.options
                 QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
                 try:
                     incoming.import_iolite(paths[0], **{"auto_mark": example, **(options or {})})
@@ -2710,8 +2822,35 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.status.setText(self.status.text().replace("Scientific Core " + self._core_caption, "Scientific Core " + caption))
         self._core_caption = caption
 
+    def explain_result(self):
+        from . import inspection_data
+        from .language import tr
+        if not self.a.items or not self.channel:
+            return
+        h = self.session.history
+        try:
+            data = inspection_data.run(h, "explanation", h.selected_settings, index=self.index,
+                                       channel=self.channel, unit=self.unit, lang=self.ui_language)[0]
+        except ValueError as exc:
+            self.error(exc)
+            return
+        dlg = Dialog(self.results_dialog, layout_key="results.formulas")
+        dlg.setWindowTitle(tr("Как рассчитано") + " · " + data["title"])
+        dlg.resize(760, 610)
+        col = lay(dlg, 12, 8, True)
+        box = QTextBrowser()
+        box.setProperty("keepText", True)
+        box.setPlainText("\n".join(tr(line) for line in data["lines"]))
+        col.addWidget(box)
+        col.addWidget(row(button("Методика расчёта", self.help), None,
+                          button("Копировать", lambda: QApplication.clipboard().setText(box.toPlainText())),
+                          button("Закрыть", dlg.accept)))
+        dlg.exec()
+        dlg.deleteLater()
+
     def help(self):
         from .language import tr
+        from .method_info import help_text
         dlg = Dialog(self, layout_key="help")
         dlg.setWindowTitle("Как работает Ablate")
         dlg.resize(700, 600)
@@ -2720,7 +2859,14 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         box.setOpenExternalLinks(True)
         files = [ROOT / "docs" / file for file in ("methods.md", "standards.md")]
         pages = [path.read_text(encoding="utf-8") for path in files if path.is_file()]
-        box.setMarkdown("\n\n".join(pages) or tr("Поиск команд — Ctrl+Shift+F. Тепловая карта — H. Привязка эталонов — Ctrl+K."))
+        intro = help_text(self.ui_language)
+        box.setPlainText(intro + "\n\n" + tr("Поиск команд — Ctrl+Shift+F. Тепловая карта — H. Привязка эталонов — Ctrl+K."))
+        for page in pages:
+            from PySide6.QtGui import QTextCursor
+            cursor = box.textCursor()
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            cursor.insertBlock()
+            cursor.insertMarkdown(page)
         col.addWidget(box)
         col.addWidget(row(None, button("Закрыть", dlg.accept)))
         dlg.exec()

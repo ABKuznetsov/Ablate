@@ -351,9 +351,20 @@ class Analysis:
     def results(self, i):
         stats = self.stats(i)
         ic = cal.primary(self, i)
+        # Display the mean of simultaneous ratios independently of the user's
+        # calibration reduction. Reuse the IS trace for all analytes.
+        internal = (self.signal(i, ic) if cal.valid_channel(stats, ic)
+                    and self.items[i].get("role") != "blank" else None)
         out = {}
         for c, row in stats.items():
             ratio = self.reduced_ratio(i, c, ic)
+            mean_ratio, paired_n = None, 0
+            if internal is not None and cal.valid_channel(stats, c):
+                if self.reduction == "mean_ratios":
+                    mean_ratio, paired_n = self.reduced_pair(i, c, ic)
+                else:
+                    values = internal if c == ic else self.signal(i, c)
+                    mean_ratio, paired_n = reduction.pointwise("mean_ratios", values, internal)
             pairs, estimates, issues = [], [], {}
             # Use assignment order, not local trace indices. The SDK may send
             # only this sample and a single reference in its own numbering.
@@ -375,7 +386,8 @@ class Analysis:
                 ppm = cal.internal_value(self, i, c)
             else:
                 ppm = cal.median_valid(estimates)
-            out[c] = dict(row, ratio=ratio, ppm=ppm, factor=factor, two_se=2 * row["sd"] / row["n"] ** .5)
+            out[c] = dict(row, ratio=ratio, mean_ratio=mean_ratio, mean_ratio_n=paired_n,
+                          ppm=ppm, factor=factor, two_se=2 * row["sd"] / row["n"] ** .5)
             if issues:
                 out[c]["pair_issues"] = issues
             if self.cal.get("references") or self.cal.get("internals"):
@@ -388,7 +400,8 @@ class Analysis:
             return dict(spectrum([], [], None), error="Укажите интервалы фона и сигнала.")
         trace = self.trace(i)
         cut = blanks.cut(item, trace) if item.get("role") == "blank" else window(item["signal"])
-        if masks.has_mask(item, c):
+        observed = blanks.selection(item, trace) if item.get("role") == "blank" else item
+        if masks.has_mask(observed, c):
             return dict(spectrum(trace["time"][cut], [], item["laser"]),
                         error="БПФ недоступно для окна с исключёнными отсчётами. Выберите непрерывный участок.")
         return spectrum(trace["time"][cut], trace["channels"][c][cut], item["laser"])

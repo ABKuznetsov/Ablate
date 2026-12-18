@@ -9,8 +9,11 @@ _HINT_EN = ("Only use a laser-off instrument blank for the series trend. "
 _ANCHOR = "Использовать в тренде фона серии"
 
 
-def _values(a, i, start, end):
-    _, rows = blanks.inspect(a, i, start, end)
+_CLEAR = "Снять все исключения фона"
+
+
+def _values(a, i, start, end, clear=False):
+    _, rows = blanks.inspect(a, i, start, end, clear_masks=clear)
     return [[isotope(key), str(n), *("—" if x is None else f"{x:.7g}" for x in values)]
             for key, n, *values in rows]
 
@@ -33,7 +36,7 @@ def qt_dialog(w):
     start, end = [QLineEdit(str(t[j])) for j in blanks.bounds(item, trace)]
     def preview(*_):
         try:
-            values = _values(a, i, start.text(), end.text())
+            values = _values(a, i, start.text(), end.text(), clear.isChecked())
         except ValueError as exc:
             grid.setRowCount(0)
             notice.setText(tr(str(exc)))
@@ -51,7 +54,7 @@ def qt_dialog(w):
         try:
             if w.a is not a:
                 raise ValueError("Проект изменился. Откройте настройки заново.")
-            blanks.apply(w.session, i, start.text(), end.text(), anchor.isChecked())
+            blanks.apply(w.session, i, start.text(), end.text(), anchor.isChecked(), clear_masks=clear.isChecked())
         except ValueError as exc:
             notice.setText(tr(str(exc)))
             return
@@ -64,6 +67,11 @@ def qt_dialog(w):
     anchor = QCheckBox(tr(_ANCHOR))
     anchor.setChecked(bool(item.get("blank_anchor")))
     col.addWidget(anchor)
+    clear = QCheckBox(tr(_CLEAR))
+    if item.get("blank_masks"):
+        clear.setText(clear.text() + f"  ·  {len(item['blank_masks'])}")
+        col.addWidget(clear)
+        clear.toggled.connect(preview)
     col.addWidget(label(tr(_HINT), "sub", True))
     notice = label("", "flag", True)
     col.addWidget(notice)
@@ -86,11 +94,12 @@ def tk_dialog(d, i):
     dlg = _Dialog(d, tr("Обработка бланка", "Edit blank") + " · " + item["name"], width=840, height=550)
     bar = _bar(dlg.wrapper)
     start, end = [tk.StringVar(dlg, str(t[j])) for j in blanks.bounds(item, trace)]
+    clear = tk.BooleanVar(dlg, False)
     anchor = tk.BooleanVar(dlg, bool(item.get("blank_anchor")))
     def preview(*_):
         grid.delete(*grid.get_children())
         try:
-            values = _values(a, i, start.get(), end.get())
+            values = _values(a, i, start.get(), end.get(), clear.get())
         except ValueError as exc:
             notice.configure(text=str(exc))
             return
@@ -105,7 +114,7 @@ def tk_dialog(d, i):
         try:
             if d.session.analysis is not a:
                 raise ValueError(tr("Проект изменился. Откройте настройки заново.", "Project changed. Reopen this dialog."))
-            blanks.apply(d.session, i, start.get(), end.get(), anchor.get())
+            blanks.apply(d.session, i, start.get(), end.get(), anchor.get(), clear_masks=clear.get())
         except ValueError as exc:
             return dlg.error(exc)
         dlg.destroy()
@@ -122,6 +131,9 @@ def tk_dialog(d, i):
                                         (95, 60, 148, 112, 112, 103))))
     ttk.Checkbutton(dlg.wrapper, text=tr(_ANCHOR, "Use in the series background trend"),
                     variable=anchor).pack(anchor="w", pady=6)
+    if item.get("blank_masks"):
+        title = tr(_CLEAR, "Clear all background exclusions") + f"  ·  {len(item['blank_masks'])}"
+        ttk.Checkbutton(dlg.wrapper, text=title, variable=clear, command=preview).pack(anchor="w")
     ttk.Label(dlg.wrapper, text=tr(_HINT, _HINT_EN), wraplength=620).pack(anchor="w")
     notice = ttk.Label(dlg.footer)
     notice.pack(side="left")

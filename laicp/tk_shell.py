@@ -210,9 +210,9 @@ class Desktop(ChartTools):
             ("Ablate · Iolite · CSV", "*.acf *.pxp *.zip *.rar *.csv *.tsv *.txt"),
             ("Ablate", "*.acf"), ("Iolite", "*.pxp *.rar *.zip"), ("CSV", "*.csv *.tsv *.txt")])
         if paths:
-            self.open_paths([Path(p) for p in paths])
+            self.open_paths([Path(p) for p in paths], prompt=True)
 
-    def open_paths(self, paths):
+    def open_paths(self, paths, *, prompt=False):
         if not self.can_leave():
             return False
         incoming, project = Session(), None
@@ -221,18 +221,24 @@ class Desktop(ChartTools):
                 paths = list(paths[0].glob("*.csv"))
                 if not paths:
                     raise ValueError(self.text("Нет файлов CSV.", "No CSV files."))
+            gases = None
+            if prompt and paths and not any(p.suffix.lower() == ".acf" for p in paths):
+                from .tk_processing import import_gases
+                gases = import_gases(self)
+                if gases is None:
+                    return False
             if len(paths) == 1 and paths[0].suffix.lower() == ".acf":
                 project = paths[0]
                 incoming.load(project.read_bytes())
             elif len(paths) == 1 and paths[0].suffix.lower() in (".pxp", ".rar", ".zip"):
-                incoming.import_iolite(paths[0], auto_mark=False)
+                incoming.import_iolite(paths[0], auto_mark=False, gases=gases)
             elif paths:
                 if len(paths) > 500 or any(p.suffix.lower() not in (".csv", ".tsv", ".txt") for p in paths):
                     raise ValueError(self.text("Выберите один проект, архив или до 500 таблиц.",
                                                "Select one project, one archive or up to 500 tables."))
                 ordered = sorted(paths, key=lambda p: [int(x) if x.isdigit() else x
                                                        for x in re.split(r"(\d+)", p.name.casefold())])
-                incoming.import_files([(p.name, p.read_bytes()) for p in ordered], "auto", auto_mark=False)
+                incoming.import_files([(p.name, p.read_bytes()) for p in ordered], "auto", auto_mark=False, gases=gases)
         except (ValueError, OSError) as exc:
             return self.error(exc)
         self.session, self.path = incoming, project
@@ -325,9 +331,12 @@ class Desktop(ChartTools):
         from .tk_workbench import sync
         sync(self)
         locked = bool(item) and self.session.intervals_locked(self.index)
-        available = any(x.get("role") != "blank" and not self.session.intervals_locked(i)
+        available = any(x.get("role") == "blank" or not self.session.intervals_locked(i)
                         for i, x in enumerate(a.items))
-        self.auto_menu.entryconfigure(0, state="normal" if editable and not locked else "disabled")
+        blank = item.get("role") == "blank"
+        self.auto_menu.entryconfigure(0, state="normal" if blank or (editable and not locked) else "disabled",
+                                      label=self.text("Проверить выбросы фона", "Review background spikes") if blank
+                                      else self.text("Текущее измерение", "Current measurement"))
         self.auto_menu.entryconfigure(2, state="normal" if new else "disabled")
         states = (manual and not locked, manual and not locked, available, new,
                   self.session.history.can_undo, self.session.history.can_redo)
@@ -359,16 +368,52 @@ class Desktop(ChartTools):
         from .auto_spikes import CHOICES
         from .tk_calibration import _Dialog, _button, _table
         t = self.text
-        dlg = _Dialog(self, t("Выбросы сигнала", "Signal spikes"), parent, 685, 455)
+        dlg = _Dialog(self, t("Выбросы сигнала", "Signal spikes"), parent, 750, 555)
         ttk.Label(dlg.wrapper, text=t("Подозрительные участки", "Suspect ranges") + f" · {len(rows)}").pack(anchor="w")
         ttk.Label(dlg.wrapper, wraplength=604, text=t(
-            "Решение применяется ко всей выборке. Узкие пики профиля могут быть реальными. Исключения можно изменить или удалить.",
-            "One choice for this selection. Narrow profile peaks can be real. Exclusions can be edited or removed.")
+            "Снимите отметки с реальных пиков. Красным показан участок исключения для первого канала строки.",
+            "Uncheck real peaks. Red marks the exclusion for the first channel in the row.")
         ).pack(anchor="w", pady=6)
-        grid = _table(dlg.wrapper, [(t("Измерение", "Measurement"), 200), (t("Время, с", "Time, s"), 160),
+        grid = _table(dlg.wrapper, [("✓", 40), (t("Измерение", "Measurement"), 200), (t("Время, с", "Time, s"), 160),
                                     (t("Пик, CPS", "Peak, CPS"), 188)])
-        for values in rows:
-            grid.insert("", "end", values=values)
+        for j, values in enumerate(rows):
+            grid.insert("", "end", iid=str(j), values=("☑", *values))
+        preview = tk.Canvas(dlg.wrapper, height=95, width=100, background="white", highlightthickness=0)
+        preview.pack(fill="x", pady=5)
+
+        def plot_peak(event=None):
+            if not grid.selection():
+                return
+            preview.delete("all")
+            points, a, b = rows.preview(int(grid.selection()[0]), max(24, preview.winfo_width()), 95)
+            preview.create_rectangle(points[a][0]-6, 0, points[b][0]+6, 95, fill="#ffe5e9", outline="")
+            preview.create_line(*points, fill="#713db0", width=1.6)
+            for j, (x, y) in enumerate(points):
+                preview.create_oval(x-3, y-3, x+3, y+3, fill="#c62546" if a <= j <= b else "#713db0", outline="")
+
+        def toggle(event):
+            if event.keysym == "space":
+                key = grid.focus()
+            else:
+                key = grid.identify_row(event.y) if grid.identify_column(event.x) == "#1" else ""
+            if key:
+                grid.set(key, "0", "☐" if grid.set(key, "0") == "☑" else "☑")
+
+        def check_all(mark):
+            for key in grid.get_children():
+                grid.set(key, "0", mark)
+
+        preview.bind("<Configure>", plot_peak)
+        grid.bind("<<TreeviewSelect>>", plot_peak)
+        grid.bind("<Button-1>", toggle)
+        grid.bind("<space>", toggle)
+        grid.focus("0")
+        grid.selection_set("0")
+        plot_peak()
+        marks = ttk.Frame(dlg.wrapper)
+        marks.pack(fill="x")
+        _button(marks, t("Выбрать все", "Select all"), lambda: check_all("☑"))
+        _button(marks, t("Снять все", "Clear all"), lambda: check_all("☐"))
         choices = [key for key in CHOICES if key != "ask"]
         box = ttk.Combobox(dlg.footer, state="readonly", width=28, values=[t(*CHOICES[k]) for k in choices])
         box.current(0)
@@ -378,6 +423,7 @@ class Desktop(ChartTools):
         result = (None, False)
         def accept():
             nonlocal result
+            rows.unchecked = {int(key) for key in grid.get_children() if grid.set(key, "0") != "☑"}
             result = choices[box.current()], persist.get()
             dlg.destroy()
         _button(dlg.footer, t("Применить", "Apply"), accept, "right")
@@ -385,12 +431,29 @@ class Desktop(ChartTools):
         dlg.wait_window()
         return result
 
+    def review_spikes(self, scope):
+        ids = ([self.index] if scope == "current" else
+               [int(x) for x in self.samples.selection() if x.isdigit()] if scope == "selected"
+               else range(len(self.session.analysis.items)))
+        try:
+            count = self.session.review_spikes(ids, ask_spikes=self.ask_spikes)
+        except (ValueError, OSError) as exc:
+            return self.error(exc)
+        added = self.session.last_auto_exclusions
+        if added:
+            self.refresh()
+        self.status.set(self.text("Подозрительные участки", "Suspect ranges") + f" · {count}   " +
+                        self.text("Исключено участков", "Ranges excluded") + f" · {added}" +
+                        ("   ·   Ctrl+Z" if added else ""))
+
     def edit(self, op, pair=None):
+        if op == "auto" and self.session.analysis.items[self.index].get("role") == "blank":
+            return self.review_spikes("current")
         try:
             if op in ("batch", "selected", "all"):
                 ids = ([int(x) for x in self.samples.selection() if x.isdigit()] if op == "selected" else
-                       [i for i, x in enumerate(self.session.analysis.items) if x.get("role") != "blank"
-                        and (op == "all" or x.get("unmarked") and not x["bg"] and not x["signal"])])
+                       [i for i, x in enumerate(self.session.analysis.items)
+                        if op == "all" or x.get("unmarked") and not x["bg"] and not x["signal"]])
                 done, skipped = self.session.auto_many(ids, ask_spikes=self.ask_spikes)
             elif op == "auto":
                 self.session.auto(self.index, ask_spikes=self.ask_spikes)
@@ -550,7 +613,7 @@ def run(spec, paths, *, reset, lang):
     try:
         ui = Desktop(root, spec, reset, lang)
         if paths:
-            ui.open_paths(paths)
+            ui.open_paths(paths, prompt=True)
         if spec.get("fallback"):
             ui.status.set(ui.text("Не удалось запустить выбранную оболочку. Открыта Tk. Проверьте плагин в центре плагинов.",
                                   "The selected shell failed to start. Tk opened instead. Check the plugin in Plugin Center."))

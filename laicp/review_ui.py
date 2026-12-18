@@ -111,8 +111,10 @@ class ReviewActions:
     def sync_unit(self):
         for box in (self.unit_box, self.results_panel.unit_box):
             box.setCurrentIndex(box.findData(self.unit))
-        for box in (self.mode, self.results_panel.views):
-            box.setItemText(box.findData("ppm"), tr("Концентрации, ppm").replace("ppm", tr(units.title(self.unit))))
+        caption = tr("Концентрации, ppm").replace("ppm", tr(units.title(self.unit)))
+        self.mode.setItemText(self.mode.findData("ppm"), caption)
+        panel = self.results_panel
+        panel.views.setTabText(panel.tab_keys.index("ppm"), caption)
 
     def change_unit(self, unit):
         if unit == self.unit:

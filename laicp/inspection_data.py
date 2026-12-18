@@ -212,7 +212,9 @@ def calculation(a, index, channel, unit="ppm"):
                  ["Эталон дрейфа", drift.get(item["kind"], ""), ""],
                  ["Модель дрейфа чувствительности", sensitivity, ""],
                  ["Множитель чувствительности", data.get("gain", 1.), ""],
-                 ["Чистый сигнал", data["net"], "CPS"]])
+                 ["Чистый сигнал", data["net"], "CPS"],
+                 ["Среднее Aᵢ / Iᵢ", data.get("mean_ratio"), ""],
+                 ["N отношений", data.get("mean_ratio_n"), ""]])
     if item["kind"] == "spot" and drift.get("level_spots"):
         rows.append(["Наклон до выравнивания", data["level_slope"], "CPS/s"])
     for key, entry in active_stages(item, c).items():
@@ -326,6 +328,9 @@ def _calculate(payload, params):
         report = comparison(analysis(params["previous"]), current, **arg)
     elif mode == "calculation":
         report = calculation(current, **arg)
+    elif mode == "explanation":
+        from .method_info import explain
+        report = explain(current, **arg)
     else:
         report = overview(current, **arg)
     return json.dumps(report, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()

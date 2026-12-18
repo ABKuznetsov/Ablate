@@ -3,9 +3,10 @@
 from copy import deepcopy
 from pathlib import Path
 
-from . import auto_spikes
+from . import auto_spikes, blanks
 from .analysis import Analysis, sparkline
-from .adapter import CoreAnalysis, automatic, automatic_many, export_options, read_iolite, read_trace
+from .adapter import (CoreAnalysis, automatic, automatic_many, export_options,
+                      inspect_intervals, read_iolite, read_trace)
 from .archive import read_archive
 from .history import History
 from .masks import validate_masks
@@ -32,6 +33,7 @@ class Session:
     def __init__(self, history: History | None = None):
         self.last_auto_exclusions = 0
         self.lock_intervals = False
+        self.limit_spots = False
         self.open(empty_project() if history is None else history)
 
     @classmethod
@@ -51,14 +53,16 @@ class Session:
         self.open(History.load(data))
 
     def import_iolite(self, path: Path, kind: str = "auto",
-                      laser: float | None = None, speed: float | None = None, *, auto_mark=True) -> None:
+                      laser: float | None = None, speed: float | None = None, *, auto_mark=True, gases=None) -> None:
         path = Path(path)
         files = {path.name: path.read_bytes()} if path.suffix.casefold() == ".pxp" else read_archive(path)
         result = read_iolite(files, path.stem, kind, laser, speed, auto_mark=auto_mark)
+        from .gases import store as store_gases
+        store_gases(result["settings"], gases)
         self.open(History(result["raw"], result["settings"]))
 
     def import_files(self, files: list[tuple[str, bytes]], kind: str = "spot",
-                     laser: float | None = None, speed: float | None = None, *, background="local", auto_mark=True) -> None:
+                     laser: float | None = None, speed: float | None = None, *, background="local", auto_mark=True, gases=None) -> None:
         require(0 < len(files) <= 500, "Выберите до 500 файлов одной серии.")
         traces = []
         for name, data in files:
@@ -66,7 +70,7 @@ class Session:
                 traces.append(read_trace(name, data))
             except ValueError as exc:
                 raise ValueError(f"{name} · {exc}") from exc
-        self.open(new_project(traces, kind, laser, speed, background=background, auto_mark=auto_mark))
+        self.open(new_project(traces, kind, laser, speed, background=background, auto_mark=auto_mark, gases=gases))
 
     def intervals_locked(self, index: int) -> bool:
         return self.lock_intervals and not self.analysis.items[index]["auto"]
@@ -99,6 +103,44 @@ class Session:
         require(self.analysis.items, "В проекте нет измерений. Сначала импортируйте данные.")
         require(type(i) is int and 0 <= i < len(self.analysis.items), "Выберите анализ.")
 
+    def review_spikes(self, indices, *, ask_spikes):
+        """Explicit review always asks. Retain manual boundaries and earlier masks."""
+        self.last_auto_exclusions = 0
+        settings = self.history.settings
+        items = settings["items"]
+        records = {}
+        for i in indices:
+            self.check_index(i)
+            item = items[i]
+            if item.get("role") == "blank":
+                trace = self.analysis.trace(i)
+                records[i] = (trace, [None, blanks.bounds(item, trace)])
+            elif item["signal"] and item["bg"]:
+                records[i] = (self.analysis.trace(i), [item["bg"], item["signal"]])
+        require(records, "Сначала выберите фон и сигнал.")
+        hits = inspect_intervals(list(records.values()), auto_spikes.sensitivity())
+        found = {}
+        for i, report in zip(records, hits, strict=True):
+            item = items[i]
+            window = blanks.selection(item, self.analysis.trace(i)) if item.get("role") == "blank" else item
+            found[i] = auto_spikes.candidates(window, report)
+        count = sum(map(len, found.values()))
+        if count and auto_spikes.decide(settings, self.raw, found, ask_spikes, review=True):
+            added = 0
+            for i in found:
+                key = auto_spikes.mask_key(items[i])
+                change = len(items[i].get(key, ())) - len(self.analysis.items[i].get(key, ()))
+                if not change:
+                    continue
+                validate_masks(items[i], self.analysis.trace(i)["channels"])
+                if items[i].get("periods"):
+                    Analysis(self.raw, settings).profile(i, items[i]["periods"])
+                added += change
+            if added:
+                self.edit(settings)
+                self.last_auto_exclusions = added
+        return count
+
     def auto(self, i: int, *, ask_spikes=None) -> None:
         self.last_auto_exclusions = 0
         self.check_index(i)
@@ -106,7 +148,9 @@ class Session:
         settings = self.history.settings
         item = settings["items"][i]
         require(item.get("role") != "blank", "Для бланка выберите участок фона.")
-        report = automatic(self.analysis.trace(i), inspect_spikes=ask_spikes is not None)
+        report = automatic(self.analysis.trace(i), inspect_spikes=ask_spikes is not None,
+                           limit_spot=self.limit_spots and item["kind"] == "spot",
+                           spike_level=auto_spikes.sensitivity() if ask_spikes else "normal")
         proposal = report["intervals"] if ask_spikes is not None else report
         require(proposal, "Устойчивого сигнала нет. Выберите фон и сигнал вручную. Границы сохранены.")
         set_intervals(item, *proposal, auto=True)
@@ -129,10 +173,15 @@ class Session:
             selected[i] = self.analysis.items[i]
         targets = {i: item["trace"] for i, item in selected.items()
                    if item.get("role") != "blank" and not self.intervals_locked(i)}
-        if not targets:
+        background_ids = [i for i in selected if selected[i].get("role") == "blank" and ask_spikes is not None]
+        if not targets and not background_ids:
             return [], list(selected)
         traces = list(dict.fromkeys(targets.values()))
-        reports = automatic_many([self.raw["traces"][t] for t in traces], inspect_spikes=ask_spikes is not None)
+        profiles = {t for i, t in targets.items() if selected[i]["kind"] == "profile"}
+        limits = [j for j, t in enumerate(traces) if self.limit_spots and t not in profiles]
+        reports = automatic_many([self.raw["traces"][t] for t in traces],
+                                 inspect_spikes=ask_spikes is not None, limit_spots=limits,
+                                 spike_level=auto_spikes.sensitivity() if ask_spikes else "normal") if targets else []
         pairs = [p["intervals"] for p in reports] if ask_spikes is not None else reports
         hits = dict(zip(traces, reports, strict=True)) if ask_spikes is not None else {}
         found = {}
@@ -169,6 +218,15 @@ class Session:
                 found[i] = events
             applied.add(i)
             occupied[trace] = {i}
+        if background_ids:
+            records = [(self.analysis.trace(i), [None, blanks.bounds(items[i], self.analysis.trace(i))])
+                       for i in background_ids]
+            reports = inspect_intervals(records, auto_spikes.sensitivity())
+            for i, report in zip(background_ids, reports, strict=True):
+                events = auto_spikes.candidates(blanks.selection(items[i], self.analysis.trace(i)), report)
+                if events:
+                    found[i] = events
+                    applied.add(i)
         if found:
             if not auto_spikes.decide(settings, self.raw, found, ask_spikes):
                 return [], list(selected)
@@ -182,7 +240,8 @@ class Session:
                 if items[i] == self.analysis.items[i]:
                     applied.discard(i)
         if applied:
-            added = sum(len(items[i].get("masks", ())) - len(self.analysis.items[i].get("masks", ())) for i in applied)
+            added = sum(len(items[i].get(auto_spikes.mask_key(items[i]), ())) -
+                        len(self.analysis.items[i].get(auto_spikes.mask_key(items[i]), ())) for i in applied)
             self.edit(settings)
             self.last_auto_exclusions = added
         return [i for i in selected if i in applied], [i for i in selected if i not in applied]

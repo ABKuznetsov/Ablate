@@ -1,4 +1,8 @@
 """System surfaces with Ablate's amethyst accent, independent of plot colors."""
+from functools import lru_cache
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 from .notation import isotope
 from .presentation import PALETTE
 from PySide6.QtCore import Qt
@@ -22,6 +26,7 @@ _PATHS = {
   'folder':'M4 5h6l2 3h8q2 0 2 2v8q0 2-2 2H4q-2 0-2-2V7q0-2 2-2ZM2 10h20',
   'down':'m6 9 6 6 6-6', 'right':'m9 6 6 6-6 6', 'left':'m15 6-6 6 6 6',
   'plus':'M5 12h14M12 5v14', 'minus':'M5 12h14', 'close':'M6 6l12 12M6 18 18 6',
+  'keyboard':'M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2ZM5 9h.4M9.5 9h.4M14 9h.4M18.5 9h.4M5 12h.4M9.5 12h.4M14 12h.4M18.5 12h.4M8 15.5h8',
   'search':'M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM16 16l5 5',
   'edit':'m4 15-1 6 6-1L21 8q1-1 0-2l-3-3q-1-1-2 0ZM14 5l5 5',
   'help':'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM9 9a3 3 0 1 1 5 2.2Q12 12 12 14M12 17v.2',
@@ -138,7 +143,47 @@ def set_symbol(widget, symbol, palette=None):
     widget.setIcon(icon(symbol, palette[role]))
 
 
-def theme(text_scale=100, button_scale=100, palette=None):
+@lru_cache(maxsize=1)
+def _arrow_folder():
+    # QSS image URLs need actual files, including when running from a zip.
+    return TemporaryDirectory(prefix="ablate-icons-")
+
+
+@lru_cache(maxsize=12)
+def _arrows(color, width):
+    paths = {"down": "M2 4l5 5 5-5", "up": "M2 10l5-5 5 5", "right": "M4 2l5 5-5 5"}
+    images = {}
+    try:
+        for name, path in paths.items():
+            dest = Path(_arrow_folder().name) / f"{name}-{color[1:]}.svg"
+            if not dest.exists():
+                dest.write_text(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14">'
+                    f'<path fill="none" stroke="{color}" stroke-width="2" stroke-linecap="round" '
+                    f'stroke-linejoin="round" d="{path}"/></svg>', encoding="ascii")
+            images[name] = f'image:url("{dest.as_posix()}")'
+    except OSError:
+        return ""
+    spin = min(width, 10)
+    space = width + 8
+    return f"""
+    QComboBox, QSpinBox, QDoubleSpinBox {{padding-right:{space}px}}
+    QComboBox::drop-down {{subcontrol-origin:border;subcontrol-position:top right;border:none;width:{space}px}}
+    QComboBox::down-arrow, QPushButton::menu-indicator, QToolButton::menu-indicator,
+    QHeaderView::down-arrow {{ {images["down"]};width:{width}px;height:{width}px }}
+    QHeaderView::up-arrow {{ {images["up"]};width:{width}px;height:{width}px }}
+    QSpinBox::up-button, QDoubleSpinBox::up-button {{
+        subcontrol-origin:border;subcontrol-position:top right;width:{space}px;border:none}}
+    QSpinBox::down-button, QDoubleSpinBox::down-button {{
+        subcontrol-origin:border;subcontrol-position:bottom right;width:{space}px;border:none}}
+    QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ {images["up"]};width:{spin}px;height:{spin}px }}
+    QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ {images["down"]};width:{spin}px;height:{spin}px }}
+    QTreeView::branch:has-children:open {{ {images["down"]} }}
+    QTreeView::branch:has-children:closed, QMenu::right-arrow {{ {images["right"]} }}
+    """
+
+
+def theme(text_scale=100, button_scale=100, palette=None, table_scale=100):
     c = palette or colors()
     def f(px):
         return round(px*text_scale/100)
@@ -231,6 +276,7 @@ def theme(text_scale=100, button_scale=100, palette=None):
         background:{base};color:{text};border:1px solid {border};border-radius:4px;padding:{b(4)}px {b(6)}px;min-height:{b(19)}px}}
     QLineEdit:focus,QComboBox:focus,QSpinBox:focus,QDoubleSpinBox:focus,
     QTextEdit:focus,QTextBrowser:focus,QPlainTextEdit:focus {{border-color:{accent}}}
+    {_arrows(accent_text, b(12))}
     QComboBox QAbstractItemView, QMenu {{background:{base};color:{text};border:1px solid {border};padding:4px}}
     QMenu::item {{padding:{b(6)}px 25px {b(6)}px 10px}}
     QMenu::item:selected {{background:{selection};color:{c['selection_text']}}}
@@ -239,6 +285,8 @@ def theme(text_scale=100, button_scale=100, palette=None):
     QMenuBar::item:selected {{background:{hover};color:{accent_text};border-radius:3px}}
     QTreeWidget,QTableView,QTableWidget,QListWidget {{border:none;background:{base};color:{text};alternate-background-color:{alt};
         gridline-color:{border};outline:none;selection-background-color:{selection};selection-color:{c['selection_text']}}}
+    QTableView, QTableView QHeaderView {{font-size:{round(f(13)*table_scale/100)}px}}
+    QTableView QHeaderView::section {{font-size:{round(f(12)*table_scale/100)}px}}
     QTreeWidget::item {{height:{max(f(26),b(30))}px;border-radius:4px}}
     QTreeWidget::item:selected,QTableView::item:selected,QTableWidget::item:selected,QListWidget::item:selected {{
         background:{selection};color:{c['selection_text']}}}

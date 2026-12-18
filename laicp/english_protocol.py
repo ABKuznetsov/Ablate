@@ -171,6 +171,9 @@ EN = {
         "Remove the signal mask from this channel before running a plugin.",
 
     # shortcut_dialog.py
+    "Команды меню": "Menu commands",
+    "Сочетание клавиш": "Shortcut",
+    "Найти команду или сочетание клавиш": "Find command or shortcut",
     "Горячие клавиши": "Keyboard shortcuts",
     "Горячие клавиши…": "Keyboard shortcuts…",
     "Команды обработки": "Processing commands",

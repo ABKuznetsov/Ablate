@@ -42,11 +42,11 @@ def _fit_headers(a):
 def results_table(a):
     fit = _fit_headers(a)
     extra = ["Локальный фон канала", *fit] if any(s.get("local_background") for s in a.items) else []
-    yield ["Анализ", "Файл", "Роль", "Канал", "Фон, CPS", "Среднее, CPS", "Чистый, CPS",
+    yield ["Анализ", "Файл", "Роль", "Канал", "Фон, CPS", "Среднее, CPS", "Чистый, CPS", "Среднее Aᵢ / Iᵢ",
            "SD, CPS", "RSD, %", "Отношение к ВС", "Концентрация, ppm", "Источник ppm",
            "Тип измерения", "Выбран для калибровки", "Канал отношения", "Пар для ppm",
            "Фон до, CPS", "Чистый до, CPS", "Множитель дрейфа", "Предупреждение",
-           "2SE, CPS", "N сигнала", "Заменено в обоих окнах", *extra]
+           "2SE, CPS", "N сигнала", "Заменено в обоих окнах", "N отношений", *extra]
     for i, item in enumerate(a.items):
         if not item.get("included", True):
             continue
@@ -56,8 +56,8 @@ def results_table(a):
         suffix = [_KINDS[item["kind"]], "Да" if i in a.references else "Нет"]
         if role == "blank":
             for c, n, mean, sd, se, rsd in blanks.inspect(a, i)[1]:
-                yield [*prefix, c, None, mean, None, sd, rsd, None, None, "", *suffix,
-                       None, None, None, None, None, "", se, n, None, *([None] * len(extra))]
+                yield [*prefix, c, None, mean, None, None, sd, rsd, None, None, "", *suffix,
+                       None, None, None, None, None, "", se, n, None, None, *([None] * len(extra))]
             continue
         for c, row in a.results(i).items():
             source = "Задано" if i in a.references or c in cal.selected_internals(a, i) else "Расчёт"
@@ -67,11 +67,11 @@ def results_table(a):
             detail = [method] if extra else []
             detail.extend(local_fit(row) if method == "linear" else [None] * len(fit))
             yield [*prefix, c, row["bg"], row["mean"],
-                   row["net"], row["sd"], row["rsd"], row["ratio"], row["ppm"],
+                   row["net"], row["mean_ratio"], row["sd"], row["rsd"], row["ratio"], row["ppm"],
                    source if row["ppm"] is not None else "", *suffix, cal.primary(a, i), n,
                    row.get("bg_local", row["bg"]), row.get("net_before", row["net"]), row.get("gain", 1.),
                    row.get("status", ""), row["two_se"], row.get("n", item["signal"][1] - item["signal"][0] + 1),
-                   row["replaced"], *detail]
+                   row["replaced"], row["mean_ratio_n"], *detail]
 
 
 def pairs_table(a):
@@ -259,7 +259,7 @@ def masks_table(a):
     yield ["№", "Измерение", "Каналы", "Начало, с", "Конец, с", "Отсчётов в участке", "Примечание"]
     for i, item in enumerate(a.items):
         times = a.trace(i)["time"]
-        for mask in item.get("masks", []):
+        for mask in item.get("blank_masks" if item.get("role") == "blank" else "masks", []):
             start, end = mask["start"], mask["end"]
             yield [i + 1, item["name"], ", ".join(mask["channels"]), times[start], times[end],
                    end - start + 1, mask.get("note", "")]
@@ -416,7 +416,7 @@ def workbook(a, i, c, periods, *, result_label=None, unit="ppm"):
         tables["Профили"] = profiles_table(a)
     if any(_show_replacements(s) for s in a.items):
         tables["Замены"] = replacements(a)
-    if any(s.get("masks") for s in a.items):
+    if any(s.get("masks") or s.get("blank_masks") for s in a.items):
         tables["Исключённые участки"] = masks_table(a)
     if any(s.get("element_references") for s in a.items):
         tables["Привязки по каналам"] = element_references_table(a)
