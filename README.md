@@ -9,6 +9,14 @@
 
 Ablate is designed for routine laboratory workflows, advanced scientific research, and the development of new analytical methods within a unified, extensible environment.
 
+## Download
+
+**[Download Windows x64 Installer](https://github.com/ABKuznetsov/Ablate/releases/latest/download/Ablate_Setup_x64.exe)**
+
+**[Download macOS 14+ Installer for Apple Silicon (.pkg)](https://github.com/ABKuznetsov/Ablate/releases/download/v0.7.13/Ablate-0.7.13-macOS-arm64.pkg)** · [SHA-256](https://github.com/ABKuznetsov/Ablate/releases/download/v0.7.13/Ablate-0.7.13-macOS-arm64.pkg.sha256)
+
+The macOS installer is unsigned and has not been notarized by Apple.
+
 ## Key features
 
 - Import of experimental data, including iolite projects.
@@ -23,11 +31,6 @@ Ablate is designed for routine laboratory workflows, advanced scientific researc
 - SDK for developing, testing, and integrating custom analytical algorithms.
 
 Ablate is built on the modular **Scientific Core** architecture, providing a flexible and reproducible environment for scientific data analysis while allowing researchers to develop and integrate independent computational methods.
-
-## Download
-
-**[Download Windows x64 Installer](https://github.com/ABKuznetsov/Ablate/releases/latest/download/Ablate_Setup_x64.exe)**
-
 
 ## License
 
