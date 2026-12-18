@@ -4,7 +4,7 @@ from decimal import Decimal, DecimalException, localcontext
 from math import isfinite
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QSize, QSignalBlocker, QItemSelection, QItemSelectionModel
+from PySide6.QtCore import QEvent, Qt, QSize, QSignalBlocker, QItemSelection, QItemSelectionModel
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFormLayout, QInputDialog,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget,
@@ -12,9 +12,9 @@ from PySide6.QtWidgets import (
 )
 
 from .dialogs import Dialog
-from . import calibration, folders, internal_import, units
+from . import calibration, folders, internal_import, units, standards_workflow
 from .language import tr
-from .notation import formula
+from .notation import formula, shown
 from .panels import split
 from .columns import columns
 from .style import isotope, set_symbol
@@ -88,16 +88,6 @@ def number(field, optional=True):
     except ValueError:
         pass
     raise ValueError("Введите число. Десятичный разделитель — точка или запятая.")
-
-
-def shown(v, digits=6):
-    if v is None:
-        return "—"
-    if v == 0:
-        return "0"
-    if abs(v) >= 1e7 or abs(v) < 0.001:
-        return f"{v:.{digits-1}g}"
-    return f"{float(f'{v:.{digits}g}'):,f}".rstrip("0").rstrip(".").replace(",", "\u2009").replace(".", ",")
 
 
 def table(headers, key="", widths=(), expand=None):
@@ -209,7 +199,7 @@ class Calibration(Dialog):
 
     def __init__(self, session, i, parent):
         super().__init__(parent)
-        self.setWindowTitle("Стандарты и калибровка")
+        self.setWindowTitle("Стандарты")
         self.resize(930, 600)
         self.session, self.i, self.a = session, i, session.analysis
         self.unit = getattr(parent, "unit", "ppm")
@@ -226,16 +216,17 @@ class Calibration(Dialog):
                 amounts[cal["internal"]] = item["internal_ppm"]
             self.values[j] = {k: _Concentration(v, self.unit) for k, v in amounts.items()}
 
-        self.materials = {j: name.strip() for j, name in calibration.materials(cal).items()}
-        self.sources = dict(cal.get("library", {}))
+        refs, self.materials, self.sources, self.comparisons = standards_workflow.draft(self.a)
+        self.initial_refs = set(refs)
+        self.comparison_mode = False
         self._reviewed_channels = {}
         self.references = list(self.materials)
         self.known = {j: {c: _Concentration(v, self.unit) for c, v in ppm.items()}
-                      for j, ppm in calibration.references(cal).items()}
+                      for j, ppm in refs.items()}
 
         col = lay(self, 16, 10, True)
         pending = sum(bool(s.get("unmarked")) for s in self.a.items)
-        title = label("Калибровка по стандартам", "sampleTitle")
+        title = label("Стандарты", "sampleTitle")
         if pending:
             col.addWidget(row(title, None, label(tr("Без разметки") + f" · {pending}", "sub")))
         else:
@@ -245,6 +236,17 @@ class Calibration(Dialog):
         self.external_tab()
         self.internal_tab()
         self.drift_tab()
+        self.comparison_page = QWidget()
+        self.comparison_layout = lay(self.comparison_page, 12, 10, True)
+        self.comparison_only = QCheckBox("Автопривязка проб только к образцам сравнения")
+        self.comparison_only.setChecked(cal.get("comparison_only", False))
+        self.comparison_only.setToolTip("Ручные привязки сохраняются.")
+        self.comparison_only.toggled.connect(self.match_preview)
+        self.calculate_comparison = button("Рассчитать по эталонам…", self.comparison_preview)
+        self.comparison_layout.addWidget(row(self.calculate_comparison, None, self.comparison_only))
+        self.comparison_layout.addWidget(label("Выберите готовый состав из библиотеки или укажите содержание ВС и рассчитайте недостающие значения.", "sub", True))
+        self.tabs.addTab(self.comparison_page, "Образцы сравнения")
+        self.tabs.currentChanged.connect(self._reference_tab)
         self.note = label("", "flag", True)
         self.note.hide()
         col.addWidget(self.note)
@@ -253,6 +255,8 @@ class Calibration(Dialog):
                           None, button("Отмена", self.reject), self.apply_button))
         self.refresh_references([i] if i in self.references else self.references[:1])
         self.refresh_samples()
+        if i in self.comparisons:
+            self.tabs.setCurrentWidget(self.comparison_page)
         if pending and not self.candidates:
             self.empty.setText(tr("Сначала задайте фон и сигнал."))
             self.tabs.setEnabled(False)
@@ -317,52 +321,77 @@ class Calibration(Dialog):
         self.tabs.addTab(page, "Внешние стандарты")
         body = lay(page, 12, 12)
         left = lay(spacing=8, vertical=True)
-        left.addWidget(label("Спектры эталонов", "heading"))
-        candidates = {None: "Выберите спектр"}
-        candidates.update({j: self.reference_title(j) for j, s in enumerate(self.a.items)
-                           if s.get("included", True) and s.get("role") != "blank"})
-        self.candidates = set(candidates) - {None}
-        self.standard = combo(candidates)
-        self.standard.setMinimumContentsLength(12)
-        self.standard.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.add = button("Добавить", self.add_reference)
-        self.multiple = button("Несколько…", self.add_multiple)
-        self.standard.currentIndexChanged.connect(self.update_add)
-        chooser = row(self.standard, self.add, self.multiple)
-        chooser.layout().setStretch(0, 1)
-        left.addWidget(chooser)
-        self.match_kind = QCheckBox("Подбирать эталоны по типу измерения")
-        self.match_kind.setToolTip("Точки калибруются по точкам, профили по профилям. Ручной выбор сохраняется.")
-        self._match_choice = self.a.cal.get("reference_mode")
-        self.match_kind.setChecked(self._match_choice == "kind" or
-                                   (self._match_choice is None and not self.references))
-        self.match_kind.clicked.connect(self._choose_matching)
-        left.addWidget(self.match_kind)
-        self.match_info = label("", "sub", True)
-        self.match_info.setProperty("keepText", True)
-        left.addWidget(self.match_info)
-        self.ref_list = table(["Спектр", "Материал", ""], "calibration.spectra", (128, 112, 36), (0, 1))
+        self.candidates = {j for j, s in enumerate(self.a.items)
+                           if (s.get("unmarked") or s.get("included", True)) and s.get("role") != "blank"}
+        self.library_button = button("Из библиотеки…", lambda: self.choose_library())
+        self.library_button.setToolTip("Выделите несколько строк с Ctrl или Shift, чтобы назначить общий материал.")
+        self.spectra_title = label("Спектры эталонов", "heading")
+        left.addWidget(row(self.spectra_title, None, self.library_button))
+        self.ref_list = table(["Спектр", "Материал"], "calibration.materials", (193, 148), (0, 1))
         self.ref_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.ref_list.verticalHeader().setDefaultSectionSize(36)
-        left.addWidget(self.ref_list, 1)
-        self.library_button = button("Из библиотеки…", lambda: self.choose_library())
-        self.remove_selected = button("Убрать выбранные", self.remove_selection)
-        self.selected_count = label("", "teal")
         self.ref_list.itemSelectionChanged.connect(self.update_selection)
-        left.addWidget(row(self.selected_count, None, self.library_button, self.remove_selected))
-        left.addWidget(label("Ctrl и Shift выделяют несколько спектров. Для повторов одного "
-                             "материала состав задаётся один раз.", "sub", True))
+        self.ref_list.cellDoubleClicked.connect(lambda r, c: self.choose_library() if c == 0 else None)
+        left.addWidget(self.ref_list, 1)
+        self.multiple = button("Добавить спектры…", self.add_multiple)
+        self.remove_selected = button("Убрать выбранные", self.remove_selection)
+        self.comparison_actions = row(self.multiple, None, self.remove_selected)
+        self.comparison_actions.hide()
+        left.addWidget(self.comparison_actions)
+        self.match_kind = QCheckBox("Подбирать эталоны по типу измерения")
+        self._match_choice = self.a.cal.get("reference_mode")
+        self.match_kind.setChecked(self._match_choice == "kind" or
+                                   (self._match_choice is None and not self.a.references))
+        self.match_kind.clicked.connect(self._choose_matching)
+        left.addWidget(self.match_kind)
         right = lay(spacing=8, vertical=True)
-        right.addWidget(label("Состав эталонов, " + self.unit_name, "heading"))
+        composition_heading = label("Состав эталонов, " + self.unit_name, "heading")
+        composition_heading.setMinimumHeight(self.library_button.sizeHint().height())
+        right.addWidget(composition_heading)
         self.grid = self.matrix("calibration.external")
         self.grid.cellChanged.connect(self.record_known)
         right.addWidget(self.grid, 1)
-        self.empty = label("Добавьте спектр эталона слева.\nЗдесь появится таблица его каналов.", "sub", True)
+        self.empty = label("", "sub", True)
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         right.addWidget(self.empty, 1)
         right.addWidget(label("Укажите содержание элементов. Оксиды пересчитайте на элементы. "
                               "Оставьте неизвестные значения пустыми.", "sub", True))
-        body.addWidget(self._panes("calibration.external", left, right, [413, 490]))
+        self.external_layout = body
+        self.ref_panes = self._panes("calibration.external", left, right, [413, 490])
+        body.addWidget(self.ref_panes)
+
+    def _reference_tab(self, index):
+        comparison = self.tabs.currentWidget() == self.comparison_page
+        if (index != 0 and not comparison) or self.comparison_mode == comparison:
+            return
+        self.comparison_mode = comparison
+        target = self.comparison_layout if comparison else self.external_layout
+        target.addWidget(self.ref_panes, 1)
+        self.ref_panes.show()
+        self.comparison_actions.setVisible(comparison)
+        self.spectra_title.setText(tr("Образцы сравнения" if comparison else "Спектры эталонов"))
+        self._show_group([self.i])
+
+    def _show_group(self, selected):
+        active = []
+        for r, j in enumerate(self.references):
+            hide = (j in self.comparisons) != self.comparison_mode
+            self.ref_list.setRowHidden(r, hide)
+            if not hide:
+                active.append(r)
+        self.grid.setVisible(bool(active))
+        self.empty.setText(tr("Добавьте спектры образцов сравнения." if self.comparison_mode else
+                              "В дереве измерений выберите «Переместить в → Внешние стандарты»."))
+        self.empty.setVisible(not active)
+        self.ref_list.clearSelection()
+        chosen = [r for r in active if self.references[r] in selected]
+        select_rows(self.ref_list, chosen or (active[:1] if selected else []))
+        self.update_selection()
+        self._show_compositions()
+
+    def _show_compositions(self):
+        for col, group in enumerate(self.groups, 1):
+            self.grid.setColumnHidden(col, all((j in self.comparisons) != self.comparison_mode for j in group))
 
     def internal_tab(self):
         page = QWidget()
@@ -435,61 +464,58 @@ class Calibration(Dialog):
 
     def match_preview(self):
         if not self.match_kind.isChecked():
-            self.match_info.setText(tr("Для автоматического расчёта выбраны все эталоны."))
+            self.match_kind.setToolTip(tr("Авто · образцы сравнения" if self.comparison_only.isChecked() else
+                                           "Для автоматического расчёта выбраны все эталоны."))
             return
         automatic = {s["kind"] for i, s in enumerate(self.a.items) if i not in self.references
                      and s.get("included", True) and s.get("role", "sample") == "sample"
                      and "reference_ids" not in s}
         parts, details = [], []
         for kind, title in (("spot", "Точки"), ("profile", "Профили")):
-            ids = [j for j in self.references if self.a.items[j]["kind"] == kind]
+            ids = [j for j in self.references if self.a.items[j]["kind"] == kind
+                   and (not self.comparison_only.isChecked() or j in self.comparisons)]
             if not ids and kind not in automatic:
                 continue
             text = str(len(ids)) if ids else tr("нет эталона")
             parts.append(tr(title) + " · " + text)
             details.extend(self.reference_title(j) for j in ids)
-        self.match_info.setText("     ".join(parts))
-        self.match_info.setToolTip("\n".join(details) or tr("Добавьте спектр эталона слева."))
-
-    def update_add(self):
-        j = self.standard.currentData()
-        self.add.setEnabled(j is not None and j not in self.references)
-        self.multiple.setEnabled(bool(self.candidates.difference(self.references)))
+        hint = tr("Точки калибруются по точкам, профили по профилям. Ручной выбор сохраняется.")
+        self.match_kind.setToolTip("\n".join([hint, "     ".join(parts), *details]))
 
     def selected_references(self) -> list[int]:
         rows = sorted(idx.row() for idx in self.ref_list.selectionModel().selectedRows())
-        return [self.ref_list.item(r, 0).data(Qt.ItemDataRole.UserRole) for r in rows]
+        return [self.ref_list.item(r, 0).data(Qt.ItemDataRole.UserRole) for r in rows if not self.ref_list.isRowHidden(r)]
 
     def update_selection(self):
         n = len(self.selected_references())
-        self.selected_count.setText(f"Выбрано · {n}")
         self.library_button.setEnabled(n > 0)
         self.remove_selected.setEnabled(n > 0)
+        self.calculate_comparison.setEnabled(n > 0 and self.comparison_mode)
 
     def add_multiple(self):
         from .spectrum_picker import SpectrumPicker
-        dialog = SpectrumPicker(self.a, self.references, self)
+        dialog = SpectrumPicker(self.a, self.references, self, comparison=True)
         if dialog.exec():
             self.add_references(dialog.selection)
         dialog.deleteLater()
-
-    def add_reference(self):
-        self.add_references([self.standard.currentData()])
 
     def add_references(self, indices):
         available = self.candidates.difference(self.references)
         added = list(dict.fromkeys(j for j in indices if j in available))
         if not added:
+            if indices and all(j in self.references for j in indices):
+                self._show_group(indices)
             return
         for j in added:
             self.known.setdefault(j, {})
             self.materials.setdefault(j, "")
         self.references.extend(added)
+        if self.comparison_mode:
+            self.comparisons.update(added)
         # Existing ACF files retain their original calculation until a new
         # reference is selected. An explicit choice of all types is sticky.
         if self._match_choice is None:
             self.match_kind.setChecked(True)
-        self.standard.setCurrentIndex(0)
         self.refresh_references(added)
         self.ref_list.scrollToBottom()
         self.refresh_samples()
@@ -502,17 +528,19 @@ class Calibration(Dialog):
 
     def remove_references(self, indices):
         removed = set(indices)
+        self.comparisons.difference_update(removed)
+        if not self.comparisons:
+            self.comparison_only.setChecked(False)
         self.references = [j for j in self.references if j not in removed]
-        self.refresh_references()
+        self.refresh_references([j for j in self.selected_references() if j not in removed])
         self.refresh_samples()
 
     def refresh_references(self, selected=None):
         selected = set(self.selected_references() if selected is None else selected)
-        self.update_add()
+        self.multiple.setEnabled(bool(self.candidates.difference(self.references)))
         self.match_preview()
-        self.tabs.setTabText(0, f"Внешние стандарты  ·  {len(self.references)}")
-        self.grid.setVisible(bool(self.references))
-        self.empty.setVisible(not self.references)
+        self.tabs.setTabText(0, f"Внешние стандарты  ·  {len(self.references)-len(self.comparisons)}")
+        self.tabs.setTabText(3, f"Образцы сравнения  ·  {len(self.comparisons)}")
         self.ref_list.clearSelection()
         self.ref_list.setRowCount(0)
         self.ref_list.setRowCount(len(self.references))
@@ -527,15 +555,75 @@ class Calibration(Dialog):
             box.lineEdit().setPlaceholderText("Название")
             box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
             self.editors[j] = box
+            box.setProperty("spectrumRow", r)
+            box.installEventFilter(self)
             box.activated.connect(lambda _, idx=j: self.assign_material(idx))
             box.lineEdit().editingFinished.connect(lambda idx=j: self.assign_material(idx))
             self.ref_list.setCellWidget(r, 1, box)
-            remove = button("×", lambda idx=j: self.remove_reference(idx), "flat",
-                            hint=f"Убрать эталон {self.title(j)}")
-            self.ref_list.setCellWidget(r, 2, remove)
-        select_rows(self.ref_list, [r for r, j in enumerate(self.references) if j in selected])
-        self.update_selection()
         self.refresh_compositions()
+        self._show_group(selected)
+
+    def eventFilter(self, widget, event):
+        if event.type() == QEvent.Type.FocusIn and isinstance(widget, QComboBox):
+            r = widget.property("spectrumRow")
+            if r is not None and not self.ref_list.isRowHidden(r) and not self.ref_list.selectionModel().isRowSelected(r):
+                select_rows(self.ref_list, [r])
+        return super().eventFilter(widget, event)
+
+    def comparison_preview(self):
+        from . import comparison_standard
+        ids = self.selected_references()
+        try:
+            settings = self.session.history.settings
+            settings["cal"] = self.calibration()
+            standards_workflow.finalize(settings, self.initial_refs, self.comparisons)
+            report = comparison_standard.preview(self.a, settings, ids)
+        except ValueError as exc:
+            self.error(tr(str(exc)))
+            return
+        dlg = Dialog(self, layout_key="comparison.characterise")
+        dlg.setWindowTitle("Расчёт состава по внешним эталонам")
+        dlg.resize(695, 510)
+        col = lay(dlg, 14, 9, True)
+        name = QLineEdit(report["name"])
+        name.setMaxLength(160)
+        col.addWidget(row("Материал", name))
+        heading = label(" · ".join(self.title(j) for j in ids), "heading", True)
+        heading.setProperty("keepText", True)
+        col.addWidget(heading)
+        col.addWidget(label("Медиана по выделенным повторам. Заданные значения сохранены. Состав фиксируется на момент расчёта.", "sub", True))
+        grid = table(["Канал", "ppm", "Повторы", "Внешние стандарты"], "comparison.characterise",
+                     (105, 124, 92, 192), (3,))
+        grid.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        grid.setRowCount(len(report["rows"]))
+        for r, entry in enumerate(report["rows"]):
+            refs = ", ".join(f"№{j+1}" for j in entry["refs"])
+            values = (isotope(entry["channel"]), shown(entry["ppm"]) if entry["ppm"] else "—",
+                      str(entry["count"] or "—"), tr("Задано") if entry["given"] else refs or tr("Нет расчёта"))
+            for k, text in enumerate(values):
+                cell = QTableWidgetItem(text)
+                cell.setToolTip(report["source"] if k == 3 and refs else text)
+                grid.setItem(r, k, cell)
+        col.addWidget(grid, 1)
+        save = QCheckBox("Сохранить в «Мои эталоны»")
+        note = label("", "flag", True)
+        col.addWidget(note)
+        def accept():
+            try:
+                doc = comparison_standard.adopt(report, name.text(), self.materials.values(), save.isChecked())
+            except (ValueError, OSError) as exc:
+                note.setText(tr(str(exc)))
+                return
+            values = {c: _Concentration(v, self.unit) for c, v in doc["values"].items()}
+            for j in ids:
+                self.materials[j], self.known[j] = doc["name"], values
+            self.sources[doc["name"]] = doc
+            self.refresh_references(ids)
+            self.note.hide()
+            dlg.accept()
+        col.addWidget(row(save, None, button("Отмена", dlg.reject), button("Применить состав", accept, "primary")))
+        dlg.exec()
+        dlg.deleteLater()
 
     def choose_library(self):
         from .library_dialog import LibraryDialog
@@ -545,7 +633,8 @@ class Calibration(Dialog):
         keys = list(dict.fromkeys(c for j in indices for c in self.a.trace(j)["channels"]))
         initial = self.sources.get(self.materials[indices[0]])
         try:
-            dialog = LibraryDialog(self.session.raw, keys, self, choose=True, initial=initial)
+            dialog = LibraryDialog(self.session.raw, keys, self, choose=True, initial=initial,
+                                   targets=[self.title(j) for j in indices])
             if dialog.exec():
                 self.apply_record(dialog.selected_record, indices)
             dialog.deleteLater()
@@ -676,6 +765,7 @@ class Calibration(Dialog):
                     hint = f"{headers[col-1]} · {isotope(c)}" if enabled else "Канал не измерен"
                     cell = self.cell(known.get(c, "") if enabled else "—", enabled, hint)
                     self.grid.setItem(r, col, cell)
+        self._show_compositions()
 
     def record_known(self, r, col):
         if col:
@@ -923,7 +1013,8 @@ class Calibration(Dialog):
                         raise ValueError
                     amounts[c] = value
             except ValueError:
-                self.tabs.setCurrentIndex(0 if grid is self.grid else 1)
+                tab = 3 if grid is self.grid and self.groups[col-1][0] in self.comparisons else 0
+                self.tabs.setCurrentIndex(tab if grid is self.grid else 1)
                 grid.setCurrentCell(r, col)
                 grid.setFocus()
                 raise ValueError(f"{grid.item(r, 0).text()} · {grid.horizontalHeaderItem(col).text()} — "
@@ -946,6 +1037,8 @@ class Calibration(Dialog):
         first = self.references[0] if self.references else None
         cal = dict(standard=first, internal=self.internals[0] if self.internals else "",
                    **spectra.get(first, {"ppm": {}}))
+        if self.comparison_only.isChecked():
+            cal["comparison_only"] = True
         if self.match_kind.isChecked() and (self.references or self._match_choice is not None):
             cal["reference_mode"] = "kind"
         elif not self.match_kind.isChecked() and self._match_choice is not None:
@@ -964,7 +1057,12 @@ class Calibration(Dialog):
             return
         try:
             settings = self.session.history.settings
+            if self.comparison_only.isChecked() and not self.comparisons:
+                self.tabs.setCurrentWidget(self.comparison_page)
+                self.error(tr("Добавьте спектры образцов сравнения."))
+                return
             settings["cal"] = cal = self.calibration()
+            standards_workflow.finalize(settings, self.initial_refs, self.comparisons)
             items = settings["items"]
             sample_rows = {j: r for r, j in enumerate(self.rows)}
             affected = set()

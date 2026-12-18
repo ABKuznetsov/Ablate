@@ -2,7 +2,7 @@
 from collections import defaultdict
 from statistics import fmean, stdev
 
-from . import calibration, review
+from . import calibration, review, blanks, standards_workflow
 from .detection import detection_report, detection_table
 from .export import pairs_table, results_table
 from .longerich import sheets as longerich_sheets
@@ -13,7 +13,7 @@ from .series import require
 VIEWS = {"ppm": "Концентрации, ppm", "net": "Интенсивности, CPS",
          "uncertainty": "Неопределённости", "detection": "Пределы обнаружения",
          "limits": "Пределы методики", "reduction": "Сравнение нормализации",
-         "summary": "Сводка", "quality": "QA/QC", "details": "Детали расчёта"}
+         "blanks": "Холостые пробы", "summary": "Сводка", "quality": "QA/QC", "details": "Детали расчёта"}
 _KINDS = {"spot": "Точка", "profile": "Профиль"}
 _ROLES = {"sample": "Образец", "reference": "Стандарт", "blank": "Холостая проба"}
 
@@ -94,7 +94,7 @@ def sheet(a, view, options=None):
                     if r.get("status"):
                         warnings[r["status"]].append(c)
                 comment = " · ".join(", ".join(keys) + " · " + msg for msg, keys in warnings.items())
-            rows.append([i + 1, item["name"], _KINDS[item["kind"]], _ROLES[role], *values, comment])
+            rows.append([i + 1, item["name"], _KINDS[item["kind"]], standards_workflow.role_text(item, _ROLES[role]), *values, comment])
             ids.append([i])
         note = ("Концентрации эталонов и ВС — заданные значения. Для холостых проб ppm не рассчитываются."
                 if ppm else "Чистый сигнал после поправок. Среднее холостой пробы приведено в деталях расчёта.")
@@ -102,6 +102,9 @@ def sheet(a, view, options=None):
             note += " Нет результатов для требуемых аналитов. Проверьте список каналов, калибровку и содержание ВС."
         elif ppm and (readiness["partial"] or readiness["not_calculated"] or readiness["qc_warning"]):
             note += " " + " · ".join(f"{review.LABELS[k]} {len(v)}" for k, v in readiness.items() if v)
+        skipped = sum(len(d.get("skipped", ())) for d in coverage.values())
+        if skipped:
+            note = f"Пропущено по фону · {skipped}. " + note
     elif view in ("limits", "reduction"):
         from .limits import table
         from .method import comparison
@@ -132,6 +135,10 @@ def sheet(a, view, options=None):
                 ids.append([i])
         note = ("Оценка для отдельного отсчёта по 3 SD фона. Для подтверждения предела обнаружения "
                 "метода нужны независимые холостые пробы.")
+    elif view == "blanks":
+        rows = list(blanks.table(a))
+        ids = [[r[0] - 1] for r in rows[1:]]
+        note = "Для бланков рассчитана статистика фоновых отсчётов. Концентрации не назначаются."
     elif view == "summary":
         selected = options.get("indices")
         rows, ids = _summary(a, samples, selected)

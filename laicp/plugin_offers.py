@@ -4,48 +4,14 @@ from collections import Counter, deque
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import QCheckBox, QPlainTextEdit, QTableWidgetItem
 
-from . import extensions, plugin_catalogue, sci_dialog, sci_package, update_dialog
+from . import sci_dialog, update_dialog
 from .controls import button, label, lay, row, table
 from .core_dialog import _WORKER
 from .dialogs import Dialog
 from .language import tr
 
 
-def _install(offer, *, path=None, blob=None, signer=None):
-    """Recheck pins after user interaction, including changes while the card was open."""
-    manager = extensions.controller()
-    if plugin_catalogue.pending((offer,)) != (offer,):
-        raise ValueError("Состав плагинов изменился. Проверьте обновления ещё раз.")
-    asset = offer.asset
-    if offer.scientific:
-        extensions.install_scientific(manager, blob, signer)
-    else:
-        manager.change(asset.id, "install", path, asset.sha256)
-    if asset.id in manager.errors:
-        raise ValueError(manager.errors[asset.id])
-    # Some first-install data packs can also be the bundled fallback on disk.
-    # A user-initiated download must never inherit their factory defaults.
-    policy = manager.center.policy(asset.id)
-    if policy["active"] or policy["grants"]:
-        manager.configure(asset.id, False, [], {})
-    pin = manager.host.verify(asset.id)
-    if (pin.version, pin.sha256) != (asset.version, asset.sha256):
-        raise ValueError("Установленный пакет не совпадает с выбранным.")
-    return "installed", None
-
-
-def _fetch(offer, installed):
-    asset = offer.asset
-    path = plugin_catalogue.download(asset, update_dialog.CACHE / asset.sha256)
-    if not offer.scientific:
-        return _install(offer, path=path) if installed else ("saved", str(path))
-    # Bind the card to the bytes actually displayed and install those same bytes.
-    blob = sci_package.read(path)
-    obj = sci_package.parse(blob)
-    if (obj.sha256, obj.manifest["id"], obj.version, obj.fingerprint) != (
-            asset.sha256, asset.id, asset.version, asset.signer_sha256):
-        raise ValueError("Пакет изменился после проверки.")
-    return "trust", (obj, blob)
+from .plugin_install import _install, _fetch
 
 
 _STATUS = {"installed": "Установлен", "saved": "Файл сохранён", "skipped": "Пропущен", "error": "Ошибка"}
@@ -95,11 +61,8 @@ class PluginOffers(Dialog):
         self.details.setReadOnly(True)
         self.details.setMinimumHeight(78)
         col.addWidget(self.details, 1)
-        col.addWidget(label("После установки плагины выключены. Выберите разрешения и включите их в центре плагинов.",
-                            "sub", True))
-        if center.installed and any(o.asset.id == "lang-ru" and o.current for o in self.offers):
-            col.addWidget(label("При обновлении lang-ru интерфейс переключится на английский. "
-                                "Чтобы вернуть русский, разрешите перевод и включите lang-ru.", "sub", True))
+        col.addWidget(label("При первой установке выберите разрешения. При обновлении действующие права "
+                            "сохраняются, новые остаются выключенными.", "sub", True))
         if not center.installed and any(not o.scientific for o in self.offers):
             col.addWidget(label("При запуске из исходников пакеты .whl можно только скачать.", "sub", True))
         self.note = label("", "sub", True)
@@ -173,7 +136,7 @@ class PluginOffers(Dialog):
             done = sum(self.counts.values())
             self.note.setText(f"{done+1} / {done+1+len(self.queue)}  ·  {offer.asset.id}")
             self.table.item(self.current, 6).setText(tr("Проверка…"))
-            self.future = _WORKER.submit(_fetch, offer, self.center.installed)
+            self.future = _WORKER.submit(_fetch, offer, self.center.installed, update_dialog.CACHE)
             self.timer.start()
             return
         self.current = None
@@ -211,7 +174,10 @@ class PluginOffers(Dialog):
                     return
                 state, message = "skipped", None
             if state == "installed":
-                self.center.refresh_layers(offer.asset.id)
+                key = offer.asset.id
+                previous = self.center.plugins.installed.get(key) if offer.current else None
+                self.center.after_install(key, previous, self)
+                message = self.center.note.text()
                 self.table.item(i, 3).setText(offer.asset.version)
         except Exception as exc:
             self.failed.append(i)

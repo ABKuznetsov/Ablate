@@ -2,6 +2,7 @@
 from os.path import samestat
 from pathlib import Path
 import re
+import stat
 import tempfile
 from weakref import finalize
 
@@ -14,7 +15,10 @@ _SEGMENT = re.compile(r"[a-f0-9]{32}\.(?:base|[1-9][0-9]*\.delta)")
 def _remove(path: Path, identity) -> bool:
     """Only unlink Core files in the exact directory allocated for this document."""
     try:
-        if path.is_symlink() or path.is_junction() or not samestat(path.stat(), identity):
+        # lstat also exposes Windows junctions on Python 3.11, before Path.is_junction().
+        current = path.lstat()
+        junction = getattr(current, "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+        if stat.S_ISLNK(current.st_mode) or junction or not samestat(current, identity):
             return False
         for f in path.iterdir():
             if f.name in ("HEAD", ".sc-journal.lock") or _SEGMENT.fullmatch(f.name):

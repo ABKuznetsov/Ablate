@@ -16,6 +16,16 @@ _TOKEN = re.compile(r"(?<![\w.])(?:[A-Z][a-z]?-?[1-9][0-9]{0,2}|\^?[1-9][0-9]{0,
 _MASS = re.compile(r"([⁰¹²³⁴⁵⁶⁷⁸⁹]+)([A-Z][a-z]?)")
 
 
+def shown(v, digits=6):
+    if v is None:
+        return "—"
+    if v == 0:
+        return "0"
+    if abs(v) >= 1e7 or abs(v) < 0.001:
+        return f"{v:.{digits-1}g}"
+    return f"{float(f'{v:.{digits}g}'):,f}".rstrip("0").rstrip(".").replace(",", "\u2009").replace(".", ",")
+
+
 def plain(text):
     """Convert a typeset isotope to the channel key, and a typeset formula to ASCII."""
     if not isinstance(text, str):

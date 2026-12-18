@@ -49,9 +49,9 @@ def assigned(a, i, channel=None):
         return list(override)
     if "reference_ids" in item:  # an empty manual list explicitly disables calibration
         return list(item["reference_ids"])
-    if a.cal.get("reference_mode") == "kind":
-        return [j for j in a.references if a.items[j]["kind"] == item["kind"]]
-    return list(a.references)
+    return [j for j in a.references
+            if (not a.cal.get("comparison_only") or a.items[j].get("comparison"))
+            and (a.cal.get("reference_mode") != "kind" or a.items[j]["kind"] == item["kind"])]
 
 
 def prune_elements(item):

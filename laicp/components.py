@@ -146,20 +146,29 @@ def _inspect(key, path, digest):
                 if members[name + ".json"].file_size > limit:
                     raise ValueError(f"Файл JSON превышает допустимый размер {limit // 1024} КиБ.")
                 validated = recipes.parse(archive.read(name + ".json"))
+                if "shell" in validated and hasattr(recipes, "validate_shell_id"):
+                    recipes.validate_shell_id(key[7:], validated)
             _verify_record(archive, members, info + "RECORD")
             wheel = BytesParser().parsebytes(archive.read(info + "WHEEL"), headersonly=True)
             if (wheel.get_all("Wheel-Version") != ["1.0"] or wheel.get_all("Root-Is-Purelib") != ["true"]
                     or wheel.get_all("Tag") != ["py3-none-any"]):
                 raise ValueError("Нужен пакет Python py3-none-any.")
             metadata = BytesParser().parsebytes(archive.read(info + "METADATA"), headersonly=True)
-            expected = {"Name": name.replace("_", "-"), "Version": version, "X-Ablate-API": "1",
-                        "Requires-Python": ">=3.15,<3.16"}
+            # Version 1 data packs contain only validated JSON. Older packs used
+            # the Python tag of their builder, including packs shipped with 0.7.5.
+            supported = [">=3.11,<3.16"]
+            if key != "shell" or sys.version_info[:2] == (3, 15):
+                supported.append(">=3.15,<3.16")
+            if metadata.get_all("Requires-Python") not in ([item] for item in supported):
+                raise ValueError("Компонент несовместим с версией Python.")
+            expected = {"Name": name.replace("_", "-"), "Version": version, "X-Ablate-API": "1"}
             if key == "shell":
                 expected["X-Ablate-Qt"] = APP["qt"]
                 expected["X-Scientific-Core-API"] = "1"
             else:
                 expected["X-Ablate-Plugin-API"] = "1"
-                expected["X-Ablate-Operation"] = ("guide" if "guide" in validated else
+                expected["X-Ablate-Operation"] = ("shell" if "shell" in validated else
+                                                  "guide" if "guide" in validated else
                                                   "periodic" if "periodic" in validated else
                                                   "language" if "language" in validated else ",".join(validated["methods"]))
                 required_plugins = _dependencies(key, metadata)

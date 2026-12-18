@@ -32,12 +32,13 @@ class _Picker(QFrame):
 
     changed = Signal()
 
-    def __init__(self, key, title, headers, rows, *, ref_kinds=None, unit_box=None):
+    def __init__(self, key, title, headers, rows, *, ref_kinds=None, unit_box=None, automatic_ids=None):
         super().__init__()
         self.setObjectName("panel")
         self.key = key
         self.ref_kinds = ref_kinds
         self.ids = list(rows)
+        self.automatic_ids = set(rows) if automatic_ids is None else set(automatic_ids)
         self.fields = {}
         internal = key == "internal_ids"
         col = lay(self, 10, 7, True)
@@ -50,6 +51,8 @@ class _Picker(QFrame):
         self.mode = combo({"auto": "Авто по типу" if ref_kinds is not None else automatic,
                            "manual": "Указать вручную",
                            "none": "Без внутренних стандартов" if internal else "Без калибровки"})
+        if automatic_ids is not None:
+            self.mode.setItemText(0, "Авто · образцы сравнения")
         self.mode.setPlaceholderText("Разные привязки · не менять")
         self.mode.setAccessibleName(title)
         self.mode.setMinimumContentsLength(12)
@@ -102,11 +105,11 @@ class _Picker(QFrame):
             # Preview the automatic choice even when switching from pinned
             # references. Mixed manual/automatic rows stay unchanged by default.
             self.kinds = {s["kind"] for s in items}
-            self.missing = self.kinds - set(self.ref_kinds.values())
+            self.missing = self.kinds - {self.ref_kinds[j] for j in self.automatic_ids}
             self.mixed = {}
             if mode is None and items:
                 for index, kind in self.ref_kinds.items():
-                    used = {index in s[self.key] if self.key in s else kind == s["kind"] for s in items}
+                    used = {index in s[self.key] if self.key in s else index in self.automatic_ids and kind == s["kind"] for s in items}
                     self.mixed[index] = (Qt.CheckState.PartiallyChecked if len(used) > 1
                                          else _CHECKED if True in used else _UNCHECKED)
         with QSignalBlocker(self.mode):
@@ -128,15 +131,17 @@ class _Picker(QFrame):
                                  _CHECKED if len(self.kinds) == 1 else Qt.CheckState.PartiallyChecked)
                     elif mode is None:
                         state = self.mixed.get(index, _UNCHECKED)
+                if mode == "auto" and index not in self.automatic_ids:
+                    state = _UNCHECKED
                 cell.setCheckState(state)
                 if self.fields:
                     self.fields[index].setEnabled(checked)
         self.valid = mode != "manual" or bool(self.manual)
         if self.ref_kinds is not None and self.missing and (mode == "auto" or not self.ids):
-            text = _missing_note(self.missing) + " Обработка → Калибровка…"
+            text = _missing_note(self.missing) + " Обработка → Стандарты…"
         elif not self.ids:
             what = "внутренние стандарты" if self.key == "internal_ids" else "внешние эталоны"
-            text = f"Выберите {what} в меню «Обработка → Калибровка…»."
+            text = f"Выберите {what} в меню «Обработка → Стандарты…»."
         elif not self.mode.isEnabled():
             text = "Выделите образцы слева."
         elif not self.valid:
@@ -225,7 +230,9 @@ class BindingDialog(Dialog):
         rows = {j: (self._name(j), KINDS[a.items[j]["kind"]], a.materials.get(j) or "—")
                 for j in a.references}
         self.external = _Picker("reference_ids", "Внешние эталоны", ["Эталон", "Тип", "Материал"], rows,
-                                ref_kinds={j: a.items[j]["kind"] for j in rows} if by_kind else None)
+                                ref_kinds={j: a.items[j]["kind"] for j in rows} if by_kind else None,
+                                automatic_ids=([j for j in rows if a.items[j].get("comparison")]
+                                               if a.cal.get("comparison_only") else None))
         self.unit_box = _internal_units(self.unit)
         self.internal = _Picker("internal_ids", "Внутренние стандарты (ВС)", ["Канал", "Содержание, " + unit],
                                 {c: (isotope(c),) for c in a.internals}, unit_box=self.unit_box)

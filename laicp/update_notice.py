@@ -15,6 +15,8 @@ from .core_dialog import _WORKER, _version, restart_notice
 
 
 _TITLES = {"shell": "Оболочка Ablate", "core": "Scientific Core", "app": "Ablate · полный установщик"}
+_OFFERS = {"shell": "Обновление Ablate", "core": "Обновление расчётного ядра · Scientific Core",
+           "app": "Ablate · полный установщик"}
 
 
 def _lookup(source, future):
@@ -37,9 +39,9 @@ def _install(source, release):
     components.change("shell", "install", path, release.sha256)
 
 
-def check_now(owner, source):
+def check_now(owner, source=None):
     """Start a manual lookup, including when the startup preference is disabled."""
-    if source not in _TITLES:
+    if source is not None and source not in _TITLES:
         raise ValueError("Неизвестный компонент обновления.")
     if owner._core_dialog is not None:
         owner.message("Закройте окно управления версиями перед проверкой обновлений.")
@@ -47,33 +49,25 @@ def check_now(owner, source):
         return
     previous = owner._update_notice
     if previous is not None:
-        if previous.is_busy():
+        if previous.is_busy() or previous.checker is not None:
             previous.raise_()
+            previous.activateWindow()
             return
         previous.reject()
     timer = getattr(owner, "_startup_updates", None)
-    if timer is not None:
+    if source is not None and timer is not None:
         timer.stop()  # A late startup reply must not replace a manual result.
     notice = UpdateNotice(owner)
     notice.check(source)
     notice.show()
 
 
-def offer_updates(owner, shell, core, core_notes="", *, app=None, plugins=()):
-    if not any((shell, core, app, plugins)) or owner._update_notice is not None or owner._core_dialog is not None:
+def offer_updates(owner, shell, core, core_notes="", *, app=None):
+    if not any((shell, core, app)) or owner._update_notice is not None or owner._core_dialog is not None:
         return
     notice = UpdateNotice(owner)
     notice.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-    if shell is not None:
-        notice.pending.append(("shell", shell, shell.summary))
-    if core is not None:
-        notice.pending.append(("core", core, core_notes))
-    if app is not None:
-        # Accepting an installer closes the workbench. Offer the Core first.
-        notice.pending.append(("app", app, app.summary))
-    if plugins:
-        notice.pending.append(("plugins", plugins, ""))
-    notice.advance()
+    notice.checked(shell, core, core_notes, app)
     notice.show()
 
 
@@ -83,6 +77,7 @@ class UpdateNotice(Dialog):
         self.owner = owner
         self.pending = []
         self.installing = False
+        self.checker = None
         self.future = self.release = None
         self.poll = QTimer(self, interval=60)
         self.poll.timeout.connect(self._finish)
@@ -96,6 +91,9 @@ class UpdateNotice(Dialog):
         self.notes = QPlainTextEdit(readOnly=True)
         self.notes.setAccessibleName("Изменения в выпуске")
         body.addWidget(self.notes, 1)
+        self.warning = label("", "sub", True)
+        self.warning.hide()
+        body.addWidget(self.warning)
         self.message = label("", "sub", True)
         body.addWidget(self.message)
         self.progress = QProgressBar(minimum=0, maximum=0, textVisible=False)
@@ -103,12 +101,16 @@ class UpdateNotice(Dialog):
         body.addWidget(self.progress)
         self.later = button("Позже", self.advance)
         self.install_button = button("Установить", self.install, "primary", "download")
-        body.addWidget(row(None, self.later, self.install_button))
+        self.manage = button("Управление версиями…", owner.core_action.trigger, "flat")
+        body.addWidget(row(self.manage, None, self.later, self.install_button))
         self.finished.connect(self._closed)
         owner._update_notice = self
 
     def _closed(self):
         self.poll.stop()
+        if self.checker is not None:
+            self.checker.cancel()
+            self.checker = None
         self.owner._update_notice = None
         self.deleteLater()
 
@@ -135,7 +137,7 @@ class UpdateNotice(Dialog):
             self.reject()
 
     def _status(self, message, working=False):
-        self.title.setText(_TITLES[self.source])
+        self.title.setText(tr(_TITLES.get(self.source, "Обновления Ablate")))
         self.message.setText(message)
         self.version.hide()
         self.notes.hide()
@@ -143,40 +145,48 @@ class UpdateNotice(Dialog):
         self.install_button.hide()
         self.later.setText("Далее" if self.pending else "Закрыть")
         self.later.setEnabled(not self.installing)
+        self.manage.setEnabled(not self.installing)
         self.resize_default(486, 160)
 
-    def check(self, source):
+    def check(self, source=None):
         self.source = source
         self._status("Проверяем обновления…", working=True)
+        if source is None:
+            self.checker = startup_updates.check_all(self.owner, self)
+            return
         self.deadline = monotonic() + 30
         self.future = Future()
         # A blocked DNS resolver should not keep the application alive.
         Thread(target=_lookup, args=(source, self.future), daemon=True, name="ablate-manual-check").start()
         self.poll.start()
 
+    def checked(self, shell, core, core_notes, app, failed=()):
+        self.checker = None
+        if shell is not None:
+            self.pending.append(("shell", shell, shell.summary))
+        if core is not None:
+            self.pending.append(("core", core, core_notes))
+        if app is not None:
+            # Accepting an installer closes the workbench. Offer the Core first.
+            self.pending.append(("app", app, app.summary))
+        if failed:
+            names = ", ".join(tr(name) for key, name in _TITLES.items() if key in failed)
+            message = tr("Не удалось проверить обновления.") + " " + names
+            if self.pending:
+                self.warning.setText(message)
+                self.warning.show()
+            else:
+                self._status(message)
+                return
+        if not self.pending:
+            self._status(tr("Новых версий нет."))
+            return
+        self.advance()
+
     def _offer(self, source, release, notes):
         self.source, self.release = source, release
-        if source == "plugins":
-            self.title.setText(tr("Новые плагины и обновления"))
-            new = sum(not offer.current for offer in release)
-            self.version.setText(f"{tr('Новых')}  {new}    ·    {tr('Обновлений')}  {len(release)-new}")
-            self.version.show()
-            lines = []
-            for offer in release:
-                before = offer.current + " → " if offer.current else tr("Новый") + "  ·  "
-                lines.append(f"{offer.title}   {before}{offer.asset.version}")
-            self.notes.setPlainText("\n".join(lines))
-            self.notes.show()
-            self.progress.hide()
-            self.message.setText(tr("Выберите пакеты для установки в центре плагинов."))
-            self.later.setText(tr("Позже"))
-            self.later.setEnabled(True)
-            self.install_button.setText(tr("Выбрать плагины…"))
-            self.install_button.show()
-            self.later.setFocus()
-            self.resize_default(520, 285)
-            return
-        self.title.setText(_TITLES[source])
+        self.manage.setEnabled(True)
+        self.title.setText(tr(_OFFERS[source]))
         current = CORE_VERSION if source == "core" else components.RUNNING.get(source)
         if not current:
             try:
@@ -207,10 +217,6 @@ class UpdateNotice(Dialog):
 
     def install(self):
         if self.future is not None or self.release is None or self.install_button.isHidden():
-            return
-        if self.source == "plugins":
-            self.accept()
-            self.owner.show_plugin_updates(self.release)
             return
         self.installing = True
         self._status("Загружаем и проверяем пакет. Дождитесь завершения установки.", working=True)

@@ -1,4 +1,4 @@
-// .NET Framework x64. No elevation, registry edits or system Python discovery.
+// .NET Framework x64. No elevation or registry edits. Offline setup uses local files only.
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -11,18 +11,23 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Windows.Forms;
 
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.7.2")]
+[assembly: System.Reflection.AssemblyVersion("0.7.9.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.7.9.0")]
+
 internal sealed class SciSetup
 {
     const string Url = "https://www.python.org/ftp/python/3.15.3/python-3.15.3-amd64.zip";
     const string Digest = "dbc2e800084e725942726e67cc8d9e65574b3c8287f3f09bb89429a8ac284307";
     const string RuntimeName = "python-3.15.3-amd64";
-    readonly string sci, script;
+    readonly string sci, script, offline;
     readonly Action<int, string> report;
     internal string Error { get; private set; }
 
-    internal SciSetup(string folder, string app, Action<int, string> progress)
+    internal SciSetup(string folder, string app, Action<int, string> progress, bool bundled = false)
     {
         sci = Path.GetFullPath(folder);
+        offline = bundled ? Path.Combine(app, "offline") : null;
         string regular = Path.Combine(app, "launcher", "sci.py");
         script = File.Exists(regular) ? regular : Path.Combine(app, "sci.py");
         report = progress;
@@ -88,10 +93,29 @@ internal sealed class SciSetup
             }
         }
         catch (Exception) { throw new Failure(6, "Не удалось получить Python с python.org. Проверьте подключение."); }
+        return Verified(bytes);
+    }
+
+    static byte[] Verified(byte[] bytes)
+    {
         using (var hash = SHA256.Create())
             if (BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant() != Digest)
                 throw new Failure(7, "Контрольная сумма архива Python не совпала. Архив отклонён.");
         return bytes;
+    }
+
+    byte[] EmbeddedPython()
+    {
+        string path = Path.Combine(offline, RuntimeName + ".zip");
+        if (!Exists(path, false) || new FileInfo(path).Length > 128 * 1024 * 1024)
+            throw new Failure(7, "В установщике отсутствует архив Python.");
+        return Verified(File.ReadAllBytes(path));
+    }
+
+    static string ExtractionPath(string absolute)
+    {
+        if (absolute.Length < 240 || absolute.StartsWith(@"\\?\")) return absolute;
+        return absolute.StartsWith(@"\\") ? @"\\?\UNC\" + absolute.Substring(2) : @"\\?\" + absolute;
     }
 
     internal static void Unpack(byte[] bytes, string destination)
@@ -99,7 +123,7 @@ internal sealed class SciSetup
         // Never merge an archive into an existing installation. A partial
         // extraction stays outside the final name and is never executed.
         string parent = Path.GetDirectoryName(Path.GetFullPath(destination));
-        string stage = Path.Combine(parent, ".ablate-" + Guid.NewGuid().ToString("N"));
+        string stage = Path.Combine(parent, Path.GetRandomFileName());
         using (var zip = new ZipArchive(new MemoryStream(bytes, false), ZipArchiveMode.Read))
         {
             if (zip.Entries.Count > 30000) throw new InvalidDataException();
@@ -123,7 +147,7 @@ internal sealed class SciSetup
             Directory.CreateDirectory(stage);
             foreach (var entry in zip.Entries)
             {
-                string path = Path.Combine(stage, entry.FullName.Replace('/', '\\'));
+                string path = ExtractionPath(Path.Combine(stage, entry.FullName.Replace('/', '\\')));
                 if (path.EndsWith("\\")) { Directory.CreateDirectory(path); continue; }
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 using (var source = entry.Open())
@@ -151,6 +175,7 @@ internal sealed class SciSetup
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
         start.EnvironmentVariables["ABLATE_SCI_ROOT"] = sci;
+        if (offline != null) start.EnvironmentVariables["ABLATE_OFFLINE_SETUP"] = "1";
         var errors = new StringBuilder();
         using (var child = new Process { StartInfo = start })
         {
@@ -178,30 +203,46 @@ internal sealed class SciSetup
         }
     }
 
-    internal int Execute(bool check)
+    int? TryPython(string exe, bool check)
+    {
+        if (!SciEnvironment.Ready(exe, Path.GetDirectoryName(script))) return null;
+        int? code = Run(exe, check);
+        if (code == 103 || code == 106 || (!check && code == 76)) return null;
+        return code;
+    }
+
+    internal int Execute(bool check, IEnumerable<string> installed = null)
     {
         Error = null;
         try
         {
+            if (offline != null && !Exists(offline, true))
+                throw new Failure(7, "Не найдены локальные компоненты установщика.");
             string runtimes = Path.Combine(sci, "runtimes");
             string runtime = Path.Combine(runtimes, RuntimeName);
             string basePython = Path.Combine(runtime, "python.exe");
-            foreach (string exe in new[] { Path.Combine(sci, "env315", "Scripts", "python.exe"),
-                                           Path.Combine(sci, "env", "Scripts", "python.exe"), basePython })
+            foreach (string exe in SciEnvironment.Environments(sci, "python.exe"))
             {
-                int? code = Run(exe, check);
-                if (!code.HasValue) continue;
-                if (check || code.Value != 76 || exe == basePython) return code.Value;
-                break;
+                int? code = TryPython(exe, check);
+                if (code.HasValue) return code.Value;
             }
+            int? local = TryPython(basePython, check);
+            if (local.HasValue) return local.Value;
             if (check) return 12;
             if (!File.Exists(script)) throw new Failure(3, "Не найден файл sci.py. Проверьте установку Ablate.");
+            // Some registered distributions ship Tk but cannot create a usable
+            // venv. Keep trying local interpreters, then use the pinned runtime.
+            foreach (string exe in installed ?? SciEnvironment.Installed("python.exe"))
+            {
+                int? code = TryPython(exe, false);
+                if (code.HasValue && code != 8 && code != 10) return code.Value;
+            }
             EnsureFolder(sci);
             EnsureFolder(runtimes);
             if (!Exists(runtime, true))
             {
-                report(10, "Загрузка Python 3.15.3 с python.org…");
-                byte[] data = Download();
+                report(10, offline == null ? "Загрузка Python 3.15.3 с python.org…" : "Проверка Python из установщика…");
+                byte[] data = offline == null ? Download() : EmbeddedPython();
                 report(40, "Проверка и распаковка Python…");
                 try { Unpack(data, runtime); }
                 catch (InvalidDataException) { throw new Failure(7, "Некорректный архив Python."); }
@@ -221,6 +262,9 @@ internal sealed class SciSetup
     [STAThread]
     static int Main(string[] args)
     {
+        // Tcl/Tk and the license tree in the CPython archive can exceed MAX_PATH in a redirected profile.
+        AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
+        AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
         string sci = Environment.GetEnvironmentVariable("ABLATE_SCI_ROOT");
         if (String.IsNullOrWhiteSpace(sci))
         {
@@ -231,8 +275,15 @@ internal sealed class SciSetup
         string root = AppDomain.CurrentDomain.BaseDirectory;
         if (args.Length != 0)
         {
-            if (args.Length != 1 || (args[0] != "--check" && args[0] != "--silent")) return 2;
-            return new SciSetup(sci, root, (n, text) => { }).Execute(args[0] == "--check");
+            if (args.Length != 1 || (args[0] != "--check" && args[0] != "--silent" && args[0] != "--offline")) return 2;
+            var setup = new SciSetup(sci, root, (n, text) => { }, args[0] == "--offline");
+            int status = setup.Execute(args[0] == "--check");
+            if (status != 0 && !String.IsNullOrEmpty(setup.Error))
+            {
+                using (var stream = new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)))
+                    stream.WriteLine(setup.Error);
+            }
+            return status;
         }
         Application.EnableVisualStyles();
         int result = 13;

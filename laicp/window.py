@@ -37,7 +37,6 @@ from .regions import Regions
 from .session import LOCKED_INTERVALS, Session
 from . import appearance, folders
 from .display_options import graph_settings
-from .toolbar import ResponsiveToolbar
 from .shell import PERIODS, Shell, View, compose, period_options, SIGNAL_STAGES, FULL_SIGNAL_STAGES
 from .style import PALETTE, icon, isotope, theme, colors, set_symbol, channel_style
 
@@ -172,7 +171,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         if kind == "commands":
             toolbar = QWidget()
             layout = lay(toolbar)
-            self.make_toolbar(layout, toolbar)
+            self.make_toolbar(layout, toolbar, node["ui"])
             return toolbar
         if kind == "column":
             body = QWidget(objectName="body")
@@ -212,8 +211,11 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                 split.setStretchFactor(1, 1)
             split.initialize(node["sizes"])
             return split
+        if kind == "form":
+            return self.make_inspector(intervals=node["intervals"], tabs=node["tabs"],
+                                       processing=node["processing"])
         return {"project": self.make_sidebar, "chart": self.make_chart,
-                "results": self.make_table, "parameters": self.make_inspector}[node["id"]]()
+                "results": self.make_table}[node["id"]]()
 
     @property
     def a(self):
@@ -261,102 +263,64 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         menu.addAction(act)
         return act
 
-    def make_toolbar(self, layout, toolbar):
-        groups = []
-        bar = QHBoxLayout()
-        bar.setSpacing(10)
-        layout.addLayout(bar)
-
-        def group(*buttons):
-            groups.append(buttons)
-            f = frame("barGroup")
-            line = lay(f, 3, 1)
-            for b in buttons:
-                line.addWidget(b)
-            bar.addWidget(f)
-
-        def key(text, name, fn, hint=""):
-            return button(text, fn, "bar", name, hint or text)
-
-        self.file_menu = self.menuBar().addMenu("Файл")
-        self.action(self.file_menu, "Новый проект", self.new_project, "Ctrl+N")
-        self.action(self.file_menu, "Открыть проект…", self.open_dialog, "Ctrl+O")
-        self.action(self.file_menu, "Сохранить", self.save, "Ctrl+S")
-        self.action(self.file_menu, "Сохранить как…", lambda: self.save(True), "Ctrl+Shift+S")
+    def make_toolbar(self, layout, toolbar, spec):
+        from .qt_workbench import create
+        create(self, toolbar, layout, spec)
+        cmd, widgets = self.commands, self.buttons
+        self.file_menu = self.menus["file"]
+        self.export_menu = export_menu = self.menus["export"]
+        self.plugin_menu = self.menus["plugins"]
+        edit_menu, view_menu, help_menu = (self.menus[k] for k in ("process", "view", "help"))
+        self.preferences_action = cmd["settings"]
+        self.undo_action, self.redo_action = cmd["undo"], cmd["redo"]
+        self.undo_b, self.redo_b = widgets["undo"], widgets["redo"]
+        self.sidebar_b, self.sidebar_action = widgets["toggle_sidebar"], cmd["toggle_sidebar"]
+        self.cal_b, self.regions_b, self.results_b = widgets["calibration"], widgets["regions"], widgets["results"]
+        self.panels_b, self.periodic_b = widgets["panels"], widgets["periodic"]
+        self.plugins_b, self.settings_b = widgets["plugins"], widgets["settings"]
+        self.measurement_action, self.processing_action = cmd["measurement"], cmd["processing"]
+        self.protocol_action, self.qa_action = cmd["protocol"], cmd["quality"]
+        self.profile_action, self.fft_action = cmd["profile"], cmd["fft"]
+        self.integration_action, self.longerich_action = cmd["integrate_series"], cmd["longerich"]
+        self.palette_action, self.plugin_action = cmd["search"], cmd["plugins"]
+        self.origin_action, self.iolite_export = cmd["origin"], cmd["iolite_xlsx"]
+        self.updates_action, self.demo_action = cmd["updates"], cmd["demo"]
+        self.exports = widgets["export"]
         self.rename_action = self.action(self.file_menu, "Переименовать серию…", lambda: self.rename(True))
-        self.file_menu.addSeparator()
-        self.action(self.file_menu, "Импортировать измерения…", self.import_dialog, "Ctrl+I")
-        self.action(self.file_menu, "Импорт Iolite · RAR, ZIP, PXP…", self.iolite_dialog)
         examples = [(p.parent.name, p) for p in (ROOT / "output").glob("*/background.acf")]
         if any(path.is_file() for _, path in examples):
             samples = self.file_menu.addMenu("Примеры на данных прибора")
             for name, path in examples:
                 if path.is_file():
                     self.action(samples, name, lambda path=path: self.example(path))
-        self.file_menu.addSeparator()
-        self.preferences_action = self.action(self.file_menu, "Настройки…", self.open_preferences, "Ctrl+,")
-        self.action(self.file_menu, "Выход", self.close, "Ctrl+Q")
-        project = key("Открыть", "folder", self.open_dialog, "Открыть проект · Ctrl+O")
-        self.exports = key("Экспорт", "download", lambda: None)
-        self.sidebar_b = key("", "hide_left", lambda: self.sidebar_action.trigger(), "Скрыть список измерений · Ctrl+B")
-        group(self.sidebar_b, project, key("Сохранить", "save", self.save, "Сохранить проект · Ctrl+S"),
-              button("Импорт", self.import_dialog, "blue", "upload", "Импортировать файлы · Ctrl+I"),
-              self.exports)
-        self.undo_b = key("", "undo", lambda: self.move_history(False), "Отменить · Ctrl+Z")
-        self.redo_b = key("", "redo", lambda: self.move_history(True), "Повторить · Ctrl+Y")
-        edit_menu = self.menuBar().addMenu("Обработка")
-        self.undo_action = self.action(edit_menu, "Отменить", self.undo_b.click, "Ctrl+Z")
-        self.redo_action = self.action(edit_menu, "Повторить", self.redo_b.click, "Ctrl+Y")
         edit_menu.addSeparator()
-        self.measurement_action = self.action(edit_menu, "Параметры измерения…", self.parameters, "Ctrl+M")
-        self.processing_action = self.action(edit_menu, "Обработка сигнала", self.processing, "Ctrl+Shift+O")
-        self.protocol_action = self.action(edit_menu, "Методика…", self.open_protocol)
-        self.qa_action = self.action(edit_menu, "Контрольные карты · QA/QC…", self.open_dashboard)
         from .inspection_ui import open_inspection
-        for mode, text in (("matrix", "Матрица качества…"), ("channel", "Аналит по серии…"),
-                           ("calculation", "Показать расчёт…"), ("history", "История обработки…")):
+        for mode, text in (("channel", "Аналит по серии…"), ("calculation", "Показать расчёт…")):
             self.action(edit_menu, text, lambda m=mode: open_inspection(self, m))
         self.action(edit_menu, "Проверка серии…", lambda: self.analysis_tool("inspect"))
         self.action(edit_menu, "Уточнить интервалы…", lambda: self.analysis_tool("refine"))
         self.action(edit_menu, "Фильтр по каналам…", lambda: self.analysis_tool("filter"))
-        self.action(edit_menu, "Сравнить измерения…", lambda: self.analysis_tool("compare"))
         self.action(edit_menu, "Эталоны по элементам…", lambda: self.analysis_tool("elements"))
         self.action(edit_menu, "Журнал лазера…", lambda: self.analysis_tool("laser"))
         self.action(edit_menu, "Скопировать интервалы", self.copy_intervals)
         self.action(edit_menu, "Вставить интервалы", self.paste_intervals)
-        self.profile_action = self.action(edit_menu, "Профиль…", lambda: self.inspect("profile"), "Ctrl+J")
-        self.fft_action = self.action(edit_menu, "Спектр Фурье…", lambda: self.inspect("fft"), "Ctrl+F")
-        self.action(edit_menu, "Коррекция дрейфа…", self.drift, "Ctrl+D")
-        self.integration_action = self.action(edit_menu, "Интегрирование серии…", self.integration, "Ctrl+G")
-        library_action = self.action(edit_menu, "Библиотека эталонов…", self.library, "Ctrl+Shift+K")
         create_action = self.action(edit_menu, "Создать эталон…", lambda: self.library(new=True))
-        self.action(edit_menu, "Калибровка…", self.calibration)
-        self.longerich_action = self.action(edit_menu, "Концентрации · Longerich (1996)…",
-                                            lambda: self.analytics("longerich"))
         self.action(edit_menu, "Аналитика…", self.analytics, "Ctrl+Shift+A")
-        self.action(edit_menu, "Привязка эталонов…", self.bind_standards, "Ctrl+K")
         self.action(edit_menu, "Добавить интервал", self.duplicate)
         self.action(edit_menu, "Переименовать измерение…", self.rename, "F2")
         methods_action = self.action(edit_menu, "Методы по умолчанию…", self.default_methods)
-        view_menu = self.menuBar().addMenu("Вид")
-        self.palette_action = self.action(view_menu, "Поиск команд…", lambda: command_palette.open_palette(self),
-                                          "Ctrl+Shift+F")
         self.prev_view = self.action(view_menu, "Назад", self.nav.move, "Alt+Left")
         self.next_view = self.action(view_menu, "Вперёд", lambda: self.nav.move(True), "Alt+Right")
-        self.sidebar_action = self.action(view_menu, "Список измерений", self.toggle_sidebar, "Ctrl+B")
-        self.sidebar_action.setCheckable(True)
-        self.sidebar_action.setChecked(True)
+        from .ui_chart import CHART_TABS
         view_menu.addSeparator()
-        for n, title in enumerate(("Серия", "Сигнал", "Тренд")):
-            self.action(view_menu, title, lambda n=n: self.tabs.setCurrentIndex(n))
+        for n, tab in enumerate(CHART_TABS):
+            self.action(view_menu, tab.ru, lambda n=n: self.tabs.setCurrentIndex(n))
         self.heat_action = self.action(view_menu, "Тепловая карта", self.show_heatmap)
         self.heat_action.setCheckable(True)
         self.trends_action = self.action(view_menu, "Показать фон на графике", self.draw, "Ctrl+H")
         self.trends_action.setCheckable(True)
         self.trends_action.setChecked(True)
         self.action(view_menu, "Разделить или наложить каналы", lambda: self.separate.toggle(), "Ctrl+L")
-        self.action(view_menu, "Области", lambda: self.regions_b.toggle(), "Ctrl+R")
-        self.action(view_menu, "Результаты измерения…", self.show_results, "Ctrl+T")
         self.iolite_view = self.action(view_menu, "Таблицы и стандарты Iolite…", self.iolite_tables)
         self.action(view_menu, "Сбросить масштаб и сдвиг", lambda: self.plot.reset_zoom(), "Ctrl+0")
         add_plot_menu(self, view_menu)
@@ -367,63 +331,25 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         for op, caption in (("load", "Открыть раскладку…"), ("save", "Сохранить раскладку…"),
                             ("delete", "Удалить раскладку…")):
             self.action(spaces, caption, lambda op=op: workspaces.manage(self, op))
-        self.action(view_menu, "Размеры панелей…", self.panel_sizes)
         self.action(view_menu, "Вернуть панели", self.restore_panels)
         self.action(view_menu, "Горячие клавиши…", self.change_shortcuts)
-        self.cal_b = key("Калибровка", "cal", self.calibration)
-        self.regions_b = key("Области", "timeline", lambda: None, "Показать области интегрирования · Ctrl+R")
-        self.regions_b.setCheckable(True)
-        self.regions_b.toggled.connect(self.show_regions)
-        self.results_b = key("Результаты", "table", self.show_results, "Результаты выбранной записи · Ctrl+T")
-        group(self.undo_b, self.redo_b, self.regions_b, self.cal_b, self.results_b)
-        bar.addStretch(1)
-        export_menu = self.export_menu = self.menuBar().addMenu("Экспорт")
-        self.action(export_menu, "Вся серия · Excel", lambda: self.export("xlsx"), "Ctrl+E")
-        from .origin_dialog import open_export
-        self.origin_action = self.action(export_menu, "OriginPro · данные и графики…", lambda: open_export(self))
-        self.iolite_export = self.action(export_menu, "Исходные таблицы Iolite · Excel", lambda: self.export("iolite_xlsx"))
-        for op, text in [("csv", "Результаты серии"), ("profile_csv", "Выбранный профиль"),
-                         ("drift_csv", "Тренды до и после"), ("pairs_csv", "Оценки по парам стандартов"),
-                         ("fft_csv", "Спектр выбранного канала")]:
-            self.action(export_menu, text + " · CSV", lambda op=op: self.export(op))
         export_menu.addSeparator()
         self.action(export_menu, "Текущий вид графика · PNG…", self.save_plot, "Ctrl+Shift+P")
-        self.action(export_menu, "Рисунок для статьи · SVG, PDF, PNG…", self.publish, "Ctrl+P")
         self.action(export_menu, "Рисунок, таблицы и проект · ZIP…", self.package)
-        self.plugin_menu = self.menuBar().addMenu("Плагины")
-        self.plugin_action = self.action(self.plugin_menu, "Центр плагинов…", self.open_plugin_center)
-        self.plugin_updates_action = self.action(self.plugin_menu, "Новые плагины и обновления…",
-                                                 self.show_plugin_updates)
+        self.exports.menu().addActions(export_menu.actions())
         self.sync_plugin_menu()
-        help_menu = self.menuBar().addMenu("Справка")
-        self.action(help_menu, "Методы расчёта", self.help, "F1")
-        self.demo_action = self.action(help_menu, "Демонстрационный режим", self.demo)
-        self.demo_action.setCheckable(True)
+        self.periodic_b.setVisible(bool(self._periodic_id))
         tours = help_menu.addMenu("Демонстрационные сценарии")
         for code, text in (("heat", "Цветовая шкала каналов"), ("gallery", "Форма сигналов в серии"),
                            ("comparison", "До и после вычитания фона")):
             self.action(tours, text, lambda c=code: self.tour(c))
-        self.action(help_menu, "О программе…", lambda: self.open_preferences("about"))
-        help_menu.addSeparator()
-        updates = help_menu.addMenu("Проверить обновления")
-        for component, caption in (("app", "Программа…"), ("shell", "Оболочка…"), ("core", "Scientific Core…")):
-            self.action(updates, caption, lambda source=component: self.check_updates(source))
-        self.action(updates, "Плагины…", self.show_plugin_updates)
-        self.core_action = self.action(help_menu, "Управление версиями…", self.open_core_dialog)
-        popup = QMenu(self.exports)
-        popup.addActions(export_menu.actions())
-        self.exports.setMenu(popup)
-        self.panels_b = key("Размеры панелей", "panels", self.panel_sizes, "Размеры панелей")
-        self.periodic_b = key("Элементы", "periodic", self.open_periodic, "Таблица Менделеева с изотопами")
-        self.periodic_b.setVisible(bool(self._periodic_id))
-        self.plugins_b = key("Плагины", "plugins", self.open_plugin_center, "Центр плагинов")
-        self.settings_b = key("Настройки", "settings", self.open_preferences, "Настройки · Ctrl+,")
-        search_b = key("", "search", self.palette_action.trigger, "Поиск команд · Ctrl+Shift+F")
-        group(search_b, self.periodic_b, self.plugins_b, self.settings_b, self.panels_b, key("Справка", "help", self.help, "Справка · F1"))
-        self.toolbar_layout = ResponsiveToolbar(toolbar, groups)
-        self.data_controls = [self.sidebar_b, self.panels_b, self.exports, self.rename_action,
-                              *groups[1], *view_menu.actions(), *export_menu.actions(),
-                              *(a for a in edit_menu.actions() if a not in (library_action, create_action, methods_action))]
+        self.core_action = QAction("Управление версиями…", self)
+        self.core_action.triggered.connect(self.open_core_dialog)
+        self.data_controls = [self.rename_action,
+                              *(b for k, b in widgets.items() if spec["actions"][k]["when"] != "always"),
+                              *view_menu.actions(), *export_menu.actions(),
+                              *(a for a in edit_menu.actions()
+                                if a not in (cmd["standards_read"], create_action, methods_action))]
 
     def sync_sidebar(self):
         width = self.main_split.sizes()[0]
@@ -519,27 +445,28 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         return self.left
 
     def make_chart(self):
+        from .ui_chart import CHART_TABS, caption, icon_name, ordered
         graph = frame()
         col = lay(graph, 9, 5, True)
         self.tabs = QTabBar()
         self.tabs.setExpanding(False)
         self.tabs.setDrawBase(False)
-        for name, ic in [("Серия", "timeline"), ("Сигнал", "signal"), ("Тренд", "profile")]:
-            self.tabs.addTab(icon(ic, colors()["accent_text"]), name)
-        self.tabs.setCurrentIndex(1)
+        for tab in CHART_TABS:
+            self.tabs.addTab(icon(tab.icon, colors()["accent_text"]), tab.ru)
+        self.tabs.setCurrentIndex(next(i for i, tab in enumerate(CHART_TABS) if tab.id == "signal"))
         self.tabs.currentChanged.connect(self.view_change)
-        self.log = QCheckBox("Лог Y")
+        self.log = QCheckBox(caption("log_y"))
         self.log.setToolTip("Логарифмическая шкала скрывает неположительные значения")
         self.log.toggled.connect(self.draw)
-        self.all_backgrounds = QCheckBox("Все фоны")
+        self.all_backgrounds = QCheckBox(caption("all_backgrounds"))
         self.all_backgrounds.setToolTip("Показать фон каждого видимого канала. Если снять отметку, "
                                         "останется фон канала, выбранного в «Обработке». "
                                         "Ctrl+H скрывает или возвращает весь пунктир.")
         self.all_backgrounds.toggled.connect(self.draw)
-        self.separate = QCheckBox("По каналам")
+        self.separate = QCheckBox(caption("separate"))
         self.separate.setToolTip("Каждый изотоп на своей шкале с общей осью X · Ctrl+L")
         self.separate.toggled.connect(self.toggle_lanes)
-        self.heatmap = QCheckBox("Тепловая карта")
+        self.heatmap = QCheckBox(caption("heatmap"))
         self.heatmap.setToolTip("Каналы по строкам, время по горизонтали. Цвет показывает интенсивность.")
         self.heatmap.toggled.connect(self.toggle_heat)
         self.heat_scale = combo({"channel": "По каждому каналу", "shared": "Общая шкала"})
@@ -562,11 +489,13 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self._previous_hint = None
         self._drag_hint = None
         self.plot.measurementSelected.connect(self.select_segment)
-        self.graph_tools = row(self.all_backgrounds, self.heatmap, self.separate, self.log,
-                          button("", lambda: self.plot.zoom(0.67), "tiny", "minus", "Уменьшить"),
-                          button("", lambda: self.plot.zoom(1.5), "tiny", "plus", "Увеличить"),
-                          button("", self.plot.reset_zoom, "tiny", "fit", "Весь диапазон"), spacing=2)
-        self.drift_b = button("Коррекция дрейфа", self.drift, "flat", "cal", "До и после коррекции · Ctrl+D")
+        tools = {"all_backgrounds": self.all_backgrounds, "heatmap": self.heatmap,
+                 "separate": self.separate, "log_y": self.log}
+        for key, action in (("zoom_out", lambda: self.plot.zoom(0.67)), ("zoom_in", lambda: self.plot.zoom(1.5)),
+                            ("fit", self.plot.reset_zoom)):
+            tools[key] = button("", action, "tiny", icon_name(key), caption(key))
+        self.graph_tools = row(*ordered("tools", tools), spacing=2)
+        self.drift_b = button(caption("drift"), self.drift, "flat", icon_name("drift"), "До и после коррекции · Ctrl+D")
         tab_row = row(self.tabs, None, self.graph_tools, self.drift_b, spacing=2)
         col.addWidget(tab_row)
         self.legend = QScrollArea()
@@ -578,21 +507,23 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.mode = combo(SIGNAL_STAGES)
         self.axis = combo({"distance": "Путь, мкм", "time": "Время, с"})
         self.signal_average = combo({})
-        self.signal_average.setAccessibleName("Скользящее среднее только на графике")
+        self.signal_average.setAccessibleName(caption("signal_average"))
         self.signal_average.currentIndexChanged.connect(self.draw)
         self.periods = combo({})
         for box in (self.signal_average, self.periods):
             box.setProperty("translateFragments", True)
             box.setSizeAdjustPolicy(box.SizeAdjustPolicy.AdjustToContents)
-        self.periods.setAccessibleName("Усреднение профиля и экспорта")
+        self.periods.setAccessibleName(caption("periods"))
         self.periods.currentIndexChanged.connect(self.period_changed)
         self.mode.currentIndexChanged.connect(self.view_change)
         self.axis.currentIndexChanged.connect(self.draw)
-        self.average_label = label("Усреднение", "sub")
-        self.compare_button = button("Сравнить…", lambda: self.analysis_tool("compare"), "compare",
-                                     "compare", "Открыть сравнение графиков и образцов")
-        self.profile_opts = row(self.mode, self.average_label, self.signal_average, self.periods, self.axis,
-                                self.compare_button, self.heat_scale, self.heat_key, None)
+        self.average_label = label(caption("averaging"), "sub")
+        self.compare_button = button(caption("compare"), lambda: self.analysis_tool("compare"), "compare",
+                                     icon_name("compare"), "Открыть сравнение графиков и образцов")
+        self.profile_opts = row(*ordered("options", {
+            "mode": self.mode, "averaging": self.average_label, "signal_average": self.signal_average,
+            "periods": self.periods, "axis": self.axis, "compare": self.compare_button,
+            "heat_scale": self.heat_scale, "heat_key": self.heat_key}), None)
         self.mode.setMinimumContentsLength(9)
         self.mode.setSizeAdjustPolicy(self.mode.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.mode.setMinimumWidth(128)
@@ -605,25 +536,26 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.trend_role = combo({"sample": "Образцы", "reference": "Стандарты", "all": "Все измерения"})
         self.trend_kind = combo({"": "Точки и профили", "spot": "Точки", "profile": "Профили"})
         self.trend_metric = combo(trend_metrics.TITLES)
-        self.trend_metric.setAccessibleName("Нижний график тренда")
+        self.trend_metric.setAccessibleName(caption("trend_metric"))
         self.trend_metric.setToolTip("Показатель нижнего графика. Верхний показывает фон всей серии.")
         self.trend_metric.setMinimumContentsLength(12)
         self.trend_metric.setSizeAdjustPolicy(self.trend_metric.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.trend_metric.setMaximumWidth(228)
         self.trend_group = combo({})
-        self.trend_group.setAccessibleName("Материал эталона или внутренний стандарт")
+        self.trend_group.setAccessibleName(caption("trend_group"))
         self.trend_group.setMinimumContentsLength(8)
         self.trend_group.setSizeAdjustPolicy(self.trend_group.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.trend_group.setMaximumWidth(210)
         self.trend_metric.currentIndexChanged.connect(self.change_trend_metric)
         self.trend_group.currentIndexChanged.connect(self.draw)
-        self.series_bg = QCheckBox("Устойчивый фон")
+        self.series_bg = QCheckBox(caption("series_bg"))
         self.series_bg.setToolTip("Соседние окна всей серии с отсевом выбросов. Снять — вернуться к локальному фону.")
         self.series_bg.clicked.connect(self.toggle_background)
         for box in (self.trend_role, self.trend_kind, self.trend_channel):
             box.currentIndexChanged.connect(self.draw)
-        self.trend_opts = row(self.trend_channel, self.trend_role, self.trend_kind,
-                              self.trend_metric, self.trend_group, None, self.series_bg, spacing=4)
+        self.trend_opts = row(*ordered("trend", {
+            "trend_channel": self.trend_channel, "trend_role": self.trend_role, "trend_kind": self.trend_kind,
+            "trend_metric": self.trend_metric, "trend_group": self.trend_group}), None, self.series_bg, spacing=4)
         self.trend_opts.layout().setStretch(3, 5)
         self.trend_opts.layout().setStretch(4, 4)
         col.addWidget(self.trend_opts)
@@ -730,14 +662,23 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             return
         try:
             self.shell.include_regions(indices, enabled)
-            self.message(("Включено в сводку" if enabled else "Исключено из сводки") +
+            self.message(("Включено в расчёт" if enabled else "Исключено из расчёта") +
                          f"   ·   {len(indices)}   ·   Отмена Ctrl+Z")
         except ValueError as exc:
             self.regions.analysis = None
             self.error(exc)
         self.refresh()
 
-    def make_inspector(self):
+    def make_inspector(self, intervals=None, tabs=None, processing=None):
+        if intervals is None:
+            from .ui_intervals import INTERVALS
+            intervals = INTERVALS
+        if tabs is None:
+            from .ui_schema import INSPECTOR
+            tabs = INSPECTOR
+        # The Qt translator uses the Russian source for live language changes.
+        self.inspector_titles = {tab["id"]: tab["label"]["ru"] for tab in tabs}
+        captions = {k: v["label"]["ru"] for k, v in intervals["controls"].items()}
         self.right = QScrollArea()
         self.right.setMinimumWidth(245)
         self.right.setWidgetResizable(True)
@@ -750,28 +691,30 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.filename.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         col.addWidget(self.filename)
         self.binding_info = label("", "sub", True)
-        self.binding_button = button("Привязка эталонов…", self.bind_standards, "flat", "ref",
+        self.binding_button = button(captions["bindings"], self.bind_standards, "flat", "ref",
                                      "Выбрать внешние эталоны, ВС и содержание в ppm · Ctrl+K")
         col.addWidget(self.binding_info)
         col.addWidget(self.binding_button)
         col.addWidget(frame("rule"))
-        self.blank_note = label("Для холостой пробы используется вся запись.", "sub", True)
+        self.blank_note = label(captions["blank"], "sub", True)
         col.addWidget(self.blank_note)
-        self.interval_lock = QCheckBox("Защита принятых границ")
+        self.blank_button = button("Обработка бланка…", self.edit_blank, "primary")
+        col.addWidget(self.blank_button)
+        self.interval_lock = QCheckBox(captions["lock"])
         self.interval_lock.setToolTip("Защищает фон и сигнал всех подтверждённых измерений до конца сеанса. "
                                       "Снимите флажок, чтобы снова менять границы.")
         self.interval_lock.toggled.connect(self.toggle_interval_lock)
         col.addWidget(self.interval_lock)
         self.bounds = QWidget()
         b = lay(self.bounds, 0, 10, True)
-        self.auto_button = button("Авто…", self.auto_menu, "flat", "auto",
+        self.auto_button = button(captions["auto"]+"…", self.auto_menu, "flat", "auto",
                                   "Предложить фон и сигнал для текущей записи, выделенных или всей серии")
-        b.addWidget(row(label("Интервалы", "heading"), None, self.auto_button))
+        b.addWidget(row(label(intervals["title"]["ru"], "heading"), None, self.auto_button))
         self.window_list = combo({})
         self.window_list.setProperty("translateFragments", True)
         self.window_list.setSizeAdjustPolicy(self.window_list.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.window_list.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.window_list.setAccessibleName("Участок записи")
+        self.window_list.setAccessibleName(captions["segment"])
         self.window_list.setToolTip("У каждого участка свои границы фона и сигнала и отдельная строка результата.")
         self.window_list.activated.connect(self.select_window)
         b.addWidget(self.window_list)
@@ -779,19 +722,25 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                                  "flag", True)
         b.addWidget(self.same_signal)
         self.pick_buttons = {}
-        for key, title, color in (("bg", "Выбрать фон", "#58669c"), ("signal", "Выбрать сигнал", "#047d70")):
-            pick = button(title, lambda k=key: self.pick_window(k))
-            pick.setCheckable(True)
-            pick.setToolTip(f"{title} на графике левой кнопкой мыши. Esc — отмена.\n"
-                            "Чтобы передвинуть готовое окно, потяните за его название над графиком.")
-            pick.setStyleSheet(f"QPushButton {{padding:4px 5px;border-left:3px solid {color};}}"
-                               f"QPushButton:checked {{background:{color};border-color:{color};color:white;}}")
+        choices = QGridLayout()
+        choices.setHorizontalSpacing(4)
+        choices.setVerticalSpacing(b.spacing())
+        for column in range(intervals["columns"]):
+            choices.setColumnStretch(column, 1)
+        for spec in intervals["buttons"]:
+            key, color = spec["id"], spec["color"]
+            danger = spec.get("role") == "danger"
+            pick = button(spec["label"]["ru"], lambda k=key: self.pick_window(k),
+                          "excludeRange" if danger else "")
+            pick.setCheckable(spec["kind"] == "toggle")
+            if not danger:
+                pick.setToolTip(spec["hint"]["ru"])
+                pick.setStyleSheet(f"QPushButton {{padding:4px 5px;border-left:3px solid {color};}}"
+                                   f"QPushButton:checked {{background:{color};border-color:{color};color:white;}}")
             self.pick_buttons[key] = pick
-        b.addWidget(row(*self.pick_buttons.values(), spacing=4))
-        self.pick_buttons["mask"] = button("Исключить участок", lambda: self.pick_window("mask"), "excludeRange")
-        self.pick_buttons["mask"].setCheckable(True)
+            choices.addWidget(pick, spec["row"], spec["column"], 1, spec["colspan"])
+        b.addLayout(choices)
         self.mask_list = button("", self.edit_masks, "flat", hint="Изменить границы или удалить исключение")
-        b.addWidget(self.pick_buttons["mask"])
         b.addWidget(self.mask_list)
         self.background_alert = button("", lambda: self.processor.open_background(), symbol="warning")
         self.background_alert.setProperty("keepText", True)
@@ -802,7 +751,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.durations = {}
         self.counts = {}
         self.focus_buttons = {}
-        for key, title in (("bg", "Фон"), ("signal", "Сигнал")):
+        for spec in intervals["cards"]:
+            key, title = spec["id"], spec["label"]["ru"]
             card = frame("interval")
             grid = QGridLayout(card)
             grid.setContentsMargins(10, 8, 10, 10)
@@ -810,32 +760,32 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             grid.setVerticalSpacing(5)
             self.counts[key] = label("", "sub")
             self.focus_buttons[key] = button("", lambda k=key: self.focus_window(k), "tiny", "fit",
-                                             "Приблизить окно на графике · " + title)
+                                             spec["focus"]["label"]["ru"])
             grid.addWidget(row(label(title, key+"Window"), None, self.counts[key], self.focus_buttons[key]),
-                           0, 0, 1, 2)
-            for j, (field, caption) in enumerate((("start", "Начало, с"), ("end", "Конец, с"))):
+                           0, 0, 1, spec["columns"])
+            for j in range(spec["columns"]):
                 grid.setColumnStretch(j, 1)
-                grid.addWidget(label(caption, "sub"), 1, j)
+            for field_spec in spec["fields"]:
+                field, caption = field_spec["id"], field_spec["label"]["ru"]
+                grid.addWidget(label(caption, "sub"), field_spec["label_row"]+1, field_spec["label_column"])
                 edit = QLineEdit()
                 edit.setAccessibleName(title + " · " + caption)
+                if "hint" in field_spec:
+                    edit.setToolTip(field_spec["hint"]["ru"])
                 edit.editingFinished.connect(lambda k=key, f=field, e=edit: self.set_field(k, f, e))
-                self.inputs[key, j] = edit
-                grid.addWidget(edit, 2, j)
-            duration = QLineEdit()
-            duration.setAccessibleName(title + " · Длительность, с")
-            duration.setToolTip("Изменить конец окна, сохранив начало. Привязка к ближайшему отсчёту.")
-            duration.editingFinished.connect(lambda k=key: self.set_field(k, "duration", self.durations[k]))
-            self.durations[key] = duration
-            grid.addWidget(label("Длительность, с", "sub"), 3, 0)
-            grid.addWidget(duration, 3, 1)
+                if field == "duration":
+                    self.durations[key] = edit
+                else:
+                    self.inputs[key, ("start", "end").index(field)] = edit
+                grid.addWidget(edit, field_spec["row"]+1, field_spec["column"])
             b.addWidget(card)
-        self.proposal = label("Проверьте границы", "flag", True)
+        self.proposal = label(captions["review"], "flag", True)
         b.addWidget(self.proposal)
-        self.accept_next = button("Принять и далее", self.accept_continue, "primary", "check")
+        self.accept_next = button(captions["continue"], self.accept_continue, "primary", "check")
         b.addWidget(self.accept_next)
-        b.addWidget(button("Интегрирование серии…", self.integration, "", "cal",
+        b.addWidget(button(captions["regions"], self.integration, "", "cal",
                            "Задать интервалы стандартам и образцам · Ctrl+G"))
-        self.stability_button = button("Стабильность каналов", lambda: None, "flat", "down")
+        self.stability_button = button(captions["stability"], lambda: None, "flat", "down")
         self.stability_button.setCheckable(True)
         self.stability_label = label("", "sub", True)
         self.stability_label.setToolTip("Стандартная ошибка среднего исходных CPS, делённая на модуль среднего. "
@@ -851,13 +801,23 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.inspector.setMinimumWidth(252)
         self.inspector.tabBar().setObjectName("inspectorTabs")
         self.inspector.tabBar().setExpanding(True)
-        self.inspector.addTab(self.right, "Интервалы")
+        self.inspector.addTab(self.right, self.inspector_titles["intervals"])
         editor = QScrollArea()
         editor.setWidgetResizable(True)
-        self.processor = ProcessingPanel(self)
+        self.processor = ProcessingPanel(self, processing=processing)
         self.processor.setObjectName("rightBody")
-        editor.setWidget(self.processor)
-        self.inspector.addTab(editor, "Обработка")
+        from PySide6.QtWidgets import QStackedWidget
+        self.processing_pages = QStackedWidget()
+        self.processing_pages.addWidget(self.processor)
+        blank_page = QWidget()
+        column = lay(blank_page, 12, 8, True)
+        self.blank_processing = label("", "heading", True)
+        column.addWidget(self.blank_processing)
+        column.addWidget(button("Обработка бланка…", self.edit_blank, "primary"))
+        column.addStretch()
+        self.processing_pages.addWidget(blank_page)
+        editor.setWidget(self.processing_pages)
+        self.inspector.addTab(editor, self.inspector_titles["processing"])
         self.sync_guide()
         self.inspector.currentChanged.connect(lambda _: self.plot.cancel_pick())
         return self.inspector
@@ -941,6 +901,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             for field in (self.inputs[key, 0], self.inputs[key, 1], self.durations[key]):
                 field.clear()
                 field.setToolTip("Выберите интервал на графике")
+        if self.blank:
+            return
         if not self.plot.picking:
             preview = self.shell.interval_preview(self.index, self.channel, bounds)
             if preview:
@@ -1203,7 +1165,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.project_name.setText(a.settings["name"])
             self.project_name.setToolTip(a.settings["name"])
             self.count.setText(f"Измерений  {len(a.items)}   ·   каналов  {len(keys)}")
-            self.name.setText(s["name"] + ("" if self.unmarked or s.get("included", True) else "   ·   вне сводки"))
+            self.name.setText(s["name"] + ("" if self.unmarked or s.get("included", True) else "   ·   вне расчёта"))
             self.filename.setText(self.trace["source"])
             self.binding_info.setText(self.binding_text(self.index))
             self.binding_info.setVisible(bool(self.binding_info.text()))
@@ -1217,6 +1179,11 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.bounds.setHidden(self.blank)
             self.sync_interval_lock()
             self.blank_note.setVisible(self.blank)
+            self.blank_button.setVisible(self.blank)
+            if self.blank:
+                from .blanks import caption
+                from .language import tr
+                self.blank_note.setText(caption(self.a, self.index, tr))
             self.window_list.clear()
             related = [(i, area) for i, area in enumerate(a.items)
                        if area["trace"] == s["trace"] and area.get("role") != "blank"]
@@ -1231,10 +1198,12 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.show_intervals()
             ready = not (self.blank or self.unmarked)
             self.add_b.setEnabled(ready)
-            self.processing_action.setEnabled(ready)
-            if not ready and self.inspector.currentIndex() == 1:
+            self.processing_pages.setCurrentIndex(int(self.blank))
+            self.blank_processing.setText(self.blank_note.text())
+            self.processing_action.setEnabled(ready or self.blank)
+            if self.unmarked and self.inspector.currentIndex() == 1:
                 self.inspector.setCurrentIndex(0)
-            self.inspector.setTabEnabled(1, ready)
+            self.inspector.setTabEnabled(1, ready or self.blank)
             self.stability_button.setEnabled(ready)
             self.stability_label.setVisible(ready and self.stability_button.isChecked())
             self.integration_action.setEnabled(not self.blank)
@@ -1326,7 +1295,6 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                     prefix = "♥ " + prefix
                 node = QTreeWidgetItem(group, [prefix+s["name"]])
                 self._nodes[i] = node
-                node.setToolTip(0, (f"{s['name']}  ·  {self.a.trace(i)['source']}\n" + self.binding_text(i)).strip())
                 node.setData(0, USER, i)
                 node.setData(1, USER, s["trace"])
                 if i == self.index:
@@ -1409,7 +1377,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.selection.setText(tr("Без разметки"))
             self.show_calc()
             return
-        n = len(self.trace["time"]) if self.blank else self.item["signal"][1] - self.item["signal"][0] + 1
+        n = next(iter(self.rows.values()))["n"] if self.blank else self.item["signal"][1] - self.item["signal"][0] + 1
         self.selection.setText(f"  ·  N = {n}   ·   CPS")
         if self.item.get("masks"):
             self.selection.setText(f"  ·  N = {self.rows[self.channel].get('n', n)}   ·   CPS")
@@ -1661,7 +1629,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             notes.append(LOCKED_INTERVALS if self.plot.intervals_locked else
                          "Тяните за название окна для переноса, за край для изменения размера")
         if not notes:
-            notes.append("Вся холостая запись")
+            notes.append(self.blank_note.text() if self.blank else "")
         return title, "   ·   ".join(notes)
 
     def draw(self):
@@ -1706,9 +1674,12 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                                for key, values in chart["series"].items()}
         old_zoom = self.plot._zoom if k == 1 and not self.plot._segments else None
         keep_zoom = old_zoom and self.plot._xlabel == chart["xlabel"] and self.plot._ylabel == chart["ylabel"]
-        self.plot.set_data(colors=self.colors, heatmap=self.heatmap.isChecked(),
-                           shared_scale=self.heat_scale.currentData() == "shared",
-                           masks=self.item.get("masks"), **chart)
+        from .presentation import compose_chart
+        model = compose_chart(chart, self.item["name"], self.colors)
+        overlays = {k: v for k, v in chart.items() if k not in ("series", "x", "xlabel", "ylabel", "log")}
+        self.plot.present(model, heatmap=self.heatmap.isChecked(),
+                          shared_scale=self.heat_scale.currentData() == "shared",
+                          masks=self.item.get("masks"), **overlays)
         if keep_zoom and not self.plot._error:
             left, right = self.plot._extent
             if left <= old_zoom[0] < old_zoom[1] <= right:
@@ -1833,6 +1804,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             return
         self.switch(node)
         menu = QMenu(self)
+        if self.blank:
+            menu.addAction("Обработка бланка…", self.edit_blank)
         menu.addAction("Параметры измерения…", self.parameters)
         menu.addAction("Привязка эталонов…", self.bind_standards)
         menu.addAction("Переименовать", lambda: self.rename())
@@ -1858,6 +1831,10 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.refresh()
         return True
 
+    def edit_blank(self):
+        from .blank_editor import qt_dialog
+        qt_dialog(self)
+
     def parameters(self):
         from .measurement_dialog import MeasurementDialog
         dlg = MeasurementDialog(self.shell, self.index, self)
@@ -1877,7 +1854,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             dlg.deleteLater()
 
     def processing(self):
-        if not self.blank:
+        if self.blank and self.a.items:
+            self.edit_blank()
+        elif not self.blank:
             sizes = self.main_split.sizes()
             if not sizes[2]:
                 width = self.default_sizes[2]
@@ -1931,13 +1910,51 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.draw()
             return
         try:
-            self.shell.intervals(self.index, bounds.get("bg", []), bounds.get("signal", []))
+            if self.blank:
+                from . import blanks
+                start, end = [self.trace["time"][j] for j in bounds["bg"]]
+                blanks.apply(self.session, self.index, start, end, self.item.get("blank_anchor", False))
+            else:
+                self.shell.intervals(self.index, bounds.get("bg", []), bounds.get("signal", []))
         except ValueError as exc:
             if self.plot.picking:
                 self.plot.retry_pick(str(exc))
                 return
             self.error(exc)
         self.refresh()
+
+    def _auto_spikes(self, rows):
+        from .auto_spikes import CHOICES
+        # A series operation uses the wait cursor only while computing.
+        waiting = QApplication.overrideCursor() is not None
+        if waiting:
+            QApplication.restoreOverrideCursor()
+        dlg = Dialog(self, layout_key="auto.spikes")
+        dlg.setWindowTitle("Выбросы сигнала")
+        dlg.resize(645, 438)
+        col = lay(dlg, 15, 9, True)
+        col.addWidget(label(f"Подозрительные участки · {len(rows)}", "sampleTitle"))
+        col.addWidget(label("Решение применяется ко всей выборке. Узкие пики профиля могут быть реальными. "
+                            "Исключения можно изменить или удалить.", "sub", True))
+        grid = table(["Измерение", "Время, с", "Пик, CPS"], "auto.spikes", (185, 140, 171), (0, 2))
+        grid.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        grid.setRowCount(len(rows))
+        for r, values in enumerate(rows):
+            for c, value in enumerate(values):
+                cell = QTableWidgetItem(value)
+                cell.setToolTip(value)
+                grid.setItem(r, c, cell)
+        col.addWidget(grid, 1)
+        policy = combo({k: v[0] for k, v in CHOICES.items() if k != "ask"}, "all")
+        persist = QCheckBox("Запомнить выбор")
+        col.addWidget(row(policy, None, persist))
+        col.addWidget(row(None, button("Отмена", dlg.reject), button("Применить", dlg.accept, "primary")))
+        try:
+            return (policy.currentData(), persist.isChecked()) if dlg.exec() else (None, False)
+        finally:
+            dlg.deleteLater()
+            if waiting:
+                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
 
     def auto_menu(self):
         from .language import tr
@@ -1954,6 +1971,20 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             menu.addAction(tr("Только без разметки") + f"  ·  {len(pending)}", lambda: self.auto_batch(pending))
         menu.addSeparator()
         menu.addAction(tr("Вся серия") + f"  ·  {len(all_ids)}", lambda: self.auto_batch(all_ids))
+        from . import auto_spikes
+        menu.addSeparator()
+        policy = menu.addMenu(tr("Выбросы сигнала"))
+        current = auto_spikes.preference()
+        def remember(key):
+            try:
+                auto_spikes.remember(key)
+            except OSError as exc:
+                self.error(exc)
+        for key, titles in auto_spikes.CHOICES.items():
+            action = policy.addAction(tr(titles[0]))
+            action.setCheckable(True)
+            action.setChecked(key == current)
+            action.triggered.connect(lambda _, k=key: remember(k))
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(self.auto_button.mapToGlobal(self.auto_button.rect().bottomLeft()))
 
@@ -1966,15 +1997,17 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         try:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
-                applied, skipped = self.session.auto_many(indices)
+                applied, skipped = self.session.auto_many(indices, ask_spikes=self._auto_spikes)
             finally:
                 QApplication.restoreOverrideCursor()
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             self.error(exc)
             return
         if applied:
             self.refresh()
         message = tr("Предложены интервалы") + f" · {len(applied)}"
+        if self.session.last_auto_exclusions:
+            message += "   ·   " + tr("Исключено участков") + f" · {self.session.last_auto_exclusions}"
         if skipped:
             message += "   ·   " + tr("Пропущено") + f" · {len(skipped)}"
         if applied:
@@ -1991,10 +2024,14 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         if dispatch(self, "intervals"):
             return
         try:
-            self.session.auto(self.index)
-        except ValueError as exc:
+            self.session.auto(self.index, ask_spikes=self._auto_spikes)
+        except (ValueError, OSError) as exc:
             self.error(exc)
+            return
         self.refresh()
+        if self.session.last_auto_exclusions:
+            from .language import tr
+            self.message(tr("Исключено участков") + f" · {self.session.last_auto_exclusions}  ·  Ctrl+Z")
 
     def analytics(self, mode="detection"):
         if self.unmarked:
@@ -2017,8 +2054,10 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
 
     def binding_text(self, i):
         a = self.a
-        if i in a.references:
-            return "Внешний эталон  ·  " + (a.materials[i] or a.items[i]["name"])
+        if i in a.references or a.items[i].get("role") == "reference":
+            role = "Образец сравнения" if a.items[i].get("comparison") else "Внешний эталон"
+            material = a.materials.get(i) or a.items[i].get("pending_standard", {}).get("material")
+            return role + "  ·  " + (material or a.items[i]["name"])
         if a.items[i].get("role", "sample") != "sample":
             return ""
         names = [f"№{j+1} {a.materials[j] or a.items[j]['name']}" for j in cal.assigned(a, i)]
@@ -2476,7 +2515,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.guide_start.setVisible(bool(self.guide_packs))
         if self.guide_packs:
             self.guide = GuidePanel(self, self.guide_packs)
-            self.inspector.addTab(self.guide, tr("Гид"))
+            self.inspector.addTab(self.guide, tr(self.inspector_titles["guide"]))
             if selected:
                 self.inspector.setCurrentWidget(self.guide)
 
@@ -2500,7 +2539,6 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         packs, buttons, periodic, guides = {}, [], None, {}
         self.plugin_menu.clear()
         self.plugin_menu.addAction(self.plugin_action)
-        self.plugin_menu.addAction(self.plugin_updates_action)
         separator = self.plugin_menu.addSeparator()
         separator.setVisible(False)
         try:
@@ -2614,7 +2652,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         def make():
             dialog = Preferences(self, section, identifier, parent)
             if self._plugin_dialog:
-                dialog.finished.connect(lambda: self._plugin_dialog and self._plugin_dialog.plugins.reload(identifier))
+                dialog.finished.connect(lambda: self._plugin_dialog and self._plugin_dialog.refresh_layers(identifier))
             return dialog
         self.show_tool("_preferences", make, modal=True)
 
@@ -2635,21 +2673,13 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         from .plugin_dialog import Preview
         self.show_tool("_preview_dialog", lambda: Preview(self, identifier, method, parent), modal=True)
 
-    def check_updates(self, source):
+    def check_updates(self, source=None):
         from .update_notice import check_now
         check_now(self, source)
 
-    def show_plugin_updates(self, offers=None):
-        self.open_plugin_center()
-        if self._plugin_dialog:
-            if offers is None:
-                self._plugin_dialog.check_updates()
-            else:
-                self._plugin_dialog.show_offers(offers)
-
-    def offer_updates(self, shell, core, core_notes="", *, app=None, plugins=()):
+    def offer_updates(self, shell, core, core_notes="", *, app=None):
         from .update_notice import offer_updates
-        offer_updates(self, shell, core, core_notes, app=app, plugins=plugins)
+        offer_updates(self, shell, core, core_notes, app=app)
 
     def open_core_dialog(self):
         from .update_dialog import ComponentsDialog

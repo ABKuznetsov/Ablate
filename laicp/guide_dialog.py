@@ -103,8 +103,10 @@ class IssueDialog(Dialog):
         self.pin.setToolTip(tr("Закрепить текущие эталоны только за выделенными пробами"))
         self.plot = button("К сигналу", lambda: self.finish("signal"))
         self.background = button("Проверить фон", lambda: self.finish("background"))
+        self.exclude = button("Исключить пробу из расчёта", lambda: self.finish("exclude"))
+        self.exclude.setToolTip(tr("Вся проба будет исключена из расчёта серии. Отмена Ctrl+Z."))
         self.restore = button("Вернуть к разбору", lambda: self.mark("open"), "bar", "reset")
-        box.addWidget(row(self.count, self.restore, None, self.plot, self.background, self.go, self.pin))
+        box.addWidget(row(self.count, self.restore, None, self.plot, self.background, self.exclude, self.go, self.pin))
         self.ack = button("", lambda: self.mark("accepted"), "primary", "check")
         self.ack.setProperty("keepText", True)
         self.skip = button("Пропустить", lambda: self.mark("skipped"))
@@ -187,6 +189,9 @@ class IssueDialog(Dialog):
         self.pin.setVisible(auto)
         self.plot.setVisible(False)
         self.background.setVisible(len(chosen) == 1 and chosen[0]["code"] == "below_background")
+        self.exclude.setVisible(len(chosen) == 1 and chosen[0]["code"] in ("no_analyte_signal", "is_signal")
+                                and chosen[0]["index"] is not None
+                                and review.sample(self.snapshot, chosen[0]["index"]))
         self.go.setVisible(bool(chosen))
         self.explain.setText(tr(_AUTO_HELP if auto else "Выберите автопривязку отдельно от других замечаний." if mixed else _REVIEW_HELP))
         if not chosen:
@@ -254,6 +259,10 @@ def _open(w, action, issues):
     i = issues[0]["index"]
     channel = issues[0].get("channel")
     indices = list(dict.fromkeys(t["index"] for t in issues if t["index"] is not None))
+    if action == "exclude":
+        if len(indices) == 1 and review.sample(w.a, i):
+            w.include_regions(indices, False)
+        return
     if action == "pin":
         # Explicit project operation. Keep manual and element-specific links.
         available = set(review.automatic(w.a))

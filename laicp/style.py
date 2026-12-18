@@ -1,5 +1,6 @@
 """System surfaces with Ablate's amethyst accent, independent of plot colors."""
 from .notation import isotope
+from .presentation import PALETTE
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
@@ -50,8 +51,6 @@ _PATHS = {
 _VIOLET_LIGHT = "#7435b1"
 _VIOLET_DARK = "#bc8af4"
 
-PALETTE = ("#773bb1", "#dd7618", "#2481c2", "#d34f76", "#008d79", "#749430",
-           "#4456a9", "#bd552f", "#009fc2", "#ac3a95", "#4d617a", "#c18a00")
 
 
 def icon(name, color=None):

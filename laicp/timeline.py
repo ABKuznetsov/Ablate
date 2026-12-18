@@ -43,7 +43,7 @@ def _offsets(traces):
     return offsets
 
 
-def timeline(analysis, keys) -> dict:
+def timeline(analysis, keys, *, freeze=False) -> dict:
     """Keep the first item for each trace. Without reliable clocks use 1 s gaps."""
     first = {}
     for index, item in enumerate(analysis.items):
@@ -66,4 +66,10 @@ def timeline(analysis, keys) -> dict:
             channel = trace["channels"].get(key)
             values.extend(channel if channel is not None else [None] * len(t))
         segments.append(dict(index=index, start=start, end=x[-1], name=analysis.items[index]["name"]))
+    if freeze:
+        # A new analysis owns new columns. Share the exact immutable sequences
+        # with both renderers and the Core extrema worker, including real gaps.
+        x = tuple(x)
+        for key in series:
+            series[key] = tuple(series[key])
     return dict(x=x, series=series, segments=segments, xlabel=xlabel)

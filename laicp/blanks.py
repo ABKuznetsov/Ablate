@@ -1,0 +1,75 @@
+"""An instrument blank is an observation of background, without a sample signal."""
+from bisect import bisect_left, bisect_right
+from statistics import fmean, stdev
+from math import sqrt, isfinite
+from .series import require
+
+
+def bounds(item, trace):
+    return item.get("blank_range", [0, len(trace["time"]) - 1])
+
+
+def cut(item, trace):
+    first, last = bounds(item, trace)
+    return slice(first, last + 1)
+
+
+def caption(a, i, tr):
+    item, trace = a.items[i], a.trace(i)
+    lo, hi = bounds(item, trace)
+    t = trace["time"]
+    return (tr("Холостая проба") + f"  ·  {t[lo]:.6g}–{t[hi]:.6g} " + tr("с") +
+            f"  ·  N = {hi-lo+1}" + ("  ·  " + tr("Тренд фона") if item.get("blank_anchor") else ""))
+
+
+def inspect(a, i, start=None, end=None):
+    item, trace = a.items[i], a.trace(i)
+    require(item.get("role") == "blank", "Выберите холостую пробу.")
+    t = trace["time"]
+    if start is None and end is None:
+        lo, hi = bounds(item, trace)
+    else:
+        try:
+            start, end = [float(str(x).strip().replace(",", ".")) for x in (start, end)]
+        except (ValueError, TypeError):
+            raise ValueError("Введите границы в секундах.") from None
+        require(isfinite(start) and isfinite(end) and t[0] <= start < end <= t[-1],
+                "Выберите границы внутри записи.")
+        lo, hi = bisect_left(t, start), bisect_right(t, end) - 1
+        require(hi > lo, "Для холостой пробы нужно не меньше двух отсчётов.")
+    n = hi - lo + 1
+    rows = []
+    for c, all_values in trace["channels"].items():
+        values = all_values[lo:hi+1]
+        mean, sd = fmean(values), stdev(values)
+        rows.append((c, n, mean, sd, 2 * sd / sqrt(n), 100 * sd / mean if mean > 0 else None))
+    return [lo, hi], rows
+
+
+def apply(session, i, start, end, anchor):
+    a = session.analysis
+    pair, _ = inspect(a, i, start, end)
+    settings = session.history.settings
+    item = settings["items"][i]
+    if pair == [0, len(a.trace(i)["time"]) - 1]:
+        item.pop("blank_range", None)
+    else:
+        item["blank_range"] = pair
+    if anchor:
+        require(item.get("included", True), "Сначала включите холостую пробу в сводку.")
+        item["blank_anchor"] = True
+    else:
+        item.pop("blank_anchor", None)
+    if settings != a.settings:
+        session.edit(settings)
+
+
+def table(a):
+    yield ["№", "Измерение", "Канал", "Начало, с", "Конец, с", "N", "Среднее, CPS",
+           "SD, CPS", "2SE, CPS", "RSD, %", "Для тренда фона"]
+    for i, item in enumerate(a.items):
+        if item.get("role") == "blank" and item.get("included", True):
+            t = a.trace(i)["time"]
+            (lo, hi), rows = inspect(a, i)
+            for c, *values in rows:
+                yield [i+1, item["name"], c, t[lo], t[hi], *values, "Да" if item.get("blank_anchor") else "Нет"]

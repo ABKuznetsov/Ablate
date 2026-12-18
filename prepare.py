@@ -42,7 +42,7 @@ def layers():
         raise ValueError("Invalid Ablate component catalogue")
     entries = updates._layers(catalog)
     assets = [updates._layer_asset(key, entries[key])
-              for key in ("shell", "plugin:lang-ru", "plugin:periodic-table", "plugin:workflow-guide")]
+              for key in ("shell", "plugin:lang-ru", "plugin:periodic-table", "plugin:workflow-guide", "plugin:shell-qt")]
     for asset in assets:
         shell = asset.component == "shell"
         folder = ROOT / "vendor" if shell else components.folder(asset.component)
@@ -75,7 +75,8 @@ def windows_launchers():
             subprocess.run([str(compiler), "/nologo", "/target:winexe", "/platform:x64",
                             "/optimize+", "/codepage:65001", "/reference:System.Windows.Forms.dll",
                             *[f"/reference:{ref}.dll" for ref in extra],
-                            f"/win32icon:{ROOT / 'icon.ico'}", f"/out:{target}", str(ROOT / "tools" / (src + ".cs"))],
+                            f"/win32icon:{ROOT / 'icon.ico'}", f"/out:{target}", str(ROOT / "tools" / (src + ".cs")),
+                            str(ROOT / "tools" / "SciEnvironment.cs")],
                            cwd=ROOT, timeout=60, check=True)
             target.replace(ROOT / target.name)
 

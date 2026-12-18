@@ -1,7 +1,7 @@
 """The scientific extension policy belongs to Ablate, not to the PCC or to Core."""
 from launcher.fast_start import sci_root
-from pcc.controller import Controller
-from . import components, plugin_api, sci_contracts
+from .plugin_policy import Controller, is_trusted_update
+from . import components, plugin_api, recipes, sci_contracts
 
 # A locally installed first version also gets bundled.txt. The default UI
 # grant is reserved for the exact workflow-guide 1.0.0 shipped with Ablate.
@@ -23,6 +23,7 @@ SCHEMA = {
         "ui.menu": {"group": "Интерфейс", "label": "Показывать команду в меню «Плагины»"},
         "ui.periodic": {"group": "Интерфейс", "label": "Показать таблицу Менделеева с изотопами"},
         "ui.guide": {"group": "Интерфейс", "label": "Показывать гид по обработке"},
+        "ui.shell": {"group": "Интерфейс", "label": "Использовать как основную оболочку"},
         "ui.language": {"group": "Интерфейс", "label": "Переводить интерфейс"},
         "project.apply": {"group": "Проект", "label": "Применять результат по кнопке"},
         "export.csv": {"group": "Экспорт", "label": "Сохранять сравнение в CSV"},
@@ -72,10 +73,14 @@ class Host:
         pin = state.selected
         wheel = components.verified_path(key, pin)
         recipe = components.recipe(key, wheel, pin.sha256)
+        # Older installations may still have the original wheel inspector.
+        recipes.validate_shell_id(identifier, recipe)
         self.pins[identifier] = pin
         self.details[identifier] = recipe
         defaults = []
-        if "guide" in recipe:
+        if "shell" in recipe:
+            grants = {"ui.shell"}
+        elif "guide" in recipe:
             grants = {"ui.guide"}
             if (identifier == "workflow-guide" and pin == state.bundled and pin.version == "1.0.0"
                     and pin.sha256 == _GUIDE_SHA256):
@@ -136,17 +141,13 @@ def controller():
 
 
 def install_scientific(manager, blob, trusted):
-    """Pin the signer only after the caller has confirmed the displayed fingerprint."""
+    """Install verified bytes against a confirmed or previously pinned signer."""
     from .sci_package import parse
-    name = parse(blob).manifest["id"]
-    if "plugin:" + name in components.plugins() or name in ("lang-ru", "periodic-table", "workflow-guide"):
+    obj = parse(blob)
+    name = obj.manifest["id"]
+    if "plugin:" + name in components.plugins() or name in ("lang-ru", "periodic-table", "workflow-guide", "shell-qt"):
         raise ValueError("Этот идентификатор уже занят компонентом Ablate.")
-    manager.host.store.install(blob, trusted)
-    manager.reload()
-    if name in manager.errors:
-        raise ValueError(manager.errors[name])
-    manager.center.forget(name)
-    manager.reload()
+    manager._replace(name, obj.sha256, lambda: manager.host.store.install(blob, trusted))
     return name
 
 

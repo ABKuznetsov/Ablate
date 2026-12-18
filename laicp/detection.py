@@ -29,8 +29,10 @@ def _windows(a, i):
     item = a.items[i]
     if item.get("role") == "blank":
         trace = a.trace(i)
-        return len(trace["time"]), 0, {
-            c: dict(bg=fmean(values), bg_sd=stdev(values), mean=None, sd=None, net=None, u_net=None)
+        from .blanks import cut
+        part = cut(item, trace)
+        return part.stop - part.start, 0, {
+            c: dict(bg=fmean(values[part]), bg_sd=stdev(values[part]), mean=None, sd=None, net=None, u_net=None)
             for c, values in trace["channels"].items()}
 
     nb, ns = (item[k][1] - item[k][0] + 1 for k in ("bg", "signal"))

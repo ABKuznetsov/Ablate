@@ -341,7 +341,7 @@ class ResultsPanel(QWidget):
             if view == "measurement":
                 wait = a.items[self.owner.index].get("unmarked")
             else:
-                wait = not ready or (view not in ("detection", "limits", "details")
+                wait = not ready or (view not in ("detection", "limits", "details", "blanks")
                                      and all(item.get("role") == "blank" for item in ready))
             if wait:
                 self._clear()

@@ -1,5 +1,7 @@
 """Standalone plugin inventory, application preferences and revision-bound previews."""
 from platform import python_version
+from queue import Empty, SimpleQueue
+from threading import Thread
 
 from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QTimer, qVersion
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
@@ -8,6 +10,7 @@ from PySide6.QtWidgets import (QBoxLayout, QCheckBox, QComboBox, QGridLayout, QL
 from pcc.qt import Methods, Panel, Permissions
 
 from .dialogs import Dialog
+from .language import tr
 from . import CORE_VERSION, appearance, component_updates as releases, components, extensions, pipeline, startup_updates
 from .controls import button, combo, frame, label, lay, row
 from .columns import columns
@@ -49,6 +52,50 @@ class _PluginHeader(QWidget):
         return super().event(event)
 
 
+class _FirstPermissions(Permissions):
+    """Make granting access and enabling a new plugin a single policy write."""
+    def explain(self):
+        self.active = True  # Suppress the generic 'enable in table' instruction.
+        super().explain()
+        if hasattr(self, "save"):
+            self.save.setEnabled(any(box.isChecked() for box in self.grants.values()))
+
+    def apply(self):
+        rights = [feature for feature, check in self.grants.items() if check.isChecked()]
+        if not rights:
+            return
+        try:
+            self.controller.host.verify(self.key)
+            self.controller.configure(self.key, True, rights,
+                                      {name: spin.value() for name, spin in self.settings.items()})
+        except (KeyError, OSError, ValueError) as exc:
+            self.message.setText(str(exc))
+            self.message.show()
+            return
+        self.changed.emit()
+
+
+class InstallPermissions(Dialog):
+    def __init__(self, parent, manager, key):
+        super().__init__(parent)
+        self.setWindowTitle("Разрешения нового плагина")
+        self.setSizeGripEnabled(True)
+        self.editor = _FirstPermissions(manager, key)
+        self.editor.save.setText("Разрешить выбранное и включить")
+        self.editor.cancel.setText("Не разрешать")
+        self.editor.clear()
+        self.editor.explain()
+        self.editor.changed.connect(self.accept)
+        self.editor.cancelled.connect(self.reject)
+        content = lay(self, 12, 8, True)
+        content.addWidget(label("Плагин установлен. Отметьте нужные права или оставьте его выключенным. "
+                                "Изменить решение можно в центре плагинов.", "sub", True))
+        content.addWidget(_scroll(self.editor))
+        area = self.screen().availableGeometry()
+        self.resize(min(max(600, self.editor.sizeHint().width()+52), area.width()-40),
+                    min(self.editor.sizeHint().height()+105, area.height()-70))
+
+
 class PluginCenter(LayerActions, Dialog):
     def __init__(self, owner):
         super().__init__(owner)
@@ -59,13 +106,17 @@ class PluginCenter(LayerActions, Dialog):
         self.manager = extensions.controller()
         self.plugins = Panel(self.manager)
         self.plugins.table.setProperty("translateStatusColumns", [0, 3, 4])
-        columns(self.plugins.table, "plugins", (230, 58, 145, 136, 154), (0,))
+        columns(self.plugins.table, "plugins", (230, 58, 145, 136, 154, 118), (0,))
         self.plugins.action.connect(self.plugin_action)
         self.plugins.changed.connect(self.sync_menu)
         self.note = self.plugins.message
         self.close_button = self.plugins.close_button
         self.offers_dialog = None
         self.offered_versions = None
+        self.available = {}
+        self.auto_timer = QTimer(self, interval=350, singleShot=True)
+        self.auto_timer.timeout.connect(self._auto_check)
+        self.results = None
         self.prepare_jobs(self.plugins)
         lay(self, 0).addWidget(self.plugins)
         self.plugins.add.setEnabled(self.installed)
@@ -76,6 +127,9 @@ class PluginCenter(LayerActions, Dialog):
         menu = self.plugins.packages.menu()
         self.scientific_add = self._package_action(menu, "Установить научный метод (.sciplugin)…", "scientific")
         menu.insertAction(self.plugins.add, self.scientific_add)
+        self.shell_add = self._package_action(menu, "Установить оболочку (.whl)…", "shell_pack")
+        self.shell_add.setEnabled(self.installed)
+        menu.insertAction(self.plugins.add, self.shell_add)
         self.overlap_package = ROOT / "Plugins" / "scientific" / _OVERLAP_PACKAGE
         self.overlap_add = self._package_action(menu, "Установить «Наложения изотопов» из комплекта…", "overlap")
         self.overlap_add.setVisible(self.overlap_package.is_file())
@@ -105,7 +159,52 @@ class PluginCenter(LayerActions, Dialog):
         self.plugins.changed.connect(self.method_info)
         self.method_info()
         area = self.screen().availableGeometry()
-        self.resize(min(900, area.width()-30), min(400, area.height()-70))
+        self.resize(min(980, area.width()-30), min(435, area.height()-70))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.installed and self.offered_versions is None and not event.spontaneous():
+            self.auto_timer.start(350)
+
+    def _auto_check(self):
+        # A check may outlive this dialog. Never block closing it or editing permissions.
+        if not self.isVisible() or self.offered_versions is not None or self.plugins.catalog is not None:
+            return
+        if self.is_busy() or self.offers_dialog is not None:
+            self.auto_timer.start(180)
+            return
+        if self.results is None:
+            from . import plugin_catalogue
+            queue = self.results = SimpleQueue()
+
+            def discover():
+                try:
+                    queue.put(plugin_catalogue.discover())
+                except Exception as exc:
+                    queue.put(exc)
+            Thread(target=discover, daemon=True, name="AblatePluginCheck").start()
+        try:
+            result = self.results.get_nowait()
+        except Empty:
+            self.auto_timer.start(100)
+            return
+        self.results = None
+        if isinstance(result, Exception):
+            self.note.setText("Не удалось проверить плагины. Повторите проверку позже.")
+            return
+        self._catalogue(result)
+
+    def _catalogue(self, offers):
+        from . import plugin_catalogue
+        offers = plugin_catalogue.pending(offers)
+        self.available = {offer.asset.id: offer for offer in offers}
+        self.offered_versions = {key: item.asset.version for key, item in self.available.items()}
+        # Let the shared panel list new entries too, but keep the install path format-aware.
+        self.plugins.set_catalog({k: o.asset for k, o in self.available.items()} or None)
+        self.plugins.offer.setVisible(False)
+        self._display_versions()
+        self.method_info()
+        return offers
 
     def is_busy(self):
         return super().is_busy() or (self.offers_dialog is not None and self.offers_dialog.is_busy())
@@ -118,14 +217,16 @@ class PluginCenter(LayerActions, Dialog):
         super().reject()
 
     def check_updates(self):
+        self.auto_timer.stop()
         from . import plugin_catalogue
         if self.offers_dialog is not None:
             self.offers_dialog.raise_()
             return
         self.start_job(plugin_catalogue.discover, self.show_offers)
 
-    def show_offers(self, offers):
-        """Use a startup snapshot or a fresh check, without a second network request."""
+    def show_offers(self, offers, *, single=False):
+        """Use the verified catalogue snapshot without a second network request."""
+        self.auto_timer.stop()
         from . import plugin_catalogue
         from .plugin_offers import PluginOffers
         if self.offers_dialog is not None:
@@ -134,11 +235,7 @@ class PluginCenter(LayerActions, Dialog):
         if self.is_busy():
             return
         try:
-            offers = plugin_catalogue.pending(offers)
-            self.offered_versions = {offer.asset.id: offer.asset.version for offer in offers}
-            if self.plugins.catalog is not None:
-                self.plugins.set_catalog(None)
-            self._display_versions()
+            offers = plugin_catalogue.pending(offers) if single else self._catalogue(offers)
             if not offers:
                 self.note.setText("Новых плагинов и обновлений нет.")
                 return
@@ -149,6 +246,9 @@ class PluginCenter(LayerActions, Dialog):
         self.offers_dialog = dialog
         dialog.finished.connect(self._offers_closed)
         dialog.open()
+        if single:
+            dialog.select_all.click()
+            dialog.install_selected()
         return dialog
 
     def _offers_closed(self):
@@ -156,14 +256,39 @@ class PluginCenter(LayerActions, Dialog):
         dialog.deleteLater()
 
     def _display_versions(self):
-        # A combined release check covers both formats, while PCC's legacy
-        # one-click installer only accepts wheels. Keep their actions separate.
         if self.offered_versions is None:
             return
-        from .language import tr
-        for key in self.plugins.installed:
-            cell = self.plugins.table.item(self.plugins.row_index[key], 4)
+        table = self.plugins.table
+        actions = {}
+        for key, index in self.plugins.row_index.items():
+            current = self.plugins.installed.get(key, {}).get("version", "")
+            offer = self.available.get(key)
+            cell = table.item(index, 4)
             cell.setText(self.offered_versions.get(key) or tr("Нет обновлений"))
+            if offer and current == offer.current:
+                actions[index] = offer
+                if not current:
+                    table.item(index, 0).setText(offer.title)
+        if not actions:
+            table.setColumnCount(5)
+            return
+        if table.columnCount() == 5:
+            from PySide6.QtWidgets import QTableWidgetItem
+            table.setColumnCount(6)
+            table.setHorizontalHeaderItem(5, QTableWidgetItem(tr("Действие")))
+            table.setColumnWidth(5, 118)
+        for index in range(table.rowCount()):
+            offer = actions.get(index)
+            if not offer:
+                table.removeCellWidget(index, 5)
+                continue
+            title = "Обновить" if offer.current else "Установить"
+            if not self.installed and not offer.scientific:
+                title = "Скачать"
+            action = button(tr(title), lambda item=offer: self.show_offers((item,), single=True), "primary")
+            action.setToolTip(offer.title + " · " + offer.asset.version + "\n" + offer.asset.summary[:600].replace("<", "‹"))
+            action.setAccessibleName(tr(title) + " · " + offer.title)
+            table.setCellWidget(index, 5, action)
 
     def _package_action(self, menu, title, command):
         from PySide6.QtGui import QAction
@@ -175,6 +300,8 @@ class PluginCenter(LayerActions, Dialog):
         self.overlap_add.setEnabled("isotope-overlap" not in self.manager.host.pins)
         obj = self.manager.host.scientific.get(self.plugins.selected())
         self.passport.setVisible(obj is not None)
+        if "shell" in self.manager.host.details.get(self.plugins.selected(), {}):
+            self.note.setText("Выберите оболочку в разделе «Настройки → Интерфейс».")
         if obj:
             self.note.setText(sci_dialog.summary(obj))
             self.plugins.offer.setEnabled(False)
@@ -199,13 +326,48 @@ class PluginCenter(LayerActions, Dialog):
         obj = sci_package.parse(blob)
         if bundled and obj.sha256 != _OVERLAP_SHA256:
             raise ValueError("Контрольная сумма встроенного пакета «Наложения изотопов» не совпадает.")
-        card = sci_dialog.MethodCard(self, self.manager, obj, blob)
-        accepted = card.exec() and card.trust.isChecked()
-        card.deleteLater()
+        key = obj.manifest["id"]
+        previous = self.plugins.installed.get(key)
+        if extensions.is_trusted_update(self.manager, obj):
+            accepted = _confirmed(self, f"{key}  ·  {previous['version']}  →  {obj.version}\n\n"
+                                        + tr("Обновить плагин?"))
+        else:
+            card = sci_dialog.MethodCard(self, self.manager, obj, blob)
+            try:
+                accepted = card.exec() and card.trust.isChecked()
+            finally:
+                card.deleteLater()
         if accepted:
             name = extensions.install_scientific(self.manager, blob, obj.fingerprint)
-            self.refresh_layers(name)
-            self.note.setText("Пакет установлен. Проверьте разрешения.")
+            self.after_install(name, previous)
+
+    def after_install(self, key, previous, parent=None):
+        """Review new installs only. Updates preserve decisions, including denials."""
+        self.plugins.reload(key)
+        if key not in self.plugins.installed:
+            raise ValueError(self.manager.errors.get(key) or "Не удалось выполнить операцию.")
+        granted = False
+        if previous is None:
+            review = InstallPermissions(parent or self, self.manager, key)
+            try:
+                granted = bool(review.exec())
+            finally:
+                review.deleteLater()
+            if granted:
+                self.plugins.reload(key)
+        self.method_info()
+        self.sync_menu()
+        if previous is not None:
+            added = set(self.plugins.installed[key]["features"]) - set(previous["features"])
+            self.note.setText("Плагин обновлён. Новые права выключены. Проверьте разрешения в таблице."
+                              if added else "Версия плагина изменена.")
+            if added:
+                labels = [tr(self.manager.schema["features"][code]["label"]) for code in sorted(added)]
+                self.plugins.permissions[key].setToolTip("\n".join(labels))
+        elif granted and "shell" in self.manager.host.details[key]:
+            self.note.setText("Выберите оболочку в разделе «Настройки → Интерфейс».")
+        else:
+            self.note.setText("Плагин включён." if granted else "Плагин установлен без разрешений и выключен.")
 
     def refresh_languages(self):
         if not hasattr(self.owner, "available_languages"):
@@ -240,6 +402,10 @@ class PluginCenter(LayerActions, Dialog):
         self.sync_menu()
 
     def show_catalog(self, assets):
+        self.auto_timer.stop()
+        self.plugins.table.setColumnCount(5)
+        self.plugins.offer.setVisible(True)
+        self.available.clear()
         self.offered_versions = None
         self.plugins.set_catalog(assets)
         self.note.setText(f"Совместимых пакетов в каталоге · {len(assets)}")
@@ -263,12 +429,17 @@ class PluginCenter(LayerActions, Dialog):
                 sci_dialog.build_pasted(self)
             elif action == "build":
                 sci_dialog.build_local(self)
+            elif action == "shell_pack":
+                self.local(None, shell_only=True)
             elif action == "add":
                 self.local(None)
             elif action == "catalog":
                 self.start_job(releases.plugin_catalog, self.show_catalog)
             elif action == "offer":
-                self.offer(self.plugins.catalog[identifier])
+                if identifier in self.available:
+                    self.show_offers((self.available[identifier],), single=True)
+                else:
+                    self.offer(self.plugins.catalog[identifier])
             elif action == "remove" and _confirmed(self, f"Удалить все установленные версии {identifier}?"):
                 self.change(key, "remove")
             elif action == "export" and identifier in self.manager.host.scientific:
@@ -405,9 +576,8 @@ class Preferences(Dialog):
         self.check_on_startup.setChecked(startup_updates.enabled())
         self.check_on_startup.toggled.connect(startup_updates.set_enabled)
         options.addWidget(self.check_on_startup)
-        options.addWidget(label("Раз в сутки при запуске Ablate проверяет новые плагины и обновления оболочки, "
-                                "установщика и плагинов на GitHub, а Scientific Core на PyPI. "
-                                "Вы сами выбираете, что и когда установить.", "sub", True))
+        options.addWidget(label("Раз в сутки при запуске Ablate проверяет обновления программы и ядра. "
+                                "Плагины проверяются при открытии центра плагинов.", "sub", True))
         content = QWidget()
         group = lay(content, 0, 0, True)
         group.addWidget(card)
@@ -442,6 +612,16 @@ class Preferences(Dialog):
         self.language.setProperty("keepText", True)
         self.language.setAccessibleName("Язык интерфейса")
         options.addWidget(row("Язык", None, self.language))
+        self.shell = QComboBox()
+        self.shell.setProperty("keepText", True)
+        self.shell.setAccessibleName("Оболочка")
+        self.shell.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.shell.setMinimumContentsLength(16)
+        self.shell.currentTextChanged.connect(self.shell.setToolTip)
+        self._refresh_shells()
+        options.addWidget(row("Оболочка", None, self.shell))
+        options.addWidget(label("Выбор вступит в силу при следующем запуске. Другие оболочки можно установить "
+                                "и включить в Центре плагинов.", "sub", True))
         options.addWidget(frame("rule"))
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
@@ -485,6 +665,20 @@ class Preferences(Dialog):
         self.save_scale = button("Сохранить", self.save_appearance, "primary", "check")
         col.addWidget(row(None, self.cancel_scale, self.save_scale))
         self.language.currentIndexChanged.connect(self.preview_appearance)
+
+    def _refresh_shells(self):
+        from . import shell_plugins
+        pending = self.shell.currentData()
+        available = dict(shell_plugins.choices())
+        saved = shell_plugins.selected()
+        if pending == getattr(self, "_saved_shell", None) or pending not in available:
+            pending = saved
+        self._saved_shell = saved
+        self.shell.clear()
+        for key, title in available.items():
+            self.shell.addItem(title, key)
+        self.shell.setCurrentIndex(max(0, self.shell.findData(pending)))
+        self.shell.setEnabled(len(available) > 1)
 
     def _about(self):
         body = QWidget()
@@ -553,12 +747,30 @@ class Preferences(Dialog):
                 self.owner.set_ui_language(language)
 
     def save_appearance(self):
+        from . import shell_plugins
+        target = self.shell.currentData()
+        changes = (
+            (shell_plugins.select, (self._saved_shell,), (target,)),
+            (appearance.save_scales, self._saved_scales, self._preview_scales),
+            (appearance.save_language, (self._saved_language,), (self._preview_language,)),
+        )
+        applied = []
         try:
-            appearance.save_scales(*self._preview_scales)
-            appearance.save_language(self._preview_language)
+            for save, previous, requested in changes:
+                if requested != previous:
+                    save(*requested)
+                    applied.append((save, previous))
         except (OSError, ValueError) as exc:
-            self.note.setText(str(exc))
+            message = str(exc)
+            for restore, previous in reversed(applied):
+                try:
+                    restore(*previous)
+                except (OSError, ValueError) as rollback:
+                    message += "\n" + str(rollback)
+            self._refresh_shells()
+            self.note.setText(message)
             return
+        self._saved_shell = target
         self._saved_scales, self._saved_language = self._preview_scales, self._preview_language
         self.accept()
 
@@ -590,6 +802,8 @@ class Preferences(Dialog):
         query = self.search.text().casefold().split()
         for i, (code, title, _, _, words) in enumerate(_SECTIONS):
             caption = self.sidebar.item(i).text()
+            if code == "appearance":
+                words += " оболочка shell qt"
             haystack = " ".join((code, title, caption, words)).casefold()
             self.sidebar.setRowHidden(i, any(word not in haystack for word in query))
         empty = all(self.sidebar.isRowHidden(i) for i in range(len(_SECTIONS)))
@@ -641,6 +855,7 @@ class Preferences(Dialog):
 
     def permissions_saved(self):
         self.settings_changed()
+        self._refresh_shells()
         # A revoked language must not return on preview, Cancel or close.
         languages = self.owner.available_languages()
         selected = self.language.currentData()

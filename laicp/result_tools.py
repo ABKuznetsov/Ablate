@@ -137,7 +137,7 @@ class ResultTools:
         self.mode = ""
         self.setup(panel.grid)
         self.refresh = QTimer(panel, interval=0, singleShot=True)
-        self.refresh.timeout.connect(self.filter)
+        self.refresh.timeout.connect(self._filter_pending)
 
     def setup(self, grid):
         grid.setSelectionBehavior(QAbstractItemView.SelectItems)
@@ -152,8 +152,18 @@ class ResultTools:
         self.setup(grid)
         grid.horizontalHeader().setSectionsClickable(True)
         grid.horizontalHeader().sectionClicked.connect(self.sort_single)
-        grid.model().dataChanged.connect(lambda *_: self.refresh.start() if self.measurement else None)
+        grid.model().dataChanged.connect(self._schedule_filter)
         grid.cellDoubleClicked.connect(lambda *_: self.explain())
+
+    def _schedule_filter(self):
+        # Workbench refreshes and reopening Results both call bind() after filling the grid.
+        if (not getattr(self.owner, "refreshing", False) and self.single.isVisible()
+                and not self.refresh.isActive() and self.measurement):
+            self.refresh.start()
+
+    def _filter_pending(self):
+        if self.single.isVisible() and self.measurement:
+            self.filter()
 
     @property
     def measurement(self):
@@ -201,6 +211,7 @@ class ResultTools:
         self.filter()
 
     def filter(self):
+        self.refresh.stop()
         text = self.search.text()
         column = self.column.currentIndex()-1
         if self.measurement:

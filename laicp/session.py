@@ -3,6 +3,7 @@
 from copy import deepcopy
 from pathlib import Path
 
+from . import auto_spikes
 from .analysis import Analysis, sparkline
 from .adapter import CoreAnalysis, automatic, automatic_many, export_options, read_iolite, read_trace
 from .archive import read_archive
@@ -29,6 +30,7 @@ class Session:
     """Read results from analysis. Start each edit with a copy from history.settings."""
 
     def __init__(self, history: History | None = None):
+        self.last_auto_exclusions = 0
         self.lock_intervals = False
         self.open(empty_project() if history is None else history)
 
@@ -70,7 +72,10 @@ class Session:
         return self.lock_intervals and not self.analysis.items[index]["auto"]
 
     def edit(self, settings: dict, *, removed: int | None = None) -> None:
-        analysis = _analyze(self.raw, deepcopy(settings), raw_bytes=self.history.raw_bytes)
+        from .standards_workflow import activate
+        candidate = deepcopy(settings)
+        activate(candidate)
+        analysis = _analyze(self.raw, candidate, raw_bytes=self.history.raw_bytes)
         if self.lock_intervals:
             # Compare with the last committed snapshot. Only an explicit deletion
             # moves later indices, while new intervals are appended to the list.
@@ -94,18 +99,30 @@ class Session:
         require(self.analysis.items, "В проекте нет измерений. Сначала импортируйте данные.")
         require(type(i) is int and 0 <= i < len(self.analysis.items), "Выберите анализ.")
 
-    def auto(self, i: int) -> None:
+    def auto(self, i: int, *, ask_spikes=None) -> None:
+        self.last_auto_exclusions = 0
         self.check_index(i)
         require(not self.intervals_locked(i), LOCKED_INTERVALS)
         settings = self.history.settings
         item = settings["items"][i]
-        set_intervals(item, *automatic(self.analysis.trace(i)), auto=True)
+        require(item.get("role") != "blank", "Для бланка выберите участок фона.")
+        report = automatic(self.analysis.trace(i), inspect_spikes=ask_spikes is not None)
+        proposal = report["intervals"] if ask_spikes is not None else report
+        require(proposal, "Устойчивого сигнала нет. Выберите фон и сигнал вручную. Границы сохранены.")
+        set_intervals(item, *proposal, auto=True)
+        if ask_spikes is not None:
+            events = auto_spikes.candidates(item, report["hits"])
+            if events and not auto_spikes.decide(settings, self.raw, {i: events}, ask_spikes):
+                return
         if item.get("periods"):
             self.analysis.fork(settings).profile(i, item["periods"])
+        added = len(item.get("masks", ())) - len(self.analysis.items[i].get("masks", ()))
         self.edit(settings)
+        self.last_auto_exclusions = added
 
-    def auto_many(self, indices) -> tuple[list[int], list[int]]:
+    def auto_many(self, indices, *, ask_spikes=None) -> tuple[list[int], list[int]]:
         """Propose intervals once per trace and commit all eligible rows together."""
+        self.last_auto_exclusions = 0
         selected = {}
         for i in indices:
             self.check_index(i)
@@ -115,7 +132,10 @@ class Session:
         if not targets:
             return [], list(selected)
         traces = list(dict.fromkeys(targets.values()))
-        pairs = automatic_many([self.raw["traces"][t] for t in traces])
+        reports = automatic_many([self.raw["traces"][t] for t in traces], inspect_spikes=ask_spikes is not None)
+        pairs = [p["intervals"] for p in reports] if ask_spikes is not None else reports
+        hits = dict(zip(traces, reports, strict=True)) if ask_spikes is not None else {}
+        found = {}
         proposals = dict(zip(traces, pairs, strict=True))
         settings = self.history.settings
         items = settings["items"]
@@ -130,11 +150,12 @@ class Session:
         applied = set()
         for i, trace in targets.items():
             old = items[i]
-            if trace in occupied and i not in occupied[trace]:
+            if not proposals[trace] or (trace in occupied and i not in occupied[trace]):
                 continue
             item = old.copy()
             set_intervals(item, *proposals[trace], auto=True)
-            if item == old:
+            events = auto_spikes.candidates(item, hits[trace]["hits"]) if hits else []
+            if item == old and not events:
                 continue
             items[i] = item
             try:
@@ -144,10 +165,26 @@ class Session:
             except ValueError:
                 items[i] = old
                 continue
+            if events:
+                found[i] = events
             applied.add(i)
             occupied[trace] = {i}
+        if found:
+            if not auto_spikes.decide(settings, self.raw, found, ask_spikes):
+                return [], list(selected)
+            for i in found:
+                try:
+                    validate_masks(items[i], self.analysis.trace(i)["channels"])
+                    if items[i].get("periods"):
+                        Analysis(self.raw, settings).profile(i, items[i]["periods"])
+                except ValueError:
+                    items[i] = self.analysis.items[i]
+                if items[i] == self.analysis.items[i]:
+                    applied.discard(i)
         if applied:
+            added = sum(len(items[i].get("masks", ())) - len(self.analysis.items[i].get("masks", ())) for i in applied)
             self.edit(settings)
+            self.last_auto_exclusions = added
         return [i for i in selected if i in applied], [i for i in selected if i not in applied]
 
     def _navigate(self, step, reverse) -> None:

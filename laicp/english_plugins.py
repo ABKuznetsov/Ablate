@@ -1,5 +1,37 @@
 """Release selection and installation status."""
 EN = {
+    "Раз в сутки при запуске Ablate проверяет обновления программы и ядра. "
+    "Плагины проверяются при открытии центра плагинов.":
+        "Ablate checks for application and core updates once a day on startup. "
+        "Plugins are checked when you open Plugin Center.",
+    "При первой установке выберите разрешения. При обновлении действующие права сохраняются, новые остаются выключенными.":
+        "Choose permissions when installing a plugin. Updates keep existing permissions and leave new ones off.",
+    "Разрешения нового плагина": "New plugin permissions",
+    "Разрешить выбранное и включить": "Allow selected and enable",
+    "Не разрешать": "Don't allow",
+    "Плагин установлен. Отметьте нужные права или оставьте его выключенным. Изменить решение можно в центре плагинов.":
+        "Plugin installed. Select permissions or leave the plugin off. You can change this later in Plugin Center.",
+    "После установки выберите разрешения.": "Choose permissions after installation.",
+    "Новые права останутся выключенными.": "New permissions will remain off.",
+    "Выберите пакет оболочки Ablate.": "Select an Ablate shell package.",
+    "Сверьте отпечаток ключа с автором по независимому каналу.": "Verify the key fingerprint with the author through an independent channel.",
+    "Установить Ablate Compact (Tk) из комплекта…": "Install bundled Ablate Compact (Tk)…",
+    "Выберите оболочку в разделе «Настройки → Интерфейс».": "Choose a shell in Settings → Interface.",
+    "Плагин включён.": "Plugin enabled.",
+    "Плагин установлен без разрешений и выключен.": "Plugin installed without permissions and left disabled.",
+    "Плагин обновлён. Новые права выключены. Проверьте разрешения в таблице.":
+        "Plugin updated. New permissions are off. Review them in the table.",
+    "Версия плагина изменена.": "Plugin version changed.",
+    "Обновить плагин?": "Update this plugin?",
+    "Обновить": "Update",
+    "Скачать": "Download",
+    "Действие": "Action",
+    "Не удалось проверить плагины. Повторите проверку позже.": "Could not check plugins. Try again later.",
+    "Не удалось открыть выбранную оболочку. Запущена Qt. Проверьте плагин в настройках.":
+        "Could not open the selected shell. Started Qt. Check the plugin in Settings.",
+    "Идентификатор qt зарезервирован для встроенной оболочки.": "The qt ID is reserved for the built-in shell.",
+    "Проверьте параметры оболочки Tk.": "Check the Tk shell settings.",
+    "Выберите более тёмный цвет для белых надписей.": "Choose a darker color for white text.",
     "Проверить обновления…": "Check for updates…",
     "Каталог пакетов данных (.whl)…": "Data package catalogue (.whl)…",
     "Новых плагинов и обновлений нет.": "No new plugins or updates available.",

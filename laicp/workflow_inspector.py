@@ -196,6 +196,7 @@ def _snapshot(a, review, index, rows, scope):
 def _quantitative(a, review, samples, values, details, observations, accepted_auto):
     """Report each configuration gap and each independently missing concentration."""
     external, internal, method, results, flags = [], [], [], [], []
+    skipped_count = 0
     check = _reference_check(a, accepted_auto)
     required = a.settings.get("required_analytes", [])
     limits = a.settings.get("limits", {})
@@ -242,6 +243,11 @@ def _quantitative(a, review, samples, values, details, observations, accepted_au
             continue
         data = values[i]
         detail = details[i]
+        skipped_count += len(detail.get("skipped", ()))
+        if detail.get("skipped") and not detail["required"]:
+            results.append(_issue(i, None, "no_analyte_signal", "signal", "missing",
+                                  "Нет аналитических сигналов выше фона. Проверьте интервалы или исключите пробу.",
+                                  "No analyte signals above background. Check the intervals or exclude the sample."))
         partial = detail.get("state") == "partial"
         state = "warn" if partial else "missing"
         blockers = [v for v in methods + refs + internals if v["state"] == "missing"]
@@ -250,7 +256,14 @@ def _quantitative(a, review, samples, values, details, observations, accepted_au
         if not detail and not blockers and not (review and i in review.calculated):
             results.append(_issue(i, None, "calculate", "concentrations", "todo", "Рассчитайте серию",
                                   "Calculate the series"))
-        for c in detail.get("missing", ()):
+        gaps = detail.get("missing", ())
+        if (gaps and len(gaps) == len(detail.get("required", ())) and len(valid) == 1 and not blockers
+                and all(detail.get("reasons", {}).get(c) == "Сигнал ВС ≤ 0" for c in gaps)):
+            results.append(_issue(i, valid[0], "is_signal", "signal", "missing",
+                                  "Сигнал ВС ≤ 0. Проверьте интервалы или исключите пробу.",
+                                  "Net IS signal ≤ 0. Check the intervals or exclude the sample."))
+            gaps = ()
+        for c in gaps:
             if c in blocked:
                 continue
             problem = _missing(i, c, data.get(c, {}), detail, state)
@@ -276,11 +289,15 @@ def _quantitative(a, review, samples, values, details, observations, accepted_au
                     flags.append(_issue(i, c, key, "signal", "warn", ru, en))
                     break
     total = len(samples)
+    status = _issues(results, total, _step("ok", f"Рассчитано проб · {total}", f"Calculated · {total}"))
+    if skipped_count and not results:
+        status["text"] += f"\nЗначений на уровне фона или ниже · {skipped_count}"
+        status["en"] += f"\nAt or below background · {skipped_count}"
     return {
         "external": _issues(external, total, _step("ok", f"Привязаны · {total}", f"Assigned · {total}")),
         "internal": _issues(internal, total, _step("ok", f"Содержание задано · {total}", f"IS values set · {total}")),
         "method": _issues(method, total, None),
-        "concentrations": _issues(results, total, _step("ok", f"Рассчитано · {total}", f"Calculated · {total}")),
+        "concentrations": status,
     }, flags
 
 

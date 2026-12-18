@@ -5,9 +5,12 @@ from threading import Thread
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QLineEdit, QTableWidgetItem
+from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QLineEdit, QTableView, QTableWidgetItem
+
+from scientific_qt_adapter.models import RowTableModel
 
 from . import georem_online
+from .columns import columns
 from .controls import button, combo, label, lay, row, shown, table
 from .dialogs import Dialog
 from .georem_cache import GeoCache, record_key, saved_records
@@ -20,6 +23,10 @@ from .standards import matched_key, value_info
 
 def _search(text):
     return re.sub(r"nistsrm(?=\d)", "nist", re.sub(r"[\W_]", "", text.casefold()))
+
+
+def _material_key(material, column):
+    return material[0] if column == 0 else None
 
 
 def _worker(queue, fn, args):
@@ -78,7 +85,20 @@ class GeoDialog(Dialog):
         left.addWidget(self.query)
         self.count = label("", "sub")
         left.addWidget(row(self.local, None, self.count))
-        self.materials = _grid(["Материал", "Доступ"], "materials", (192, 106), (0,))
+        self.materials = QTableView()
+        self.material_model = RowTableModel(
+            (tr("Материал"), tr("Доступ")), self._material_text, parent=self.materials,
+            roles={Qt.UserRole: _material_key, Qt.ToolTipRole: _material_key})
+        self.materials.setModel(self.material_model)
+        self.materials.setShowGrid(False)
+        self.materials.setAlternatingRowColors(True)
+        self.materials.setWordWrap(False)
+        self.materials.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.materials.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.materials.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.materials.verticalHeader().hide()
+        self.materials.verticalHeader().setDefaultSectionSize(28)
+        columns(self.materials, "georem.materials", (192, 106), (0,))
         left.addWidget(self.materials, 1)
         self.bulk = button("Скачать все рекомендованные", self.bulk_download)
         left.addWidget(self.bulk)
@@ -110,7 +130,7 @@ class GeoDialog(Dialog):
         self.kind.currentIndexChanged.connect(self.load)
         self.query.textChanged.connect(self.filter)
         self.local.toggled.connect(self.filter)
-        self.materials.currentCellChanged.connect(self.select)
+        self.materials.selectionModel().currentRowChanged.connect(self._material_changed)
         self.options.currentCellChanged.connect(self.preview)
 
     @property
@@ -204,38 +224,45 @@ class GeoDialog(Dialog):
         for key, docs in self.saved.items():
             self.names.setdefault(key, docs[0]["name"])
         self.rows = [(key, title, _search(title + " " + key)) for key, title in self.names.items()]
-        self.filter()
+        self.filter(refresh=True)
 
-    def filter(self):
+    def _material_text(self, material, column):
+        key, title, _ = material
+        if column == 0:
+            return title
+        return tr("В библиотеке" if key in self.saved else "Скачан" if key in self.cached else "Онлайн")
+
+    def _material_changed(self, current, previous):
+        self.select(current.row())
+
+    def filter(self, *_, refresh=False):
         if self.job:
             return
         q = _search(self.query.text())
-        rows = [(k, title) for k, title, text in self.rows if q in text and (
-                not self.local.isChecked() or k in self.cached or k in self.saved)]
+        local = self.local.isChecked()
+        rows = self.rows if not q and not local else [
+            row for row in self.rows if q in row[2] and (not local or row[0] in self.cached or row[0] in self.saved)]
         self.count.setText(f"{len(rows)} / {len(self.rows)}")
-        with QSignalBlocker(self.materials):
-            self.materials.setUpdatesEnabled(False)
-            self.materials.clearContents()
-            self.materials.setRowCount(len(rows))
-            active = -1
-            for i, (key, title) in enumerate(rows):
-                cell = QTableWidgetItem(title)
-                cell.setData(Qt.UserRole, key)
-                cell.setToolTip(key)
-                self.materials.setItem(i, 0, cell)
-                state = "В библиотеке" if key in self.saved else "Скачан" if key in self.cached else "Онлайн"
-                self.materials.setItem(i, 1, QTableWidgetItem(tr(state)))
-                if key == self._selected_key:
-                    active = i
-            if len(rows) == 1:
-                active = 0
-            self.materials.setCurrentCell(active, 0)
-            self.materials.setUpdatesEnabled(True)
-        self.select(active)
+        model = self.material_model
+        active = 0 if len(rows) == 1 else -1
+        if self._selected_key and len(rows) > 1:
+            active = next((i for i, row in enumerate(rows) if row[0] == self._selected_key), -1)
+        if rows != model.rows:
+            with QSignalBlocker(self.materials.selectionModel()):
+                model.set_rows(rows)
+                self.materials.setCurrentIndex(model.index(active, 0))
+            if active >= 0:
+                # The previous filter can still constrain the vertical scrollbar.
+                self.materials.doItemsLayout()
+                self.materials.scrollTo(self.materials.currentIndex())
+        elif refresh and rows:
+            model.invalidate(0, len(rows)-1, 1, 1, [Qt.DisplayRole])
+        if refresh or self._selected_key != (rows[active][0] if active >= 0 else ""):
+            self.select(active)
 
     def select(self, i, *_):
         self.status.clear()
-        self._selected_key = self.materials.item(i, 0).data(Qt.UserRole) if i >= 0 else ""
+        self._selected_key = self.material_model.rows[i][0] if i >= 0 else ""
         key = self._selected_key
         self.heading.setText(self.names.get(key, tr("Выберите материал слева")))
         self.explain.setText(tr("Для калибровки используются массовые доли элементов. Составы можно скачать по одному или все сразу."
@@ -348,7 +375,10 @@ class GeoDialog(Dialog):
             self.status.setText("  ".join(map(tr, warnings)) or tr("Нет пригодных массовых долей элементов."))
             return
         self.cached.add(self._selected_key)
-        self.filter()
+        active = self.materials.currentIndex().row()
+        if active >= 0:
+            self.material_model.invalidate(active, active, 1, 1, [Qt.DisplayRole])
+            self.select(active)
         if assign and len(docs) == 1:
             self.save(docs[0])
 
@@ -399,7 +429,7 @@ class GeoDialog(Dialog):
             self.entries = [*saved, *self.entries]
             self.saved = saved_records(self.mode, self.entries)
             self.cached.update(record_key(self.mode, doc) for doc in docs)
-        self.filter()
+        self.filter(refresh=True)
         summary = tr("Добавлено в библиотеку") + f" · {len(docs)}"
         missing = [v for k, v in names.items() if k not in self.saved]
         if missing:

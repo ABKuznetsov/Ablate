@@ -3,13 +3,13 @@ import json
 import re
 import unicodedata
 
-from . import review
+from . import review, standards_workflow
 from .timeline import _offsets
 
 
 GROUPS = {"kind": "По типу", "sample": "По образцу", "time": "По времени",
           "state": "По состоянию", "tag": "По меткам"}
-KINDS = {"spot": "Точки", "profile": "Профили", "reference": "Стандарты", "blank": "Холостые"}
+KINDS = {"spot": "Точки", "profile": "Профили", "reference": "Стандарты", "comparison": "Образцы сравнения", "blank": "Холостые"}
 SCOPES = {"current": "Текущее измерение", "selected": "Выделенные",
           "sample": "Тот же образец", "group": "Видимая группа", "kind": "Тот же тип",
           "background": "Та же оценка фона", "series": "Вся серия"}
@@ -59,7 +59,7 @@ def group_rows(a, mode, marks, states):
             title = sample_key(a, i, marks)
             key = "name/" + title.casefold()
         else:
-            key = item["kind"] if role == "sample" else role
+            key = standards_workflow.group(a, i)
             title = KINDS[key]
         groups.setdefault(key, (title, []))[1].append(i)
     order = sorted(groups, key=int) if mode == "time" else groups

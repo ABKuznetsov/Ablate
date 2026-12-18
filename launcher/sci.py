@@ -1,4 +1,5 @@
-"""Shared entry point for Sci discovery, setup and launch. Requires only the stdlib."""
+"""Discover Python/Tk and start Ablate. Install the optional Qt runtime only on request."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -18,11 +19,13 @@ else:
 
 APP = json.loads((ROOT / "app.json").read_text(encoding="utf-8-sig"))
 VERSION = APP["python"]
-MINOR = ".".join(VERSION.split(".")[:2])
+MINOR = ("%d.%d" % sys.version_info[:2] if sys.version_info[:2] in fast_start.SUPPORTED_PYTHON
+         else VERSION.rsplit(".", 1)[0])
 SLOT = "env" + MINOR.replace(".", "")
 NEED_PYTHON = 76  # Ask the Windows bootstrap for CPython, then run this same script again.
-OWNER = APP["id"] + " " + VERSION
+OWNER = APP["id"] + " " + (VERSION if VERSION.startswith(MINOR + ".") else MINOR)
 MARKER = ".ablate-pending"
+_HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 class SetupError(Exception):
@@ -53,7 +56,11 @@ def platform_check(system, machine, version, libc):
                      "с glibc 2.34+ на x86_64 либо 2.39+ на ARM64.")
 
 
-def host_check():
+def host_check(*, qt=False):
+    # The minimum Windows version is common to the installer and the launchers.
+    # Other systems can use their own Tk regardless of Qt wheel availability.
+    if not qt and sys.platform != "win32":
+        return
     version, libc = (), ("", ())
     if sys.platform == "win32":
         version = tuple(sys.getwindowsversion().platform_version)
@@ -75,6 +82,13 @@ def slots(root):
     return (root / SLOT, root / "env", root / "apps" / APP["id"] / SLOT)
 
 
+def all_slots(root):
+    """Reuse a compatible environment first, never populate an unrelated one."""
+    names = ["env%d%d" % pair for pair in fast_start.SUPPORTED_PYTHON]
+    local = root / "apps" / APP["id"]
+    return (*(root / name for name in names), root / "env", *(local / name for name in names))
+
+
 def ready(folder):
     python = python_in(folder)
     if not (folder / "pyvenv.cfg").is_file() or not python.is_file():
@@ -85,17 +99,18 @@ def ready(folder):
         try:
             fast_start._runtime()
             return True
-        except fast_start.SciUnavailable:
+        except (fast_start.SciUnavailable, OSError, ImportError):
             return False
     try:
         return subprocess.run([str(python), "-I", "-B", str(HERE / "fast_start.py"), "--check"],
-                              capture_output=True, timeout=40).returncode == 0
+                              capture_output=True, timeout=40, creationflags=_HIDDEN).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
 
 def existing(root):
-    return next((folder for folder in slots(root) if not os.path.lexists(folder / MARKER) and ready(folder)), None)
+    return next((folder for folder in all_slots(root)
+                 if not os.path.lexists(folder / MARKER) and ready(folder)), None)
 
 
 def base_python(root):
@@ -106,7 +121,7 @@ def base_python(root):
                       "/Library/Frameworks/Python.framework/Versions/" + MINOR + "/bin/python3",
                       "/opt/homebrew/bin/python" + MINOR, "/usr/local/bin/python" + MINOR]
     candidates.append(getattr(sys, "_base_executable", sys.executable))
-    check = ("import sys,sysconfig,venv,ensurepip; assert sys.implementation.name=='cpython' "
+    check = ("import sys,sysconfig,venv,ensurepip,tkinter; tkinter.Tcl(); assert sys.implementation.name=='cpython' "
              f"and sys.version_info[:2]=={tuple(map(int, MINOR.split('.')))!r} "
              "and sys.version_info.releaselevel=='final' and sys.maxsize==2**63-1 "
              "and not sysconfig.get_config_var('Py_GIL_DISABLED') "
@@ -115,17 +130,17 @@ def base_python(root):
         if candidate and Path(candidate).is_file():
             try:
                 if subprocess.run([str(candidate), "-I", "-B", "-c", check],
-                                  capture_output=True, timeout=20).returncode == 0:
+                                  capture_output=True, timeout=20, creationflags=_HIDDEN).returncode == 0:
                     return Path(candidate)
             except (OSError, subprocess.SubprocessError):
                 continue
-    raise SetupError(NEED_PYTHON, f"Для создания среды нужен CPython {MINOR} с venv и ensurepip.")
+    raise SetupError(NEED_PYTHON, "Для создания среды нужен CPython 3.11–3.15 с Tk, venv и ensurepip.")
 
 
 def run(python, args, code, description):
     env = dict(os.environ, PIP_CONFIG_FILE=os.devnull)
     try:
-        completed = subprocess.run([str(python), "-I", "-B", *args], env=env, capture_output=True,
+        completed = subprocess.run([str(python), "-I", "-B", *args], env=env, capture_output=True, creationflags=_HIDDEN,
                                    timeout=600 if code == 9 else 180)
     except (OSError, subprocess.SubprocessError) as exc:
         raise SetupError(code, description) from exc
@@ -134,11 +149,11 @@ def run(python, args, code, description):
         raise SetupError(code, description + (" " + reason[-1][:240] if reason else ""))
 
 
-def prepare(root):
+def prepare(root, *, private=False):
     """Create only an unused slot or resume our own interrupted installation."""
     root.mkdir(exist_ok=True, parents=True)
     env, _, alternate = slots(root)
-    for dest in (env, alternate):
+    for dest in ((alternate,) if private else (env, alternate)):
         marker = dest / MARKER
         if not os.path.lexists(dest):
             break
@@ -155,22 +170,23 @@ def prepare(root):
         (pending / MARKER).write_bytes(OWNER.encode())
         pending.rename(dest)
     report(52, "Подготовка " + str(dest))
-    run(base, ["-m", "venv", str(dest)], 8, "Не удалось создать виртуальную среду Sci.")
-    python = python_in(dest)
-    pip = ["-m", "pip", "--isolated", "--disable-pip-version-check", "--no-input"]
-    report(68, "Установка компонентов Qt с PyPI…")
-    run(python, [*pip, "install", "--index-url", "https://pypi.org/simple", "--no-cache-dir",
-                 "--only-binary=:all:", "--require-hashes", "-r", str(ROOT / APP["requirements"])],
-        9, "Не удалось установить компоненты Qt.")
-    report(94, "Проверка Python, Qt и зависимостей…")
-    run(python, [*pip, "check"], 10, "Проверьте зависимости Sci.")
+    try:
+        run(base, ["-m", "venv", str(dest)], 8, "Не удалось создать виртуальную среду Sci.")
+    except SetupError as exc:
+        # Some Windows distributions have Tcl/Tk but no usable pip bootstrap.
+        # Neither the Tk shell nor the numerical modules require pip.
+        if "ensurepip" not in str(exc):
+            raise
+        run(base, ["-m", "venv", str(dest), "--without-pip"], 8, "Не удалось создать среду Sci с Tk.")
+    report(94, "Проверка Python и Tk…")
     if not ready(dest):
-        raise SetupError(10, "Проверка Python и Qt не пройдена.")
+        raise SetupError(10, "Проверка Python и Tk не пройдена.")
     marker.unlink()
     return dest
 
 
-def setup(root):
+@contextmanager
+def _setup_lock(root):
     root.mkdir(parents=True, exist_ok=True)
     # OS locks are released even if the setup process is terminated.
     with (root / (".setup-" + SLOT + ".lock")).open("a+b") as lock:
@@ -184,7 +200,96 @@ def setup(root):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             raise SetupError(5, "Подготовка Sci уже выполняется.") from exc
+        yield
+
+
+def setup(root):
+    with _setup_lock(root):
         return existing(root) or prepare(root)
+
+
+def _console_python():
+    python = Path(sys.executable)
+    if os.name == "nt" and python.with_name("python.exe").is_file():
+        return python.with_name("python.exe")
+    return python
+
+
+def _qt_check(python):
+    # Never load Qt DLLs in the running Tk interpreter, including during repairs.
+    try:
+        result = subprocess.run([str(python), "-I", "-B", str(HERE / "fast_start.py"), "--check-qt"],
+                                capture_output=True, timeout=45, creationflags=_HIDDEN)
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def qt_ready():
+    """Local probe of the running interpreter, without installing packages."""
+    return _qt_check(_console_python())
+
+
+def _qt_conflict(folder):
+    # A shared Sci can belong to another application that relies on an older Qt.
+    sites = [folder / "Lib/site-packages"] if os.name == "nt" else (folder / "lib").glob("python*/site-packages")
+    return any((base / name).exists() for base in sites for name in ("PySide6", "shiboken6"))
+
+
+def _private_qt(root):
+    for folder in all_slots(root):
+        if (folder.parent == root / "apps" / APP["id"] and not os.path.lexists(folder / MARKER)
+                and (folder / ".ablate-qt").is_file() and ready(folder) and _qt_check(python_in(folder))):
+            return folder
+    return None
+
+
+def install_qt():
+    """Explicit activation only. Return the usable environment without modifying a system Python."""
+    folder = Path(sys.prefix).resolve()
+    if qt_ready():
+        return folder
+    host_check(qt=True)
+    root = fast_start.sci_root().resolve()
+    try:
+        with _setup_lock(root):
+            # A source checkout may have been started with an ordinary system
+            # interpreter. Install into Sci instead, never its global or user site.
+            if (folder.is_relative_to(root) and (
+                    (folder in all_slots(root) and (folder / "pyvenv.cfg").is_file())
+                    or (sys.prefix == sys.base_prefix and folder.parent == root / "runtimes"))):
+                python = _console_python()
+            else:
+                folder = existing(root) or prepare(root)
+                python = python_in(folder)
+            if _qt_check(python):
+                return folder
+            if folder.parent == root and _qt_conflict(folder):
+                cached = _private_qt(root)
+                if cached:
+                    return cached
+                folder = slots(root)[2]
+                if not ready(folder) or os.path.lexists(folder / MARKER):
+                    folder = prepare(root, private=True)
+                python = python_in(folder)
+                if _qt_check(python):
+                    (folder / ".ablate-qt").touch()
+                    return folder
+            packages = folder / ("Lib/site-packages" if os.name == "nt" else f"lib/python{MINOR}/site-packages")
+            if not (packages / "pip/__main__.py").is_file():
+                run(python, ["-m", "ensurepip", "--upgrade"], 9, "Для загрузки Qt нужен pip в Sci.")
+            pip = ["-m", "pip", "--isolated", "--disable-pip-version-check", "--no-input"]
+            run(python, [*pip, "install", "--index-url", "https://pypi.org/simple", "--no-cache-dir",
+                         "--no-user", "--only-binary=:all:", "--require-hashes",
+                         "-r", str(ROOT / APP["requirements"])], 9, "Не удалось установить компоненты Qt.")
+            run(python, [*pip, "check"], 10, "Проверьте зависимости Sci.")
+            if not _qt_check(python):
+                raise SetupError(10, "Не удалось загрузить компоненты Qt после установки.")
+            if folder.parent == root / "apps" / APP["id"]:
+                (folder / ".ablate-qt").touch()
+            return folder
+    except OSError as exc:
+        raise SetupError(11, f"Не удалось подготовить Qt в Sci. {exc}") from exc
 
 
 def launch(folder, args):
@@ -224,7 +329,23 @@ def main():
             report(100, "Среда готова · " + str(result))
             return 0
         if folder is None:
+            if not (HERE / "programdata.flag").is_file():
+                # Direct source launches can use plain CPython with the standard Tk module.
+                try:
+                    fast_start._runtime()
+                except (fast_start.SciUnavailable, ImportError, OSError):
+                    pass
+                else:
+                    return fast_start.main()
             raise SetupError(75, f"Не найдена совместимая среда Sci. Запустите подготовку окружения для {APP['name']}.")
+        # The profile supplies only a registered identifier. Never load a path from it.
+        profile = Path(os.environ.get("ABLATE_LOCAL_DATA_DIR") or root / "apps" / APP["id"])
+        try:
+            qt = json.loads((profile / "shell.json").read_text(encoding="utf-8"))["id"] == "shell-qt"
+        except (OSError, KeyError, TypeError, ValueError):
+            qt = False
+        if "--safe-qt" in args or (qt and "--safe-tk" not in args):
+            folder = _private_qt(root) or folder
         return launch(folder, args)
     except (SetupError, OSError) as exc:
         if sys.stderr and not check:

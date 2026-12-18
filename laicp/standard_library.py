@@ -3,6 +3,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 
@@ -11,7 +12,9 @@ from .core_loader import ROOT
 from .archive import read_archive
 from .iolite import parse_tables
 from .public import encode
-from .standards import reference_id, validate_record
+from .standards import matched_key, reference_id, validate_record, value_info
+from .notation import isotope, plain
+from .standard_import import normalize_key
 
 
 BUILTIN = ROOT / "laicp" / "data" / "standards.json"
@@ -35,6 +38,78 @@ class Entry:
     @property
     def uid(self):
         return reference_id(self.record)
+
+
+def _compact(value):
+    return re.sub(r"[\W_]", "", value.casefold())
+
+
+def catalogue_item(entry, channels):
+    """Provide shared search terms and coverage without modifying the source record."""
+    doc = entry.record
+    src = doc["source"]
+    geo = "georem" in src.casefold()
+    tags = {entry.kind, ""}
+    if entry.kind == "user" or doc.get("category") == "user":
+        tags.add("user")
+        kind = "USER · проект" if entry.kind == "snapshot" else f"USER · v{entry.version}"
+    else:
+        kind = {"imported": "Импорт", "project": "Iolite", "iolite": "Iolite",
+                "nist": "NIST", "snapshot": "Из проекта", **CATALOGUES}[entry.kind]
+        if geo and entry.kind in ("project", "iolite", "imported") and not doc.get("based_on"):
+            kind = "GeoReM"
+        if entry.kind == "imported":
+            kind += f" · v{entry.version}"
+    if geo:
+        tags.add("geo")
+    if entry.kind == "project":
+        tags.add("iolite")
+    keys = set(doc["values"])
+    elements = {key.rstrip("0123456789") for key in keys}
+    name = _compact(doc["name"])
+    alias = re.sub(r"nistsrm(?=[0-9])", "nist", name)
+    text = " ".join((name, alias, _compact(src), _compact(plain(doc["matrix"])), _compact(kind)))
+    missing = [c for c in channels if not matched_key(keys, c)]
+    return kind, missing, (text, tags, keys, elements, len(channels) - len(missing))
+
+
+def catalogue_query(search, kind, coverage, total, exact=False):
+    search = search.strip()
+    q = _compact(search)
+    key = normalize_key(search)
+    if not key and search.islower():
+        key = normalize_key(re.sub("[a-z]+", lambda m: m[0].capitalize(), search))
+    mass = bool(key and key[-1].isdigit())
+    matrix = _compact(plain(search))
+
+    def accepts(item):
+        text, tags, keys, elements, count = item
+        if mass:
+            match = key in keys if exact else bool(matched_key(keys, key))
+        elif key:
+            match = key in elements
+        else:
+            match = q in text or matrix in text
+        covered = (not coverage or coverage == "all" and count == total or coverage == "any" and count > 0
+                   or coverage == "partial" and 0 < count < total or coverage == "none" and count == 0)
+        return kind in tags and match and covered
+    return mass, accepts
+
+
+def preview_rows(record, channels):
+    """Show the actual lookup for every channel, including unresolved measurements."""
+    for channel in channels or record["values"]:
+        key = matched_key(record["values"], channel)
+        if not key:
+            yield (isotope(channel), "—", "—", "—", "—"), ""
+            continue
+        info = value_info(record, key)
+        error = str(record["uncertainty"].get(key, "—"))
+        if error != "—" and info["unit"] and not error.endswith(info["unit"]):
+            error += " " + info["unit"]
+        origin = "\n".join(filter(None, (info["source"], info["revision"], info["uncertainty_type"])))
+        status = info["status"] if info["status"] != "Not available" else "—"
+        yield (isotope(channel), isotope(key), format(record["values"][key], ".12g"), error, status), origin
 
 
 def read_data(name, data, kind=""):

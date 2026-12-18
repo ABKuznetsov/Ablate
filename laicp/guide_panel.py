@@ -81,12 +81,16 @@ class GuidePanel(QWidget):
 
     def change_task(self):
         self.task.setToolTip(self.task.currentText())
-        _, guide, self.scenario, _ = self.sources[self.task.currentIndex()]
-        page = QWidget()
-        layout = lay(page, 0, 5, True)
+        self.scenario = self.sources[self.task.currentIndex()][2]
         self.cards.clear()
         self.status.clear()
         self.expanded = None
+        self.refresh()
+
+    def _build_cards(self):
+        guide = self.sources[self.task.currentIndex()][1]
+        page = QWidget()
+        layout = lay(page, 0, 5, True)
         suffix = "_en" if self.english else ""
         for n, key in enumerate(self.scenario["steps"], 1):
             step = guide["steps"][key]
@@ -139,7 +143,6 @@ class GuidePanel(QWidget):
             self.cards[key] = (card, toggle, title, state, more, why, jump, action)
         layout.addStretch()
         self.area.setWidget(page)
-        self.refresh()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -161,6 +164,9 @@ class GuidePanel(QWidget):
         self.pending.stop()
         if not self.isVisible():
             return
+        # Task and language can change before this tab is ever opened.
+        if not self.cards:
+            self._build_cards()
         w = self.owner
         accepted = w.review.accepted_auto
         self.status = workflow_inspector.inspect(w.a, w.review, self.scenario["kind"],

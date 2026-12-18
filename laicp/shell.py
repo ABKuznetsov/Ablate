@@ -166,6 +166,8 @@ class Shell:
                 region = item if active else a.items[j]
                 bounds = None if region.get("role") == "blank" else {
                     k: list(region[k]) for k in ("bg", "signal") if region[k]}
+                if mode == "raw" and region.get("role") == "blank" and "blank_range" in region:
+                    bounds = {"bg": list(region["blank_range"])}
                 segment.update(offset=offset, windows=bounds, name=region["name"])
                 if active:
                     segment.update(origin=tr["time"][0], channels=tuple(tr["channels"]))
@@ -207,6 +209,8 @@ class Shell:
                        xlabel="Время, с", ylabel=_SIGNAL_AXES[kind])
             if item.get("role") != "blank":
                 out["windows"] = {k: list(item[k]) for k in ("bg", "signal") if item[k]}
+            elif "blank_range" in item:
+                out["windows"] = {"bg": list(item["blank_range"])}
         elif kind == "fft":
             f = a.fft(i, view.channel)
             markers = []
@@ -399,6 +403,12 @@ class Shell:
         require(i not in self.session.analysis.references or role != "blank",
                 "Сначала снимите выбор эталона в калибровке.")
         current = items[i]
+        if role != "blank":
+            current.pop("blank_range", None)
+            current.pop("blank_anchor", None)
+        if role != "reference" and i not in self.session.analysis.references:
+            current.pop("comparison", None)
+            current.pop("pending_standard", None)
         if role == "blank" and current.get("unmarked"):
             set_intervals(current, [0, 1], [2, 3], auto=True)
             current["whole_trace"] = True
@@ -519,7 +529,7 @@ class Shell:
             t = tr["time"]
             role = "reference" if i in a.references else item.get("role", "sample")
             blank = role == "blank"
-            pair = (0, len(t)-1) if blank else item["signal"]
+            pair = item.get("blank_range", (0, len(t)-1)) if blank else item["signal"]
             ids = cal.assigned(a, i) if role == "sample" else []
             refs = ", ".join(f"№{j+1} {a.materials[j] or a.items[j]['name']}" for j in ids)
             internals = ", ".join(f"{c} {cal.internal_value(a, i, c) or '—'}"

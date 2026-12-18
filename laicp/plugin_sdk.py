@@ -172,7 +172,7 @@ def verify(path, expected):
             require(tags.get_all(key) == [value], "Проверьте поле " + key)
         metadata = BytesParser().parsebytes(wheel.read(info + "METADATA"), headersonly=True)
         require(not metadata.defects and not tags.defects, "Недопустимый формат метаданных wheel")
-        operation = ("guide" if "guide" in recipe else "periodic" if "periodic" in recipe else
+        operation = ("shell" if "shell" in recipe else "guide" if "guide" in recipe else "periodic" if "periodic" in recipe else
                      "language" if "language" in recipe else ",".join(recipe["methods"]))
         fields = {"Name": module.replace("_", "-"), "Version": version, "Requires-Python": ">=3.15,<3.16",
                   "X-Ablate-API": "1", "X-Ablate-Plugin-API": "1",
@@ -191,7 +191,9 @@ def verify(path, expected):
 
 def check(path, expected):
     recipe, digest = verify(path, expected)
-    if "guide" in recipe:
+    if "shell" in recipe:
+        results = {"shell": recipe["shell"]["backend"]}
+    elif "guide" in recipe:
         results = {"steps": len(recipe["guide"]["steps"]), "scenarios": len(recipe["guide"]["scenarios"])}
     elif "periodic" in recipe:
         results = {"elements": len(recipe["periodic"]), "isotopes": sum(len(r[4]) for r in recipe["periodic"])}
@@ -228,7 +230,7 @@ _README = """# Ablate Plugin API 1
 ## Сборка двух числовых рецептов
 
 Распакуйте SDK из приложения в пустую папку. Выполните в ней команды
-с помощью Python 3.11 или новее. Целевая среда Ablate использует CPython 3.15.
+с помощью Python 3.11 или новее. Ablate работает с CPython 3.11–3.15.
 
 ```
 python -IBS build.py --id median-bg --out dist
@@ -298,8 +300,8 @@ python -IBS check.py dist/ablate_plugin_lab_guide-1.0.0-py3-none-any.whl
 ```
 
 В Центре плагинов установите проверенный файл через «Пакеты и обновления…»
-→ «Установить пакет данных (.whl)…». Включите пакет и выдайте разрешение
-«Показывать гид по обработке» (`ui.guide`). Приложение само проверяет состояние
+→ «Установить пакет данных (.whl)…». Отметьте «Показывать гид по обработке»
+(`ui.guide`) и нажмите «Разрешить выбранное и включить». Приложение само проверяет состояние
 проекта и открывает свои инструменты. Гид задаёт только тексты и порядок шагов.
 Он не получает доступ к каналам, сети или изменению проекта.
 
@@ -401,13 +403,33 @@ def full(schema: dict) -> bytes:
     # Export only the built-in source strings, independently of the active display language.
     template = {"title": "Language template", "description": "Ablate interface strings for translation",
                 "language": "xx", "translations": catalog()}
+    shell = {"title": "Ablate Compact · Tk", "description": "Lightweight desktop workspace",
+             "shell": {"backend": "tk", "layout": "left", "start": "signal",
+                       "log_y": True, "accent": "#7134A5"}}
+    files["ablate_plugin_shell_compact.json"] = json.dumps(shell, ensure_ascii=False, indent=2) + "\n"
     files.update({"mini.txt": prompt, "README.md": (
                   "# Scientific Plugin Builder\n\n"
                   "Для подписанных пакетов .sciplugin см. [руководство](Scientific/README.md). "
                   "В папке Scientific находятся сборщик, примеры и контрольные данные. "
                   "См. [сборку из кода и переводов](Scientific/plugin-builder.md). "
                   "См. [многоканальные и серийные методы](Scientific/analysis-plugins.md). "
-                  "Для вставки функции из буфера обмена откройте Центр плагинов → Экспорт SDK → Из кода Python.\n\n" + _README),
+                  "Для вставки функции из буфера обмена откройте Центр плагинов → Вставить Python.\n\n"
+                  "## Установка и права\n\n"
+                  "При первой установке из каталога или с диска в окне «Разрешения нового плагина» "
+                  "отметьте права и нажмите «Разрешить выбранное и включить». Кнопка «Не разрешать» "
+                  "оставит плагин выключенным. Подтверждённое обновление и откат сохраняют состояние "
+                  "включения и совместимые права. Новые права выдайте отдельно через «Разрешения». "
+                  "Смена URL снимает разрешение на сетевой доступ. Смена метода или способа выполнения "
+                  "требует отдельного одобрения.\n\n"
+                  "## Основная оболочка\n\n"
+                  "Соберите пример командой `python -IBS build.py --id shell-compact --out dist`. "
+                  "По умолчанию используется Tk. В Центре плагинов выберите «Установить из файла…». "
+                  "Разрешите `ui.shell`, включите плагин и выберите оболочку в настройках. "
+                  "Изменение действует со следующего запуска. Флаг `--safe-tk` разово открывает Tk. "
+                  "Команда `python -m laicp.jsonui --layout` выводит разметку без данных проекта. "
+                  "Поддерживается адаптер `tk`, расположение панели `left` или `right`, "
+                  "начальный график `signal` или `series`, логарифмическая шкала и тёмный цвет #RRGGBB. "
+                  "Адаптер входит в приложение. Пакет содержит только данные.\n\n" + _README),
                   "ablate_plugin_language_demo.json": json.dumps(template, ensure_ascii=False,
                                                                 sort_keys=True, indent=2) + "\n",
                   "manifest.json": json.dumps(schema, ensure_ascii=False, sort_keys=True, indent=2) + "\n",

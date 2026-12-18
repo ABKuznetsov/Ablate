@@ -221,7 +221,7 @@ class ProtocolDialog(Dialog):
                               "При изменении эталона возможен пересчёт других проб.", "sub", True))
         body.addWidget(split("protocol.main", [self.tabs, right], [490, 840], stretch=1), 1)
         links = row(label("Связанные шаги", "heading"))
-        for text, method in (("Интервалы…", "integration"), ("Калибровка…", "calibration"),
+        for text, method in (("Интервалы…", "integration"), ("Стандарты…", "calibration"),
                              ("Привязка…", "bind_standards"), ("Дрейф…", "drift"), ("QA/QC…", "open_dashboard")):
             links.layout().addWidget(button(text, lambda m=method: self.next_step(m), "flat",
                                             hint="Закрыть протокол без применения и перейти к этому шагу."))

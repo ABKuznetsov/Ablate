@@ -3,9 +3,9 @@ import math
 
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QCheckBox, QScrollArea, QWidget
+from PySide6.QtWidgets import QCheckBox, QMenu, QScrollArea, QWidget
 
-from . import units
+from . import review, units
 from .controls import combo, lay, row, shown
 from .language import tr
 from .notation import isotope
@@ -27,6 +27,7 @@ def _bounds(lo, hi):
 class GalleryCanvas(QWidget):
     selected = Signal(int)
     activated = Signal(int)
+    context = Signal(int, object)
 
     def __init__(self):
         super().__init__()
@@ -75,21 +76,25 @@ class GalleryCanvas(QWidget):
         w = self.width()/self.columns
         return QRectF((n % self.columns)*w, (n//self.columns)*TILE, w, TILE).adjusted(4, 4, -4, -4)
 
-    def _item(self, event):
-        pos = event.position()
+    def _item(self, pos):
         n = int(pos.y()//TILE)*self.columns + int(pos.x()*self.columns/max(self.width(), 1))
-        if event.button() == Qt.LeftButton and 0 <= n < len(self.rows) and self.tile(n).contains(pos):
+        if 0 <= n < len(self.rows) and self.tile(n).contains(pos):
             return self.rows[n][0]
 
     def mousePressEvent(self, event):
-        i = self._item(event)
-        if i is not None:
+        i = self._item(event.position())
+        if i is not None and event.button() == Qt.LeftButton:
             self.selected.emit(i)
 
     def mouseDoubleClickEvent(self, event):
-        i = self._item(event)
-        if i is not None:
+        i = self._item(event.position())
+        if i is not None and event.button() == Qt.LeftButton:
             self.activated.emit(i)
+
+    def contextMenuEvent(self, event):
+        i = self._item(QPointF(event.pos()))
+        if i is not None:
+            self.context.emit(i, event.globalPos())
 
     def keyPressEvent(self, event):
         moves = {Qt.Key_Left: -1, Qt.Key_Right: 1, Qt.Key_Up: -self.columns, Qt.Key_Down: self.columns}
@@ -205,7 +210,19 @@ class Gallery(QWidget):
         self.canvas = GalleryCanvas()
         self.scroll.setWidget(self.canvas)
         self.canvas.selected.connect(owner.select_region)
+        self.canvas.context.connect(self._menu)
         layout.addWidget(self.scroll, 1)
+
+    def _menu(self, i, pos):
+        a = self.owner.a
+        menu = QMenu(self)
+        menu.addAction(tr("К сигналу"), lambda: self.canvas.activated.emit(i))
+        for enabled, targets in review.inclusion_actions(a, [i]):
+            title = tr("Вернуть в расчёт" if enabled else "Исключить из расчёта")
+            menu.addAction(title, lambda checked=False, flag=enabled, ids=targets:
+                           self.owner.include_regions(ids, flag) if self.owner.a is a else None)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(pos)
 
     def clear(self):
         self._key = None
@@ -255,4 +272,5 @@ class Gallery(QWidget):
         hint = ("Диапазоны указаны до нормирования. Двойной щелчок открывает сигнал."
                 if scale == "relative" else
                 "Двойной щелчок открывает сигнал. Синим отмечен фон, бирюзовым — сигнал.")
-        w.plot_info.setText(f"{isotope(c)}   ·   {len(indices)}   ·   " + tr(hint))
+        w.plot_info.setText(f"{isotope(c)}   ·   {len(indices)}   ·   " + tr(hint)
+                            + "   ·   " + tr("Правый щелчок по пробе открывает меню расчёта."))

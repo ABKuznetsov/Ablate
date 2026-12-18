@@ -4,9 +4,8 @@ import csv
 import io
 from itertools import chain, islice
 import re
-from statistics import fmean, stdev
 
-from . import calibration as cal
+from . import blanks, standards_workflow, calibration as cal
 from .analysis import active_stages, local_method
 from .figure import figure
 from .reporting import LOCAL_FIT_FIELDS, local_channels, local_fit
@@ -53,12 +52,12 @@ def results_table(a):
             continue
         trace = a.trace(i)
         role = "reference" if i in a.references else item.get("role", "sample")
-        prefix = [item["name"], trace["source"], _ROLES[role]]
+        prefix = [item["name"], trace["source"], standards_workflow.role_text(item, _ROLES[role])]
         suffix = [_KINDS[item["kind"]], "Да" if i in a.references else "Нет"]
         if role == "blank":
-            for c, values in trace["channels"].items():
-                yield [*prefix, c, None, fmean(values), None, stdev(values), None, None, None, "", *suffix,
-                       None, None, None, None, None, "", None, None, None, *([None] * len(extra))]
+            for c, n, mean, sd, se, rsd in blanks.inspect(a, i)[1]:
+                yield [*prefix, c, None, mean, None, sd, rsd, None, None, "", *suffix,
+                       None, None, None, None, None, "", se, n, None, *([None] * len(extra))]
             continue
         for c, row in a.results(i).items():
             source = "Задано" if i in a.references or c in cal.selected_internals(a, i) else "Расчёт"
@@ -232,7 +231,8 @@ def method_table(a, unit="ppm"):
             windows.extend([None, None])
             calibration = [None, None, None]
         elif role == "blank":
-            windows = [None, None, t[0], t[-1], len(t), None]
+            lo, hi = blanks.bounds(s, trace)
+            windows = [None, None, t[lo], t[hi], hi-lo+1, None]
             calibration = [None, None, None]
         else:
             windows = [*(t[j] for j in s["bg"] + s["signal"]),
@@ -243,7 +243,7 @@ def method_table(a, unit="ppm"):
                            ", ".join(f"№{j+1} {a.items[j]['name']}" for j in ids)]
         yield [s["name"], trace["source"], *windows, s["laser"],
                s["speed"] if s["kind"] == "profile" else None, *calibration, a.raw["demo"],
-               _ROLES[role], _KINDS[s["kind"]], "Да" if i in a.references else "Нет",
+               standards_workflow.role_text(s, _ROLES[role]), _KINDS[s["kind"]], "Да" if i in a.references else "Нет",
                meta.get("instrument"), meta.get("acquired"),
                s.get("background", "mean") if active else None,
                None if pending else False if role == "blank" else s.get("despike", False),
@@ -410,6 +410,8 @@ def workbook(a, i, c, periods, *, result_label=None, unit="ppm"):
     tables.update({"Сигнал CPS": wide_table(a, "net"),
                    concentration_sheet: wide_table(a, "ppm", unit),
                    "Все результаты": results_table(a), "Параметры": method_table(a, unit)})
+    if any(s.get("role") == "blank" and s.get("included", True) for s in a.items):
+        tables["Холостые пробы"] = blanks.table(a)
     if _sample_ids(a, "profile"):
         tables["Профили"] = profiles_table(a)
     if any(_show_replacements(s) for s in a.items):

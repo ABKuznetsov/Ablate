@@ -81,14 +81,14 @@ GUIDE_STEPS = frozenset(("import", "roles", "intervals", "external", "internal",
                          "inclusions", "export"))
 
 
-class _GuideDocument(dict):
-    """Compatibility with installed API 1 hosts predating the guide operation."""
+class _PassiveDocument(dict):
+    """Compatibility with API 1 hosts predating a passive operation."""
     def __missing__(self, key):
         # Older wheel inspectors compare X-Ablate-Operation with
         # ",".join(document["methods"]). Never add a methods key to the JSON,
         # .get(), or membership checks used for calculation authorization.
         if key == "methods":
-            return ("guide",)
+            return ("shell",) if "shell" in self else ("guide",)
         raise KeyError(key)
 
 
@@ -131,7 +131,35 @@ def _guide(recipe):
                 or any(type(key) is not str or key not in steps for key in route)
                 or len(set(route)) != len(route)):
             raise ValueError("Сценарий должен содержать известные этапы гида без повторов.")
-    return _GuideDocument(recipe)
+    return _PassiveDocument(recipe)
+
+
+def _shell(recipe):
+    """A shell pack describes a workspace. The host owns the adapter and commands."""
+    _fields(recipe, "title", "description", "shell")
+    _validate_title(recipe)
+    spec = recipe["shell"]
+    if spec == {"backend": "qt"}:
+        # A fixed capability of the host, with no executable or configurable fields.
+        return _PassiveDocument(recipe)
+    _fields(spec, "backend", "layout", "start", "log_y", "accent")
+    if (spec["backend"] != "tk" or spec["layout"] not in ("left", "right")
+            or spec["start"] not in ("signal", "series") or type(spec["log_y"]) is not bool
+            or type(spec["accent"]) is not str or not re.fullmatch("#[0-9a-fA-F]{6}", spec["accent"])):
+        raise ValueError("Проверьте параметры оболочки Tk.")
+    rgb = [int(spec["accent"][i:i+2], 16) / 255 for i in (1, 3, 5)]
+    linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in rgb]
+    if sum(v * w for v, w in zip(linear, (.2126, .7152, .0722))) > .183:
+        raise ValueError("Выберите более тёмный цвет для белых надписей.")
+    return _PassiveDocument(recipe)
+
+
+def validate_shell_id(identifier, document):
+    """Bind the passive shell declaration to its externally verified package name."""
+    if "shell" in document and identifier in ("tk", "qt"):
+        raise ValueError(f"Идентификатор {identifier} зарезервирован для приложения.")
+    if (identifier == "shell-qt") != (document.get("shell") == {"backend": "qt"}):
+        raise ValueError("Для оболочки Qt допустим только пакет shell-qt.")
 
 
 def _periodic(recipe):
@@ -216,6 +244,8 @@ def parse(raw_bytes: bytes) -> dict:
         return _language(data)
     if len(raw_bytes) > MAX_RECIPE_BYTES:
         raise ValueError("Рецепт превышает допустимый размер 16 КиБ.")
+    if type(data) is dict and "shell" in data:
+        return _shell(data)
     return _validate(data)
 
 

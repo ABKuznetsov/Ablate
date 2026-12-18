@@ -5,7 +5,7 @@ import json
 from PySide6.QtCore import QSettings, QSignalBlocker, Qt
 from PySide6.QtWidgets import QInputDialog, QLineEdit, QMenu, QSizePolicy
 
-from . import groups, review
+from . import groups, review, standards_workflow
 from .appearance import layout_file
 from .controls import button, combo, row
 from .language import tr
@@ -230,7 +230,21 @@ class GroupActions:
         if value is not None:
             self.mark(ids, "tags", sorted(set(s.strip() for s in value.split(",") if s.strip()), key=str.casefold))
 
+    def move_group(self, ids, dest):
+        try:
+            standards_workflow.move(self.session, ids, dest)
+            self.refresh()
+            if dest in ("reference", "comparison"):
+                self.message(tr("Откройте «Стандарты» и назначьте материал."))
+        except ValueError as exc:
+            self.error(exc)
+
     def group_actions(self, menu, ids):
+        move = menu.addMenu(tr("Переместить в"))
+        for key, (title, _) in standards_workflow.DESTINATIONS.items():
+            action = move.addAction(tr(title))
+            action.setEnabled(any(standards_workflow.group(self.a, i) != key for i in ids))
+            action.triggered.connect(lambda checked=False, target=key: self.move_group(ids, target))
         all_fav = all(self.tags_for(i).get("favorite") for i in ids)
         title = "Убрать из избранного" if all_fav else "В избранное"
         menu.addAction(tr(title), lambda: self.mark(ids, "favorite", not all_fav))

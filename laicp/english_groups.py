@@ -67,6 +67,7 @@ EN = {
     "Профили останутся без калибровки. Добавьте профильный эталон.":
         "Profiles will remain uncalibrated. Add a profile standard.",
     "Обработка → Калибровка…": "Processing → Calibration…",
+    "Обработка → Стандарты…": "Processing → Standards…",
     "Частичная отметка — эталон подходит только части выделенных образцов.":
         "A partial check means the standard applies to a subset of the selected samples.",
     "Учитываются только эталоны того же типа, что и образец.":

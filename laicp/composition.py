@@ -1,5 +1,10 @@
 """Ablate's logical workbench, validated without constructing a GUI or a project."""
 
+from copy import deepcopy
+from . import ui_schema
+from .ui_chart import CHART
+from .ui_intervals import INTERVALS
+from .ui_processing import PROCESSING
 from scientific_core import SchemaRef
 from scientific_core.schema import SchemaDescriptor
 from scientific_core.sdk import Application
@@ -28,7 +33,8 @@ def _host() -> Application:
         return desc
 
     # Toolbar events are requests. Only an interpreter can dispatch them.
-    commands = component("commands", events=tuple(ComponentPort(k, "event") for k in _COMMANDS))
+    ids = dict.fromkeys((*_COMMANDS, *ui_schema.COMMAND_IDS))
+    commands = component("commands", events=tuple(ComponentPort(k, "event") for k in ids))
     selected = (ComponentPort("selection", "state", selection),)
     tree = component("tree", outputs=selected)
     plot = component("plot", inputs=selected)
@@ -68,6 +74,14 @@ def _describe(node):
         spec[key] = list(value) if isinstance(value, tuple) else value
     if node.descriptor.events:
         spec["commands"] = [port.name for port in node.descriptor.events]
+    if spec["type"] == "commands":
+        spec["ui"] = ui_schema.definition()
+    elif spec["type"] == "plot":
+        spec["controls"] = deepcopy(CHART)
+    elif spec["type"] == "form":
+        spec["tabs"] = deepcopy(ui_schema.INSPECTOR)
+        spec["intervals"] = deepcopy(INTERVALS)
+        spec["processing"] = deepcopy(PROCESSING)
     if node.bindings:
         spec["bindings"] = {b.name: {"instance": b.instance, "port": b.port} for b in node.bindings}
     if node.children:

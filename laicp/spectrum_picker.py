@@ -16,14 +16,15 @@ _ROLES = {"reference": "Стандарт", "sample": "Образец"}
 class SpectrumPicker(Dialog):
     """Only currently visible selected rows will be added to the draft."""
 
-    def __init__(self, analysis, references, parent=None, *, control=False):
+    def __init__(self, analysis, references, parent=None, *, control=False, comparison=False):
         super().__init__(parent, layout_key="picker.control" if control else "picker.external")
-        self.setWindowTitle("Выбор повторов для контроля" if control else "Добавление внешних эталонов")
+        self.setWindowTitle("Выбор повторов для контроля" if control else
+                            "Образцы сравнения" if comparison else "Добавление внешних эталонов")
         self.resize(750, 510)
         self.a = analysis
         existing = set(references)
         self.ids = [j for j, s in enumerate(analysis.items)
-                    if j not in existing and s.get("included", True) and s.get("role") != "blank"]
+                    if j not in existing and (s.get("unmarked") or s.get("included", True)) and s.get("role") != "blank"]
         self.sources = {j: analysis.trace(j).get("source", "") for j in self.ids}
         has_refs = any(analysis.items[j].get("role") == "reference" for j in self.ids)
         body = lay(self, 15, 9, True)

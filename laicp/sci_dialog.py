@@ -236,7 +236,7 @@ class MethodCard(Dialog):
         if installing:
             self.tabs.addTab(self.license_page, "Лицензия")
             self.tabs.addTab(_plain(readme), "README")
-            col.addWidget(label("Сверьте отпечаток с автором по независимому каналу. После установки плагин выключен.",
+            col.addWidget(label("Сверьте отпечаток ключа с автором по независимому каналу.",
                                 "sub", True))
             fingerprint = QLineEdit(obj.fingerprint)
             fingerprint.setReadOnly(True)

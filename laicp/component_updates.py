@@ -167,7 +167,10 @@ def check_app() -> Asset | None:
 
 
 def _layers(data):
-    layers = data.get("layers")
+    # Hosts through 0.7.5 only accept wheels pinned to CPython 3.15.
+    # Their original mapping stays separate so Windows offers the full
+    # installer first. A new host also understands previous catalogues.
+    layers = data.get("layers_v2", data.get("layers"))
     if type(data.get("manifest_version")) is not int or data["manifest_version"] != 1 or not isinstance(layers, dict):
         raise ValueError("Неизвестный формат каталога компонентов Ablate.")
     return layers

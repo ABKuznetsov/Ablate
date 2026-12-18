@@ -4,6 +4,78 @@ from hashlib import sha256
 import re
 
 _EXTRA = {
+    "Выделите несколько строк с Ctrl или Shift, чтобы назначить общий материал.": "Select multiple rows with Ctrl or Shift to assign the same material.",
+    "Добавить спектры…": "Add spectra…",
+    "Добавьте спектры образцов сравнения.": "Add comparison spectra.",
+    "В дереве измерений выберите «Переместить в → Внешние стандарты».": "In the measurement tree choose Move to → External standards.",
+    "Управление": "Manage",
+    "Загрузить": "Load",
+    "Редактировать копию…": "Edit a copy…",
+    "Материал или изотоп": "Material or isotope",
+    "Только каналы серии": "Measured channels only",
+    "В эталоне": "Card key",
+    "Выбрать материал": "Use material",
+    "К выбору": "Back to list",
+    "Выбрано спектров": "Selected spectra",
+    "Нет совпадающих каналов": "No matching channels",
+    "Нет значений": "No values",
+    "В файле нет эталонов.": "No materials found in the file.",
+    "Автопривязка проб только к образцам сравнения": "Auto-assign comparison samples only",
+    "Ручные привязки сохраняются.": "Manual assignments are preserved.",
+    "Рассчитать по эталонам…": "Calculate from standards…",
+    "Выберите готовый состав из библиотеки или укажите содержание ВС и рассчитайте недостающие значения.": "Choose a library material or enter the IS concentration and calculate missing values.",
+    "Авто · образцы сравнения": "Auto · comparison samples",
+    "Расчёт состава по внешним эталонам": "Calculate from external standards",
+    "Медиана по выделенным повторам. Заданные значения сохранены. Состав фиксируется на момент расчёта.": "Median of selected repeats. Given values are kept. This is a fixed composition.",
+    "Задано": "Given",
+    "Нет расчёта": "No result",
+    "Сохранить в «Мои эталоны»": "Save to My materials",
+    "Применить состав": "Apply composition",
+    "Выделите образец сравнения.": "Select a comparison sample.",
+    "Сначала задайте фон и сигнал у образцов сравнения.": "Mark background and signal on the comparison samples first.",
+    "Выделите повторы одного материала и одного типа измерения.": "Select repeats of one material and acquisition type.",
+    "Нужен независимый внешний стандарт того же типа.": "An independent external standard of the same acquisition type is required.",
+    "Выберите канал на вкладке «Внутренние стандарты».": "Select a channel under Internal standards.",
+    "У повторов разные заданные концентрации.": "The repeats have conflicting concentrations.",
+    "Введите известное содержание ВС в таблице состава образца сравнения.": "Enter the known IS concentration in the comparison composition table.",
+    "Нет новых концентраций. Проверьте состав эталона, ВС и чистые сигналы.": "No new concentrations. Check the standard composition, IS and net signals.",
+    "Укажите новое название для рассчитанного состава.": "Enter a new name for the calculated composition.",
+    "Выбросы сигнала": "Signal spikes",
+    "Подозрительные участки": "Suspect ranges",
+    "Исключено участков": "Ranges excluded",
+    "Пик, CPS": "Peak, CPS",
+    "Решение применяется ко всей выборке. Узкие пики профиля могут быть реальными. Исключения можно изменить или удалить.": "One choice for this selection. Narrow profile peaks can be real. Exclusions can be edited or removed.",
+    "Запомнить выбор": "Remember choice",
+    "Спрашивать каждый раз": "Ask each time",
+    "Исключить во всех каналах": "Exclude in all channels",
+    "Только в затронутых каналах": "Affected channels only",
+    "Оставить без исключений": "Keep readings",
+    "Образец сравнения": "Comparison sample",
+    "Образцы сравнения": "Comparison samples",
+    "Переместить в": "Move to",
+    "Среднее исходного фона до фильтрации. Для бланка используется выбранный участок или вся запись.":
+        "Mean raw background before filtering. Blanks use the selected interval or the entire acquisition.",
+    "Откройте «Стандарты» и назначьте материал.": "Open Standards to assign the material.",
+    "Для бланков рассчитана статистика фоновых отсчётов. Концентрации не назначаются.":
+        "Blank statistics are based on background readings. Concentrations are not assigned.",
+    "Устойчивого сигнала нет. Выберите фон и сигнал вручную. Границы сохранены.":
+        "No sustained signal. Select background and signal manually. Boundaries were preserved.",
+    "Введите границы в секундах.": "Enter bounds in seconds.",
+    "Выберите границы внутри записи.": "Select bounds inside the record.",
+    "Для холостой пробы нужно не меньше двух отсчётов.": "Select at least two blank readings.",
+    "Стандарты…": "Standards…",
+    "Обработка бланка…": "Edit blank…",
+    "Обработка бланка": "Edit blank",
+    "Для тренда фона": "Use for background trend",
+    "Тренд фона": "Background trend",
+    "Холостая проба": "Blank",
+    "Холостые пробы": "Blanks",
+    "Использовать в тренде фона серии": "Use in the series background trend",
+    "В тренд включайте только приборный фон при выключенном лазере. Исключите переходы и загрязнения. Локальный фон проб не изменится.":
+        "Only use a laser-off instrument blank for the series trend. Exclude transitions and contamination. Local sample backgrounds are unaffected.",
+    "Вся запись": "Full record",
+    "Лабораторный состав. В расчёте используются наравне с внешними стандартами.":
+        "Laboratory values. Used for calibration just like external standards.",
     "Переводить интерфейс": "Translate the interface",
     "Языковой пакет может менять только текст интерфейса.": "Language packs can only change interface text.",
     "Русский язык интерфейса Ablate": "Russian language pack for Ablate",
@@ -89,15 +161,19 @@ def tr(text, *, exact=False):
     return _matcher().sub(lambda m: _current[m[0]], text)
 
 
-def apply(window, code, translations=None):
-    """Activate the package, using built-in English for untranslated messages."""
+def activate(code, translations=None):
+    """Apply the shared dictionary without loading a toolkit."""
     global _code, _current
-    from .qt_language import Translator
     translations = translations or {}
     _code = code
     # A newer Shell can add captions before the independent Russian pack updates.
     mapping = {s: translations.get(_key(s), s if code == "ru" else en) for s, en in _strings().items()}
     _current = None if all(k == v for k, v in mapping.items()) else mapping
+
+
+def apply(window, code, translations=None):
+    from .qt_language import Translator
+    activate(code, translations)
     if not hasattr(window, "_translator"):
         window._translator = Translator(window)
     window._translator.refresh()

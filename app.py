@@ -1,14 +1,14 @@
-"""Ablate, native Qt desktop application. Accepts an optional project or data files."""
+"""Ablate. Standard-library Tk by default, Qt through a verified optional shell pack."""
 import os
 import sys
 import traceback
 from pathlib import Path
 
-from PySide6.QtGui import QFont, QFontDatabase, QIcon
-from PySide6.QtWidgets import QApplication, QMessageBox
 
 
 def application():
+    from PySide6.QtGui import QFont, QFontDatabase, QIcon
+    from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("Ablate")
     app.setApplicationDisplayName("Ablate · LA-ICP-MS")
@@ -23,6 +23,34 @@ def application():
 
 
 def main():
+    return launch_desktop()
+
+
+def launch_desktop(check_qt=None):
+    if "--view" in sys.argv[1:] or any(v.startswith("--view=") for v in sys.argv[1:]):
+        from laicp.cli import main as portable
+        return portable()
+    from laicp import shell_plugins
+    paths = [Path(arg) for arg in sys.argv[1:] if arg not in ("--safe-qt", "--safe-tk")]
+    if "--safe-tk" in sys.argv[1:]:
+        return shell_plugins.launch(paths, builtin=True)
+    try:
+        if "--safe-qt" not in sys.argv[1:]:
+            result = shell_plugins.launch(paths)
+            if result is not None:
+                return result
+        if check_qt:
+            check_qt()
+        from laicp.window import Workbench
+    except Exception:
+        if sys.stderr:
+            traceback.print_exc()
+        if shell_plugins.preference() == "tk" and "--safe-qt" not in sys.argv[1:]:
+            # A corrupt policy must not prevent access to the built-in desktop.
+            if sys.exc_info()[0] not in (OSError, ValueError, KeyError):
+                raise
+        return shell_plugins.launch(paths, builtin=True, fallback=True)
+    from PySide6.QtWidgets import QMessageBox
     if os.name == "nt":
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Ablate.LA.ICP.MS")
@@ -34,11 +62,10 @@ def main():
         QMessageBox.critical(None, "Ablate", f"Ошибка приложения\n{kind.__name__} · {error}")
 
     sys.excepthook = report
-    from laicp.window import Workbench
     window = Workbench()
     window.showMaximized()
-    if sys.argv[1:]:
-        window.load_paths([Path(arg) for arg in sys.argv[1:]])
+    if paths:
+        window.load_paths(paths)
     from laicp import startup_updates
     startup_updates.attach(window)
     result = app.exec()

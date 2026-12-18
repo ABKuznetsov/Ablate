@@ -38,6 +38,12 @@ def _openssl():
     path = Path(_hashlib.__file__).resolve()
     if os.name == "nt":
         path = path.with_name("libcrypto-3.dll")
+        # Conda's Windows CPython keeps its OpenSSL DLL in the base environment.
+        base = Path(sys.base_prefix).resolve()
+        if not path.is_file() and (base / "conda-meta").is_dir():
+            candidate = base / "Library/bin/libcrypto-3-x64.dll"
+            if candidate.is_file() and candidate.resolve() == candidate:
+                path = candidate
     lib = ct.CDLL(str(path))
     ptr, size, number = ct.c_void_p, ct.c_size_t, ct.c_int
     lengths = ct.POINTER(size)

@@ -35,13 +35,13 @@ def read_iolite(files, title, kind, laser, speed, *, auto_mark=True):
     return json.loads(result)
 
 
-def automatic(trace):
-    return json.loads(run("suggest", public.encode(trace))[0])
+def automatic(trace, *, inspect_spikes=False):
+    return json.loads(run("suggest", public.encode(trace), inspect_spikes=inspect_spikes)[0])
 
 
-def automatic_many(traces):
+def automatic_many(traces, *, inspect_spikes=False):
     """Run one Core task for the unique raw acquisitions in a selection."""
-    return json.loads(run("suggest_many", public.encode(traces))[0])
+    return json.loads(run("suggest_many", public.encode(traces), inspect_spikes=inspect_spikes)[0])
 
 
 class CoreAnalysis:
@@ -161,11 +161,11 @@ class CoreAnalysis:
         """Join each channel once per revision. Only segment labels and bounds are editable."""
         from .timeline import timeline
         if self._timeline is None:
-            self._timeline = timeline(self, keys)
+            self._timeline = timeline(self, keys, freeze=True)
         t = self._timeline
         missing = [k for k in keys if k not in t["series"]]
         if missing:
-            t["series"].update(timeline(self, missing)["series"])
+            t["series"].update(timeline(self, missing, freeze=True)["series"])
         return dict(x=t["x"], series={k: t["series"][k] for k in keys}, xlabel=t["xlabel"],
                     segments=[dict(s) for s in t["segments"]])
 

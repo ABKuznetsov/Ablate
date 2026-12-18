@@ -15,6 +15,15 @@ def sample(a, i):
     return i not in a.references and a.items[i].get("role", "sample") == "sample"
 
 
+def inclusion_actions(a, indices):
+    """Offer reversible batch changes for marked records outside the calibration set."""
+    for enabled in (False, True):
+        targets = [i for i in indices if i not in a.references and not a.items[i].get("unmarked")
+                   and a.items[i].get("included", True) != enabled]
+        if targets:
+            yield enabled, targets
+
+
 def missing_reason(a, i, c, row):
     """Explain one empty concentration cell without vetoing other channels."""
     if a.items[i].get("role") == "blank":
@@ -45,12 +54,33 @@ def missing_reason(a, i, c, row):
     return "Не рассчитано"
 
 
+def below_background(a, c, row):
+    """Only a measured, optional analyte with a usable calibration can be set aside."""
+    if (a.settings.get("required_analytes") or c in a.settings.get("limits", {})
+            or row.get("ppm") is not None or not row.get("gain_ok", True)):
+        return False
+    net, bg = row.get("net"), row.get("bg")
+    if net is None or bg is None or not isfinite(net) or not isfinite(bg) or net > 0:
+        return False
+    # Pair-specific masks can change the sign. Require independent confirmation
+    # from a valid analyte/IS pair and keep unrelated calculation failures visible.
+    issues = set(row.get("pair_issues", {}).values())
+    return ("Чистый сигнал аналита в образце ≤ 0." in issues
+            and issues <= {"Чистый сигнал аналита в образце ≤ 0.",
+                           "Укажите концентрации аналита и ВС в эталоне."})
+
+
 def coverage(a, i, rows):
     """Assess calculated analytes only. Assigned values never satisfy a required result."""
     measured = a.trace(i)["channels"]
     internal = set(cal.selected_internals(a, i))
-    required = list(a.settings.get("required_analytes") or [c for c in measured if c not in internal])
-    missing, notes, reasons, advisories = [], [], {}, []
+    targets = a.settings.get("required_analytes") or [c for c in measured if c not in internal]
+    is_sample = sample(a, i)
+    skipped = [c for c in targets if is_sample and c in measured and c not in internal
+               and below_background(a, c, rows.get(c, {}))]
+    reasons = dict.fromkeys(skipped, "Сигнал ≤ фона")
+    required = [c for c in targets if c not in reasons]
+    missing, notes, advisories = [], [], []
     for c in required:
         row = rows.get(c, {})
         value = row.get("ppm")
@@ -60,10 +90,12 @@ def coverage(a, i, rows):
         elif c in internal:
             missing.append(c)
             notes.append(f"{c} · Канал выбран как ВС")
-        elif not sample(a, i) or type(value) not in (int, float) or not isfinite(value):
+        elif not is_sample or type(value) not in (int, float) or not isfinite(value):
             missing.append(c)
             if row:
                 reasons[c] = missing_reason(a, i, c, row)
+    for c in targets:
+        row = rows.get(c, {})
         if row.get("status"):
             # Replacing a background anchor is a channel-level advisory. It
             # never invalidates a numeric result or hides a separate failure.
@@ -75,7 +107,7 @@ def coverage(a, i, rows):
         state = "partial"
     else:
         state = "qc_warning" if notes else "calculated"
-    return dict(required=required, missing=missing, state=state, warnings=notes, reasons=reasons,
+    return dict(required=required, missing=missing, skipped=skipped, state=state, warnings=notes, reasons=reasons,
                 background_notes=advisories)
 
 
@@ -83,9 +115,11 @@ def coverage_text(detail):
     n = len(detail["required"])
     missing = detail["missing"]
     label = LABELS[detail["state"]]
+    skipped = len(detail.get("skipped", ()))
     if not n:
-        return "Нет каналов аналитов"
-    return f"{label} · {n-len(missing)}/{n}" + (" · Без расчёта · " + ", ".join(missing) if missing else "")
+        return "Нет аналитических сигналов выше фона" if skipped else "Нет каналов аналитов"
+    note = f" · Пропущено по фону · {skipped}" if skipped else ""
+    return f"{label} · {n-len(missing)}/{n}" + note + (" · Без расчёта · " + ", ".join(missing) if missing else "")
 
 
 COVERAGE_HEADERS = ["Полнота расчёта", "Требуемые аналиты", "Без расчёта", "Замечания к расчёту"]
@@ -111,6 +145,8 @@ def coverage_table(a):
 
 
 def automatic_label(a):
+    if a.cal.get("comparison_only"):
+        return "Авто · образцы сравнения"
     return "Авто · по типу" if a.cal.get("reference_mode") == "kind" else "Авто · все эталоны"
 
 

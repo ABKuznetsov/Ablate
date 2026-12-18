@@ -1,0 +1,578 @@
+"""Reversible processing commands for the Tk desktop, backed by the common Shell."""
+from math import isfinite
+import tkinter as tk
+from tkinter import ttk
+
+from .integration import _nearest
+from .notation import isotope
+from .series import (COUNT_POOLS, DEFAULT_COUNT_POOL, DEFAULT_DESPIKE_THRESHOLD,
+                     DESPIKE_THRESHOLDS, require)
+from .shell import KINDS, ROLES, Shell, period_options
+
+
+def _number(value, optional=False):
+    value = value.strip().replace(",", ".")
+    if not value and optional:
+        return None
+    result = float(value)
+    require(isfinite(result), "Введите конечное число.")
+    return result
+
+
+def _fmt(value):
+    if value is None:
+        return "—"
+    return f"{value:.6g}" if isinstance(value, float) else str(value)
+
+
+def select_measurement(d, index):
+    """Reveal a result, region or guide target, preserving filters when possible."""
+    d.session.check_index(index)
+    key = str(index)
+    d.index = index
+    if not d.samples.exists(key):
+        d.filter_type.current(0)
+        d.filter.set("")
+    d.refresh()
+    d.samples.selection_set(key)
+    d.samples.focus(key)
+    d.samples.see(key)
+
+
+def _line(parent):
+    frame = ttk.Frame(parent)
+    frame.pack(fill="x", pady=4)
+    return frame
+
+
+def _field(parent, value=None, width=12):
+    variable = tk.StringVar(parent, "" if value is None else str(value))
+    ttk.Entry(parent, textvariable=variable, width=width).pack(side="left", padx=3)
+    return variable
+
+
+class _Choice(ttk.Combobox):
+    def __init__(self, parent, options, initial, width=18):
+        self.keys_by_index = tuple(options)
+        super().__init__(parent, values=list(options.values()), state="readonly", width=width)
+        self.pack(side="left", padx=(4, 10))
+        self.choose(initial)
+
+    def choose(self, value):
+        self.current(self.keys_by_index.index(value))
+
+    def key(self):
+        return self.keys_by_index[self.current()]
+
+
+def _table(parent, headers, height=10):
+    box = ttk.Frame(parent)
+    box.pack(fill="both", expand=True, pady=5)
+    box.columnconfigure(0, weight=1)
+    box.rowconfigure(0, weight=1)
+    ids = list(range(len(headers)))
+    tree = ttk.Treeview(box, show="headings", columns=ids, height=height)
+    for i, (title, width) in enumerate(headers):
+        tree.heading(i, text=title, anchor="w")
+        tree.column(i, width=width, minwidth=54, anchor="w")
+    bar = ttk.Scrollbar(box, command=tree.yview)
+    scroll = ttk.Scrollbar(box, orient="horizontal", command=tree.xview)
+    tree.configure(yscrollcommand=bar.set, xscrollcommand=scroll.set)
+    tree.grid(row=0, column=0, sticky="nsew")
+    bar.grid(row=0, column=1, sticky="ns")
+    scroll.grid(row=1, column=0, sticky="ew")
+    return tree
+
+
+class _Dialog(tk.Toplevel):
+    def __init__(self, desktop, title, *, single=False, parent=None, index=None):
+        self.d, self.session, self.t = desktop, desktop.session, desktop.text
+        self.i = desktop.index if index is None else index
+        self.session.check_index(self.i)
+        self.shell = Shell(self.session)
+        super().__init__(parent or desktop.root)
+        self.transient(parent or desktop.root)
+        self.title(title + " · Ablate")
+        self.body = ttk.Frame(self, padding=(14, 12))
+        self.body.pack(fill="both", expand=True)
+        self.note = tk.StringVar(self)
+        if single:
+            title += f"   ·   №{self.i+1}  {self.item['name']}"
+        ttk.Label(self.body, text=title, style="Head.TLabel", wraplength=700).pack(anchor="w", pady=(0, 5))
+
+    @property
+    def item(self):
+        return self.session.analysis.items[self.i]
+
+    def build(self, width):
+        # Reserve space for the actions before giving the table any remaining height.
+        first = self.body.winfo_children()[0]
+        actions = ttk.Frame(self.body)
+        actions.pack(fill="x", side="bottom", before=first, pady=4)
+        ttk.Label(self.body, textvariable=self.note, wraplength=width-45).pack(
+            anchor="w", side="bottom", before=first, pady=4)
+        ttk.Button(actions, text=self.t("Закрыть", "Close"), command=self.destroy).pack(side="right")
+        self.bind("<Escape>", lambda _: self.destroy())
+        self.update_idletasks()
+        self.geometry(f"{min(max(width, self.winfo_reqwidth()), self.winfo_screenwidth()-40)}x"
+                      f"{min(self.winfo_reqheight()+24, self.winfo_screenheight()-90)}")
+        self.grab_set()
+        return actions
+
+    def button(self, row, text, action, primary=False):
+        b = ttk.Button(row, text=text, style="Open.TButton" if primary else "TButton",
+                       command=lambda: self.run(action))
+        b.pack(side="left", padx=(0, 6))
+        return b
+
+    def run(self, action):
+        try:
+            require(self.session is self.d.session, self.t("Проект изменился.", "Project changed."))
+            self.note.set("")
+            action()
+        except (ValueError, OSError, ArithmeticError) as error:
+            self.note.set(str(error))
+
+    def done(self):
+        self.d.refresh()
+        self.destroy()
+
+    def models(self):
+        t = self.t
+        row = _line(self.body)
+        config = self.session.analysis.settings.get("drift", {})
+        names = {"local": t("В своём окне", "Local window"), "linear": t("Линейный тренд", "Linear trend"),
+                 "series": t("Между окнами одного типа", "Windows of the same type"),
+                 "robust": t("Устойчивый по серии", "Robust across series"),
+                 "poisson": t("Редкий счёт · Пуассон", "Low counts · Poisson")}
+        ttk.Label(row, text=t("Фон всей серии", "Series background")).pack(side="left")
+        self.model = _Choice(row, names, config.get("background", "local"), 28)
+        ttk.Label(row, text=t("Окон для Пуассона", "Poisson windows")).pack(side="left")
+        self.pool = _Choice(row, {k: str(k) if k else t("Все", "All") for k in COUNT_POOLS},
+                            config.get("pool", DEFAULT_COUNT_POOL), 7)
+        self.model.bind("<<ComboboxSelected>>", self.sync_pool)
+        self.sync_pool()
+
+    def sync_pool(self, *_):
+        self.pool.configure(state="readonly" if self.model.key() == "poisson" else "disabled")
+
+    def pool_args(self):
+        return {"pool": self.pool.key()} if self.model.key() == "poisson" else {}
+
+    def roles(self):
+        return ROLES if self.d.lang == "ru" else {"sample": "Sample", "reference": "Standard", "blank": "Blank"}
+
+    def kinds(self):
+        return KINDS if self.d.lang == "ru" else {"spot": "Spot", "profile": "Profile"}
+
+
+class _Parameters(_Dialog):
+    def __init__(self, d):
+        t = d.text
+        super().__init__(d, t("Параметры измерения", "Measurement settings"), single=True)
+        s = self.item
+        trace = self.session.analysis.trace(self.i)
+        meta = trace.get("metadata", {})
+        details = (trace["source"], meta.get("instrument"), meta.get("acquired"))
+        ttk.Label(self.body, text="   ·   ".join(filter(None, details)), wraplength=460).pack(anchor="w")
+        row = _line(self.body)
+        self.kind = _Choice(row, self.kinds(), s["kind"])
+        self.role = _Choice(row, self.roles(), s.get("role", "sample"))
+        row = _line(self.body)
+        ttk.Label(row, text=t("Частота лазера, Гц", "Laser frequency, Hz"), width=25).pack(side="left")
+        self.laser = _field(row, s["laser"])
+        speed = _line(self.body)
+        ttk.Label(speed, text=t("Скорость, мкм/с", "Speed, µm/s"), width=25).pack(side="left")
+        self.speed = _field(speed, s["speed"])
+        self.speed_entry = speed.winfo_children()[-1]
+        self.kind.bind("<<ComboboxSelected>>", self.sync)
+        self.sync()
+        self.same = tk.BooleanVar(self)
+        ttk.Checkbutton(self.body, variable=self.same, text=t("Частота и скорость для всех записей этого типа",
+                        "Set frequency and speed for all measurements of this type")).pack(anchor="w")
+        self.button(self.build(500), t("Применить", "Apply"), self.apply, True)
+
+    def sync(self, *_):
+        self.speed_entry.configure(state="normal" if self.kind.key() == "profile" else "disabled")
+
+    def apply(self):
+        speed = _number(self.speed.get(), True) if self.kind.key() == "profile" else self.item["speed"]
+        self.shell.measurement(self.i, self.kind.key(), self.role.key(), _number(self.laser.get(), True),
+                               speed, self.same.get())
+        self.done()
+
+
+class _Processing(_Dialog):
+    def __init__(self, d):
+        t = d.text
+        super().__init__(d, t("Обработка", "Processing"), single=True)
+        s = self.item
+        self.models()
+        row = _line(self.body)
+        ttk.Label(row, text=t("В окне", "Window")).pack(side="left")
+        self.bg = _Choice(row, {"mean": t("Среднее", "Mean"), "median": t("Медиана", "Median"),
+                                "off": t("Без вычитания", "No subtraction")}, s.get("background", "mean"))
+        ttk.Label(row, text=t("Применить к", "Apply to")).pack(side="left")
+        self.scope = _Choice(row, {"one": t("Текущая запись", "This measurement"),
+                                   "same": t("Все этого типа", "All of this type"),
+                                   "all": t("Вся серия", "Entire series")}, "one", 20)
+        row = _line(self.body)
+        self.spikes = tk.BooleanVar(self, s.get("despike", False))
+        ttk.Checkbutton(row, variable=self.spikes, text=t("Фильтр Хампеля", "Hampel filter")).pack(side="left")
+        self.threshold = _Choice(row, {k: str(k) for k in DESPIKE_THRESHOLDS},
+                                 s.get("despike_threshold", DEFAULT_DESPIKE_THRESHOLD), 5)
+        ttk.Label(row, text=t("Усреднение профиля", "Profile averaging")).pack(side="left")
+        widths = period_options(s, self.session.analysis.trace(self.i))
+        choices = {0: t("Без усреднения", "No averaging")}
+        for n, width in widths.items():
+            choices[n] = t(f"{n} пер. · {width} отсч.", f"{n} periods · {width} readings")
+        periods = s.get("periods", 0)
+        choices.setdefault(periods, t(f"{periods} пер.", f"{periods} periods"))
+        self.periods = _Choice(row, choices, periods, 22)
+        ttk.Label(self.body, text=t("Модель фона меняется для всей серии. Для усреднения задайте частоту лазера.",
+                      "The background model applies to the series. Averaging needs a laser frequency.")).pack(anchor="w")
+        self.table = _table(self.body, [(t("Канал", "Channel"), 80), (t("Фон до", "BG before"), 92),
+            (t("Фон после", "BG after"), 95), (t("Чистый до", "Net before"), 110),
+            (t("После", "Net after"), 96), ("2SE, CPS", 92), ("RSD, %", 80),
+            (t("Заменено", "Replaced"), 90), (t("Статус", "Status"), 160)])
+        row = _line(self.body)
+        ttk.Label(row, text=t("По выбранным каналам этой записи", "Selected channels of this measurement")).pack(side="left")
+        self.local = _Choice(row, {None: t("Вернуть общий фон", "Restore series method"),
+                                  "mean": t("Местное среднее", "Local mean"), "median": t("Медиана", "Median"),
+                                  "linear": t("Линейный тренд", "Linear trend")}, "mean", 23)
+        self.button(row, t("Применить к каналам", "Apply to channels"), lambda: self.compute("local", True))
+        row = self.build(930)
+        self.button(row, t("Предпросмотр", "Preview"), lambda: self.compute("all"))
+        self.button(row, t("Только фон", "Background only"), lambda: self.compute("bg", True))
+        self.button(row, t("Применить всё", "Apply all"), lambda: self.compute("all", True), True)
+        self.show(self.session.analysis.results(self.i))
+
+    def show(self, rows):
+        prior = self.session.analysis.results(self.i)
+        chosen = self.table.selection() or self.d.channels.selection()
+        self.table.delete(*self.table.get_children())
+        for key, row in rows.items():
+            before = prior[key]
+            values = [isotope(key), before["bg"], row["bg"], before["net"], row["net"], row.get("two_se"),
+                      row.get("rsd"), row.get("replaced"), row.get("background_warning") or row.get("status", "")]
+            self.table.insert("", "end", iid=key, values=list(map(_fmt, values)))
+        self.table.selection_set([key for key in chosen if key in rows])
+
+    def compute(self, mode, commit=False):
+        targets = [i for i, item in enumerate(self.session.analysis.items)
+                   if item.get("role") != "blank" and (i == self.i or self.scope.key() == "all"
+                      or self.scope.key() == "same" and item["kind"] == self.item["kind"])]
+        if mode == "local":
+            draft = self.shell.local_background_draft(self.i, self.table.selection(), self.local.key())
+        elif mode == "bg":
+            draft = self.shell.background_draft(self.i, self.bg.key(), self.model.key(), targets=targets,
+                                               **self.pool_args())
+        else:
+            options = self.pool_args()
+            if self.spikes.get():
+                options["despike_threshold"] = self.threshold.key()
+            draft = self.shell.processing_draft(self.i, self.bg.key(), self.spikes.get(), self.periods.key(),
+                                                model=self.model.key(), targets=targets, **options)
+        rows = draft.compute()
+        if commit:
+            self.shell.commit_processing(draft)
+            self.done()
+        else:
+            self.show(rows)
+            self.note.set(self.t("Предпросмотр, записей", "Preview, measurements") + f" · {len(draft.targets)}")
+
+
+class _Drift(_Dialog):
+    def __init__(self, d):
+        t = d.text
+        super().__init__(d, t("Коррекция дрейфа", "Drift correction"))
+        self.models()
+        config = self.session.analysis.settings.get("drift", {})
+        report = self.shell.drift(config)
+        row = _line(self.body)
+        self.controls = {}
+        for kind, title in self.kinds().items():
+            selected = config.get(kind, "")
+            options = {"": t("Без поправки", "No correction")}
+            options.update({name: f"{name} · {n}" for name, n in report["groups"][kind].items() if n >= 2})
+            options.setdefault(selected, selected + " · 0")
+            ttk.Label(row, text=title).pack(side="left")
+            self.controls[kind] = _Choice(row, options, selected, 25)
+        ttk.Label(self.body, text=t("Для коррекции чувствительности нужны повторы одного эталона.",
+                                     "Sensitivity correction requires repeats of the same standard.")).pack(anchor="w")
+        row = _line(self.body)
+        self.level = tk.BooleanVar(self, config.get("level_spots", False))
+        ttk.Checkbutton(row, variable=self.level, text=t("Выровнять наклон для точек", "Level spot signals")).pack(side="left")
+        channels = {c: isotope(c) for c in report["rows"]}
+        key = next((k for k in d.channels.selection() if k in channels), next(iter(channels), ""))
+        self.channel = _Choice(row, channels or {"": "—"}, key, 10)
+        self.channel.bind("<<ComboboxSelected>>", lambda _: self.run(self.preview))
+        self.button(row, t("Предпросмотр", "Preview"), self.preview)
+        self.table = _table(self.body, [(t("Измерение", "Measurement"), 150), (t("Фон до", "BG before"), 95),
+            (t("Фон после", "BG after"), 95), (t("Чистый до", "Net before"), 100),
+            (t("После", "Net after"), 95), (t("Коэф.", "Gain"), 78),
+            (t("Фон, CPS/с", "BG, CPS/s"), 130), (t("Сигнал, CPS/с", "Signal, CPS/s"), 150),
+            (t("Статус", "Status"), 150)], 12)
+        self.button(self.build(1000), t("Применить", "Apply"), self.apply, True)
+        self.show(report)
+
+    def config(self):
+        return dict(background=self.model.key(), level_spots=self.level.get(), **self.pool_args(),
+                    **{k: box.key() for k, box in self.controls.items()})
+
+    def preview(self):
+        self.show(self.shell.drift(self.config()))
+
+    def show(self, report):
+        self.table.delete(*self.table.get_children())
+        for r in report["rows"].get(self.channel.key(), []):
+            values = [f"№{r['index']+1}  {r['name']}", r["bg_local"], r["bg"], r["net_before"], r["net"],
+                      r["gain"], _fmt(r["bg_slope"]) + " → " + _fmt(r["bg_after"]),
+                      _fmt(r["signal_slope"]) + " → " + _fmt(r["signal_after"]), r["status"]]
+            self.table.insert("", "end", values=list(map(_fmt, values)))
+        self.note.set(self.t("Время измерений", "Acquisition time") if report["clock"]
+                      else self.t("Время неизвестно. Использован порядок записей.", "Using measurement order."))
+
+    def apply(self):
+        self.shell.drift(self.config(), commit=True)
+        self.done()
+
+
+class _Regions(_Dialog):
+    def __init__(self, d):
+        t = d.text
+        super().__init__(d, t("Области", "Regions"))
+        row = _line(self.body)
+        self.button(row, t("Все", "All"), lambda: self.table.selection_set(self.table.get_children()))
+        for role, name in self.roles().items():
+            self.button(row, name, lambda key=role: self.table.selection_set(
+                [str(r["index"]) for r in self.rows if r["role"] == key]))
+        self.lock = tk.BooleanVar(self, self.session.lock_intervals)
+        ttk.Checkbutton(row, variable=self.lock, text=t("Защита принятых границ", "Lock accepted intervals"),
+                        command=self.toggle).pack(side="right")
+        self.table = _table(self.body, [(t("Измерение", "Measurement"), 165), (t("Роль", "Role"), 110),
+            (t("Тип", "Type"), 85), (t("Фон, с", "BG, s"), 130), (t("Сигнал, с", "Signal, s"), 130),
+            ("N", 55), (t("В сводке", "Included"), 85), (t("Маски", "Masks"), 72),
+            (t("Стандарт", "Standard"), 130), (t("ВС, ppm", "IS, ppm"), 125)], 12)
+        self.table.bind("<<TreeviewSelect>>", self.pick)
+        self.table.bind("<Double-1>", lambda _: self.run(self.jump))
+        ttk.Label(self.body, text=t("Выделите несколько строк с Ctrl или Shift. Время в секундах, от начала записи.",
+                                    "Select rows with Ctrl or Shift. Time in seconds from the start of each record.")
+                  ).pack(anchor="w")
+        row = _line(self.body)
+        self.fields = {}
+        for key, name in (("bg", t("Фон", "Background")), ("signal", t("Сигнал", "Signal"))):
+            ttk.Label(row, text=name).pack(side="left")
+            self.fields[key] = [_field(row), _field(row)]
+        self.button(row, t("Применить к выделенным", "Apply to selection"), self.apply, True)
+        row = self.build(1070)
+        self.button(row, t("Открыть", "Open"), self.jump)
+        self.button(row, t("Авторазметка", "Auto mark"), self.auto)
+        self.button(row, t("Включить", "Include"), lambda: self.include(True))
+        self.button(row, t("Исключить", "Exclude"), lambda: self.include(False))
+        self.button(row, t("Исключённые участки…", "Excluded ranges…"), self.masks)
+        self.reload()
+
+    def toggle(self):
+        self.session.lock_intervals = self.lock.get()
+
+    def indices(self):
+        indices = [int(i) for i in self.table.selection()]
+        require(indices, self.t("Выберите строки.", "Select rows."))
+        return indices
+
+    def one(self):
+        selected = self.indices()
+        require(len(selected) == 1, self.t("Выберите одну запись.", "Choose one measurement."))
+        return selected[0]
+
+    def jump(self):
+        select_measurement(self.d, self.one())
+        self.destroy()
+
+    def reload(self):
+        keep = self.table.selection() or (str(self.i),)
+        self.rows = self.shell.regions()
+        self.table.delete(*self.table.get_children())
+        for r in self.rows:
+            i = r["index"]
+            s = self.session.analysis.items[i]
+            state = "—" if s.get("unmarked") else ("✓" if r["included"] else "×")
+            pairs = [" – ".join(map(_fmt, r[key])) if r[key] else "—" for key in ("bg", "signal")]
+            role = self.t("Образец сравнения", "Comparison sample") if s.get("comparison") else self.roles()[r["role"]]
+            self.table.insert("", "end", iid=str(i), values=(f"№{i+1}  {r['name']}", role,
+                              self.kinds()[r["kind"]], *pairs, r["count"], state,
+                              len(s.get("masks", [])), r["external"], r["internal"]))
+        self.table.selection_set(keep)
+        self.table.see(keep[0])
+        self.pick()
+
+    def pick(self, *_):
+        if len(self.table.selection()) != 1:
+            return
+        r = self.rows[self.one()]
+        for key, entries in self.fields.items():
+            for entry, value in zip(entries, r[key] or ["", ""]):
+                entry.set(str(value))
+
+    def auto(self):
+        applied, skipped = self.session.auto_many(self.indices(), ask_spikes=lambda rows: self.d.ask_spikes(rows, self))
+        self.update_table()
+        self.note.set(self.t("Размечено", "Marked") + f" · {len(applied)}    " +
+                      self.t("Пропущено", "Skipped") + f" · {len(skipped)}")
+
+    def include(self, enabled):
+        ids = self.indices()
+        require(not enabled or not any(self.session.analysis.items[i].get("unmarked") for i in ids),
+                self.t("Сначала задайте фон и сигнал.", "Mark background and signal first."))
+        self.shell.include_regions(ids, enabled)
+        self.update_table()
+
+    def apply(self):
+        ids = self.indices()
+        require(all(self.rows[i]["role"] != "blank" for i in ids),
+                self.t("Уберите из выделения холостые пробы.", "Deselect blanks first."))
+        bounds = {k: [_number(entry.get()) for entry in pair] for k, pair in self.fields.items()
+                  if any(entry.get().strip() for entry in pair)}
+        if len(ids) == len(bounds) == 1:
+            i = ids[0]
+            key, (a, b) = next(iter(bounds.items()))
+            self.shell.create_interval(i, key, a, b)
+        else:
+            self.shell.integrate({"all": bounds}, selection=ids, commit=True)
+        self.update_table()
+
+    def update_table(self):
+        self.d.refresh()
+        self.reload()
+
+    def masks(self):
+        i = self.one()
+        _editable(self.d, i)
+        dialog = _Exclusions(self.d, index=i, parent=self)
+        self.wait_window(dialog)
+        self.grab_set()
+        self.reload()
+
+
+class _Exclusions(_Dialog):
+    def __init__(self, d, pair=None, **options):
+        t = d.text
+        super().__init__(d, t("Исключения сигнала", "Signal exclusions"), single=True, **options)
+        trace = self.session.analysis.trace(self.i)
+        self.times = trace["time"]
+        self.table = _table(self.body, [(t("Начало, с", "Start, s"), 100), (t("Конец, с", "End, s"), 100),
+                                        (t("Каналы", "Channels"), 210), (t("Причина", "Reason"), 230)], 6)
+        self.table.configure(selectmode="browse")
+        self.table.bind("<<TreeviewSelect>>", self.pick)
+        row = _line(self.body)
+        ttk.Label(row, text=t("Участок, с", "Range, s")).pack(side="left")
+        self.start, self.end = _field(row), _field(row)
+        ttk.Label(row, text=t("Причина", "Reason")).pack(side="left")
+        self.reason = _field(row, width=28)
+        self.keys = list(trace["channels"])
+        self.all = tk.BooleanVar(self, True)
+        ttk.Checkbutton(self.body, variable=self.all, text=t("Все каналы", "All channels"),
+                        command=self.sync).pack(anchor="w")
+        box = _line(self.body)
+        self.channels = tk.Listbox(box, selectmode="extended", exportselection=False, height=5, relief="flat")
+        self.channels.insert("end", *map(isotope, self.keys))
+        bar = ttk.Scrollbar(box, command=self.channels.yview)
+        bar.pack(side="right", fill="y")
+        self.channels.configure(yscrollcommand=bar.set)
+        self.channels.pack(fill="both", expand=True)
+        self.sync()
+        row = self.build(680)
+        self.button(row, t("Добавить", "Add"), lambda: self.save("add"), True)
+        self.button(row, t("Изменить", "Edit"), lambda: self.save("edit"))
+        self.button(row, t("Удалить", "Delete"), lambda: self.save("delete"))
+        self.table.bind("<Delete>", lambda _: self.run(lambda: self.save("delete")))
+        if pair:
+            self.set_pair(*pair)
+        self.reload()
+
+    def sync(self):
+        self.channels.configure(state="disabled" if self.all.get() else "normal")
+
+    def set_pair(self, start, end):
+        self.start.set(str(self.times[start]))
+        self.end.set(str(self.times[end]))
+
+    def reload(self):
+        self.table.delete(*self.table.get_children())
+        for j, mask in enumerate(self.item.get("masks", [])):
+            self.table.insert("", "end", iid=str(j), values=(
+                _fmt(self.times[mask["start"]]), _fmt(self.times[mask["end"]]),
+                ", ".join(map(isotope, mask["channels"])) or self.t("Все", "All"), mask["note"]))
+        lo, hi = self.item["signal"]
+        self.note.set(self.t("Сигнал, с", "Signal, s") + f"   {_fmt(self.times[lo])} – {_fmt(self.times[hi])}")
+
+    def pick(self, *_):
+        if not self.table.selection():
+            return
+        mask = self.item["masks"][int(self.table.selection()[0])]
+        self.set_pair(mask["start"], mask["end"])
+        self.reason.set(mask["note"])
+        self.channels.configure(state="normal")
+        self.channels.selection_clear(0, "end")
+        for key in mask["channels"]:
+            self.channels.selection_set(self.keys.index(key))
+        self.all.set(not mask["channels"])
+        self.sync()
+
+    def save(self, op):
+        settings = self.session.history.settings
+        item = settings["items"][self.i]
+        masks = item.setdefault("masks", [])
+        if op != "add":
+            require(self.table.selection(), self.t("Выберите исключение.", "Select a range."))
+            index = int(self.table.selection()[0])
+        if op == "delete":
+            masks.pop(index)
+            if not masks:
+                del item["masks"]
+        else:
+            a, b = _number(self.start.get()), _number(self.end.get())
+            lo, hi = item["signal"]
+            require(self.times[lo] <= a <= b <= self.times[hi],
+                    self.t("Выберите участок внутри сигнала.", "Choose a range inside the signal."))
+            selected = [] if self.all.get() else [self.keys[j] for j in self.channels.curselection()]
+            require(self.all.get() or selected, self.t("Укажите каналы.", "Choose channels."))
+            mask = dict(start=_nearest(self.times, a), end=_nearest(self.times, b),
+                        channels=selected, note=self.reason.get().strip())
+            if op == "add":
+                masks.append(mask)
+            else:
+                masks[index] = mask
+        self.session.edit(settings)
+        self.d.refresh()
+        self.reload()
+
+
+def _editable(desktop, index):
+    desktop.session.check_index(index)
+    item = desktop.session.analysis.items[index]
+    require(not item.get("unmarked") and item.get("role") != "blank",
+            desktop.text("Выберите запись с фоном и сигналом.", "Select a marked measurement."))
+
+
+def processing(desktop):
+    _editable(desktop, desktop.index)
+    return _Processing(desktop)
+
+
+def parameters(desktop):
+    return _Parameters(desktop)
+
+
+def drift(desktop):
+    return _Drift(desktop)
+
+
+def regions(desktop):
+    return _Regions(desktop)
+
+
+def exclusions(desktop, pair=None):
+    _editable(desktop, desktop.index)
+    return _Exclusions(desktop, pair)

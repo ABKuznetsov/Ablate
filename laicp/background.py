@@ -6,6 +6,7 @@ from statistics import median, fmean
 
 from .analysis import background_off, processed_window
 from .series import positive
+from . import blanks
 
 
 def _count_windows(a, centres, channel):
@@ -15,13 +16,14 @@ def _count_windows(a, centres, channel):
     bounds = {}
     zeros = samples = 0
     for i, item in enumerate(a.items):
-        if (item.get("unmarked") or item.get("role") == "blank"
-                or not item.get("included", True) or background_off(item, channel)):
+        blank = item.get("role") == "blank"
+        if (item.get("unmarked") or not item.get("included", True)
+                or (not item.get("blank_anchor") if blank else background_off(item, channel))):
             continue
         trace = a.trace(i)
         if channel not in trace["channels"]:
             continue
-        lo, hi = item["bg"]
+        lo, hi = blanks.bounds(item, trace) if blank else item["bg"]
         key = item["trace"], lo, hi
         if key in seen:
             continue
@@ -147,17 +149,19 @@ def robust_nodes(a, centres, channel):
     diagnostics = {}
     sparse = {}
     for i, item in enumerate(a.items):
-        if (item.get("unmarked") or item.get("role") == "blank"
-                or not item.get("included", True) or background_off(item, channel)):
+        blank = item.get("role") == "blank"
+        if (item.get("unmarked") or not item.get("included", True)
+                or (not item.get("blank_anchor") if blank else background_off(item, channel))):
             continue
         t = centres[i][0]
         if t in windows or channel not in a.trace(i)["channels"]:
             continue
         raw = a.trace(i)["channels"][channel]
-        values = processed_window(raw, item, channel, "bg", a.local_stats(i)[channel]["replaced_indices"])
-        level, n, uncertainty, sample = _window_level(values, item.get("background", "mean"))
+        values = (raw[blanks.cut(item, a.trace(i))] if blank else
+                  processed_window(raw, item, channel, "bg", a.local_stats(i)[channel]["replaced_indices"]))
+        level, n, uncertainty, sample = _window_level(values, "mean" if blank else item.get("background", "mean"))
         if sample:
-            sparse[t] = (*sample, a.local_stats(i)[channel]["bg_observed"]["step"])
+            sparse[t] = (*sample, None if blank else a.local_stats(i)[channel]["bg_observed"]["step"])
         windows[t] = (level, uncertainty)
         if n:
             diagnostics[t] = f"Выбросов в окне фона — {n}"

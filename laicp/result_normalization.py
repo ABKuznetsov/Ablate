@@ -1,8 +1,7 @@
 """Per-channel provenance for the measurement view, without re-running uncertainty budgets."""
 from . import calibration as cal, review, units
-from .controls import shown
 from .language import tr
-from .notation import isotope
+from .notation import isotope, shown
 
 
 def describe(a, i, c, unit, row):
@@ -14,7 +13,8 @@ def describe(a, i, c, unit, row):
 
     def external(j):
         material = a.materials.get(j) or tr("материал не указан")
-        return f"№{j+1} {a.items[j]['name']} · {material}"
+        suffix = " · " + tr("Образец сравнения") if a.items[j].get("comparison") else ""
+        return f"№{j+1} {a.items[j]['name']} · {material}{suffix}"
 
     def heading(n=0, total=0):
         count = f"{n} / {total}" if total else "0"
@@ -24,9 +24,11 @@ def describe(a, i, c, unit, row):
     if i in a.references:
         ppm = a.references[i].get(c)
         source = tr("Задано в эталоне") + "  " + value(ppm) if ppm is not None else tr("Не задано содержание в эталоне")
-        return heading(), tr("Внешний эталон") + "  " + external(i) + "\n" + source
+        prefix = "" if item.get("comparison") else tr("Внешний эталон") + "  "
+        return heading(), prefix + external(i) + "\n" + source
     if item.get("role") == "blank":
-        return heading(), tr("Вся холостая запись. Не вычитается автоматически из других измерений.")
+        from .blanks import caption
+        return tr("Холостая проба"), caption(a, i, tr)
     if item.get("role") == "reference":
         return heading(), tr("Эталон вне калибровки")
 

@@ -4,7 +4,7 @@ import json
 from math import isfinite
 from statistics import fmean
 
-from . import calibration as cal, limits, longerich, masks, reduction, units
+from . import calibration as cal, limits, longerich, masks, reduction, units, blanks, standards_workflow
 from .analysis import Analysis, active_stages, local_method
 from .notation import isotope
 from .reporting import LOCAL_FIT_FIELDS, local_fit
@@ -73,6 +73,11 @@ def _diagnosis(a, i, c, data):
             return "error", "Не задан ВС или его содержание", "calibration"
         if not cal.assigned(a, i, c):
             return "error", "Нет внешнего эталона", "calibration"
+        from .review import below_background
+        if below_background(a, c, data):
+            if item["auto"] or data.get("status"):
+                return "warning", data.get("status") or "Интервалы не проверены", "signal"
+            return "skip", "Сигнал ≤ фона", "signal"
         pairs = list(cal.coefficients(a, i, c))
         if not any(k is not None for _, _, k, _ in pairs):
             reason = " · ".join(dict.fromkeys(why for _, _, _, why in pairs if why))
@@ -171,11 +176,18 @@ def calculation(a, index, channel, unit="ppm"):
     data = a.results(i).get(c, {}) if role != "blank" and not item.get("unmarked") else {}
     code, reason, target = _diagnosis(a, i, c, data)
     title = units.title(unit)
-    rows = [["Файл", trace["source"], ""], ["Роль", ROLES[role], ""], ["Проверка", reason, ""]]
+    rows = [["Файл", trace["source"], ""], ["Роль", standards_workflow.role_text(item, ROLES[role]), ""], ["Проверка", reason, ""]]
     report = dict(rows=rows, code=code, reason=reason, target=target, result=None)
     if not data:
         if not item.get("unmarked") and c in trace["channels"]:
-            rows.append(["Среднее", fmean(trace["channels"][c]), "CPS"])
+            if role == "blank":
+                pair, observations = blanks.inspect(a, i)
+                _, n, mean, sd, se, rsd = next(r for r in observations if r[0] == c)
+                rows.extend([["Фон", " – ".join(str(trace["time"][j]) for j in pair), "с"],
+                             ["N", n, ""], ["Среднее", mean, "CPS"], ["SD", sd, "CPS"],
+                             ["2SE", se, "CPS"], ["RSD", rsd, "%"]])
+            else:
+                rows.append(["Среднее", fmean(trace["channels"][c]), "CPS"])
         return report
     drift = a.settings.get("drift", {})
     sensitivity = "Без коррекции"

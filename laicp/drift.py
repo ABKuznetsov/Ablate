@@ -5,7 +5,7 @@ from functools import lru_cache
 import re
 from statistics import fmean, median, stdev
 
-from . import calibration as cal
+from . import calibration as cal, blanks
 from .analysis import active_stages, local_line, processed_window, saved_baseline, window
 from .background import poisson_nodes, predict, robust_nodes
 from .masks import has_mask, valid_indices
@@ -75,7 +75,9 @@ class Drift:
                 continue
             t = a.trace(i)["time"]
             if s.get("role") == "blank":
-                self.centres.append((self.offset[i]+fmean(t),)*2)
+                self.centres.append((self.offset[i]+fmean(t[blanks.cut(s, a.trace(i))]),)*2)
+                if s.get("included", True) and s.get("blank_anchor"):
+                    self.anchors[s["kind"]].append(i)
                 continue
             self.centres.append(tuple(self.offset[i]+fmean(t[window(s[key])]) for key in ("bg","signal")))
             if s.get("included", True):
@@ -100,6 +102,10 @@ class Drift:
         for i in self.anchors[kind]:
             if c in self.a.trace(i)["channels"]:
                 item = self.a.items[i]
+                if item.get("role") == "blank":
+                    trace = self.a.trace(i)
+                    nodes.setdefault(self.centres[i][0], fmean(trace["channels"][c][blanks.cut(item, trace)]))
+                    continue
                 model = saved_baseline(item, c)
                 # The anchor is at the background interval, not at the later signal.
                 if model is not None:
@@ -289,7 +295,8 @@ class Drift:
                         slope=x["slope"], slope_after=y["slope"], r2=x["r2"], r2_after=y["r2"])
 
         if s.get("role") == "blank":
-            return dict(bg=pair(times, values, values), signal=None)
+            part = blanks.cut(s, self.a.trace(i))
+            return dict(bg=pair(times[part], values[part], values[part]), signal=None)
         local = self.a.local_stats(i)[c]
         b, t = (times[window(s[k])] for k in ("bg", "signal"))
         bg = processed_window(values, s, c, "bg", local["replaced_indices"])
@@ -318,7 +325,7 @@ class Drift:
                 ppm = known.get(c)
                 d = self.detail(i, c)
                 b, r = d["bg"], d["signal"] or {}
-                measured = row.get("bg_local", row.get("bg")) if row else fmean(values)
+                measured = row.get("bg_local", row.get("bg")) if row else fmean(values[blanks.cut(s, a.trace(i))])
                 if row and (row["bg"] is None or row.get("local_background") == "linear"):
                     # The forecast at the signal is not an observation in the background window.
                     measured = row["bg_observed"]["mean"]

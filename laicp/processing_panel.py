@@ -8,14 +8,12 @@ from .controls import button, combo, frame, label, lay, row, shown, table
 from .analysis import active_stages
 from . import groups
 from .language import tr
-from .series import COUNT_POOLS, DEFAULT_COUNT_POOL, DEFAULT_DESPIKE_THRESHOLD, DESPIKE_THRESHOLDS
+from .series import DEFAULT_COUNT_POOL, DEFAULT_DESPIKE_THRESHOLD
 from .shell import PERIODS
 from .style import isotope
+from .ui_processing import PROCESSING, Controls
 
 _WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ablate-preview")
-_MODELS = {"local": "Локальный", "robust": "Устойчивый по серии",
-           "poisson": "Редкий счёт · Пуассон",
-           "linear": "Линейный по окну", "series": "Окна одного типа"}
 _METHOD_TEXT = {
     "local": "Одно значение из окна фона вычитается на всём измерении.",
     "linear": "Прямая по отсчётам фона продолжается на весь сигнал. Проверьте наклон.",
@@ -57,9 +55,12 @@ class _Scope(QComboBox):
 
 
 class ProcessingPanel(QWidget):
-    def __init__(self, owner):
+    def __init__(self, owner, processing=None):
         super().__init__()
         self.owner = owner
+        # Native language switching uses the Russian source strings.
+        spec = Controls(PROCESSING if processing is None else processing, "ru")
+        caption = spec.label
         self.draft = self.future = self.rows = None
         self.applying_background = False
         self.delay = QTimer(self, singleShot=True, interval=200)
@@ -72,14 +73,14 @@ class ProcessingPanel(QWidget):
         self.channel = combo({})
         self.channel.setAccessibleName("Канал для проверки обработки")
         self.channel.activated.connect(self.select_channel)
-        self.basic = button("Базовая обработка", self.basic_preview,
+        self.basic = button(caption("basic"), self.basic_preview,
                             hint="Предпросмотр вычитания среднего фона из локального окна. "
                                  "Фильтр и усреднение отключатся. Модель фона общая для серии.")
         self.scope = label("", "flag", True)
         self.scope.hide()
-        self.model = combo(_MODELS)
-        self.model.setAccessibleName("Модель фона для всей серии")
-        self.pool = combo({k: str(k) if k else "Вся серия" for k in COUNT_POOLS}, DEFAULT_COUNT_POOL)
+        self.model = combo(spec.choices("model"))
+        self.model.setAccessibleName(caption("model"))
+        self.pool = combo(spec.choices("pool"), DEFAULT_COUNT_POOL)
         self.pool.setAccessibleName("Число фоновых окон для редкого счёта")
         self.pool.setToolTip("Текущее окно и поровну соседних с обеих сторон. На краях окон меньше. "
                              "Чем больше окон, тем медленнее модель реагирует на дрейф. "
@@ -95,19 +96,19 @@ class ProcessingPanel(QWidget):
         self.observed.setToolTip("Среднее по исходным отсчётам окна фона с нулями, до отсева выбросов. "
                                  "Шаг счёта равен 1 / время накопления изотопа. На логарифмической "
                                  "оси нули скрыты, поэтому среднее может лежать ниже видимых точек.")
-        self.show_bg = QCheckBox("Показать аппроксимацию")
+        self.show_bg = QCheckBox(caption("show_bg"))
         self.show_bg.setToolTip("Пунктир на графиках «Серия», «Исходный сигнал» и «Тренд» · Ctrl+H. "
                                 "Показ и скрытие не меняют вычитание фона.")
         self.show_bg.setChecked(owner.trends_action.isChecked())
         self.show_bg.clicked.connect(lambda: owner.trends_action.trigger())
         owner.trends_action.toggled.connect(self.show_bg.setChecked)
-        self.apply_bg = button("Применить фон", self.commit_background, "primary",
+        self.apply_bg = button(caption("apply_bg"), self.commit_background, "primary",
                                hint="Применить модель фона к серии и оценку в окне к выбранной записи "
                                     "или группе. Настройки фильтра и усреднения остаются прежними.")
-        self.apply_bg.setAccessibleName("Применить фон")
-        self.individual_bg = button("Фон измерения…", self.open_background)
+        self.apply_bg.setAccessibleName(caption("apply_bg"))
+        self.individual_bg = button(caption("individual_bg"), self.open_background)
         self.individual_bg.setToolTip("Выбрать локальный фон отдельных каналов без смены модели серии.")
-        self.bg = combo({"mean": "Среднее", "median": "Медиана", "off": "Без вычитания"})
+        self.bg = combo(spec.choices("bg"))
         # Linear and count models hide the statistic selector. Keep the same
         # measurement-level opt-out available without changing the series model.
         self.skip_bg = QCheckBox("Без вычитания фона")
@@ -116,8 +117,8 @@ class ProcessingPanel(QWidget):
         self.bg.setAccessibleName("Оценка в фоновом окне")
         self.periods = combo({})
         self.periods.setAccessibleName("Усреднение профиля по периодам лазера")
-        self.spikes = QCheckBox("Убирать одиночные выбросы")
-        self.threshold = combo({k: f"{k} × 1,4826 MAD" for k in DESPIKE_THRESHOLDS}, DEFAULT_DESPIKE_THRESHOLD)
+        self.spikes = QCheckBox(caption("spikes"))
+        self.threshold = combo(spec.choices("threshold"), DEFAULT_DESPIKE_THRESHOLD)
         self.threshold.setAccessibleName("Порог фильтра Хампеля")
         for widget in (self.spikes, self.threshold):
             widget.setToolTip("Фильтр Хампеля в окне из 7 отсчётов. Одиночное значение за порогом "
@@ -133,7 +134,7 @@ class ProcessingPanel(QWidget):
         self.targets = {}
         for widget in (self.channel, self.model, self.bg, self.periods, self.threshold):
             widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        col.addWidget(row(label("Канал", "sub"), self.channel))
+        col.addWidget(row(label(caption("channel"), "sub"), self.channel))
         col.itemAt(col.count()-1).widget().layout().setStretch(1, 1)
         col.addWidget(self.basic)
         col.addWidget(button("Методы по умолчанию…", lambda: owner.default_methods(),
@@ -152,10 +153,10 @@ class ProcessingPanel(QWidget):
         bg = lay(panel, 8, 5, True)
         bg.addWidget(row(label("Фон", "bgWindow"), None, label("Вся серия", "sub")))
         bg.addWidget(self.model)
-        self.pool_row = row("Число окон", self.pool)
+        self.pool_row = row(caption("pool"), self.pool)
         self.pool_row.layout().setStretch(1, 1)
         bg.addWidget(self.pool_row)
-        self.bg_row = row("В окне", self.bg)
+        self.bg_row = row(caption("bg"), self.bg)
         self.bg_row.layout().setStretch(1, 1)
         bg.addWidget(self.bg_row)
         bg.addWidget(self.skip_bg)
@@ -168,7 +169,7 @@ class ProcessingPanel(QWidget):
         bg.addWidget(button("Сравнить модели фона…", self.compare_background, "flat"))
         col.addWidget(panel)
         col.addWidget(self.spikes)
-        self.threshold_row = row("Порог", self.threshold)
+        self.threshold_row = row(caption("threshold"), self.threshold)
         self.threshold_row.layout().setStretch(1, 1)
         col.addWidget(self.threshold_row)
         self.laser = label("", "sub", True)
@@ -204,25 +205,33 @@ class ProcessingPanel(QWidget):
         col.addWidget(grid)
         self.note = label("", "sub", True)
         col.addWidget(self.note)
-        self.reset = button("Сбросить", self.sync)
-        self.apply = button("Применить всё", self.commit)
-        col.addWidget(row(self.reset, None, self.apply))
+        self.reset = button(caption("reset"), self.sync)
+        self.apply = button(caption("apply"), self.commit)
+        commit = {"apply": self.apply, "reset": self.reset}
+        for keys in spec.button_rows("commit"):
+            col.addWidget(row(commit[keys[0]], None, commit[keys[1]]))
         col.addWidget(frame("rule"))
         col.addWidget(button("Аналитика…", owner.analytics, symbol="profile",
                              hint="Контроль качества, пороги и устойчивость · Ctrl+Shift+A"))
-        col.addWidget(button("Коррекция дрейфа…", owner.drift, "flat"))
         self.advanced = button("Дополнительно", lambda: None, "flat", "down")
         self.advanced.setCheckable(True)
-        col.addWidget(self.advanced)
         extra = QWidget()
         tools = lay(extra, 0, 5, True)
-        tools.addWidget(row(button("Фурье", lambda: owner.inspect("fft")),
-                            button("Профиль", lambda: owner.inspect("profile"))))
-        tools.addWidget(button("Параметры измерения…", owner.parameters, "flat"))
+        actions = {"drift": owner.drift, "parameters": owner.parameters,
+                   "fft": lambda: owner.inspect("fft"), "profile": lambda: owner.inspect("profile")}
+        self.tool_buttons = {}
+        for target, sections in ((col, ("correction",)), (tools, ("plots", "measurement"))):
+            for keys in spec.button_rows(*sections):
+                for key in keys:
+                    self.tool_buttons[key] = button(caption(key), actions[key], "flat" if len(keys) == 1 else "")
+                target.addWidget(self.tool_buttons[keys[0]] if len(keys) == 1
+                                 else row(*(self.tool_buttons[key] for key in keys)))
+        col.addWidget(self.advanced)
         extra.hide()
         self.advanced.toggled.connect(extra.setVisible)
         col.addWidget(extra)
         col.addStretch(1)
+        self.averaging_label = caption("periods")
         for box in (self.model, self.pool, self.bg, self.periods, self.threshold):
             box.currentIndexChanged.connect(self.changed)
         self.spikes.toggled.connect(self.changed)
@@ -306,7 +315,7 @@ class ProcessingPanel(QWidget):
             self.spikes.setChecked(s.get("despike", False))
         self.threshold_row.setVisible(self.spikes.isChecked())
         reason = configure_periods(self.periods, s, w.profile_periods)
-        title = "Усреднение профиля и экспорта"
+        title = self.averaging_label
         if s["laser"]:
             title += f" · {shown(s['laser'])} Гц"
         self.periods.setVisible(self.periods.isEnabled())

@@ -130,6 +130,7 @@ def _validate_extensions(trace, extensions):
 def validate(raw, settings):
     items = settings["items"]
     cal = settings["cal"]
+    require(type(cal.get("comparison_only", False)) is bool, "Проверьте режим выбора эталонов.")
     require(cal.get("reference_mode", "all") in ("kind", "all"), "Проверьте режим выбора внешних эталонов.")
     method_fields = ("limits", "reduction", "required_analytes")
     if any(k in settings for k in method_fields):
@@ -159,6 +160,22 @@ def validate(raw, settings):
         t = raw["traces"][s["trace"]]["time"]
         require(s["kind"] in ("spot", "profile") and type(s["auto"]) is bool)
         require(s.get("role", "sample") in ("sample", "reference", "blank"))
+        require(type(s.get("comparison", False)) is bool and not (s.get("comparison") and s.get("role") == "blank"))
+        require(type(s.get("blank_anchor", False)) is bool)
+        if "blank_range" in s:
+            pair = s["blank_range"]
+            require(s.get("role") == "blank" and type(pair) is list and len(pair) == 2
+                    and all(type(x) is int for x in pair) and 0 <= pair[0] < pair[1] < len(t),
+                    "Проверьте границы холостой пробы.")
+        if "pending_standard" in s:
+            ref = s["pending_standard"]
+            require(s.get("role") == "reference" and s.get("unmarked") and type(ref) is dict
+                    and type(ref.get("material")) is str and len(ref["material"]) <= 160
+                    and type(ref.get("ppm")) is dict and all(positive(v) for v in ref["ppm"].values()),
+                    "Проверьте состав эталона без разметки.")
+            if "record" in ref:
+                from .standards import validate_record
+                require(validate_record(ref["record"]) == ref["record"])
         require(type(s.get("included", True)) is bool, "Некорректный признак включения в сводку.")
         background, periods = s.get("background", "mean"), s.get("periods", 0)
         require(type(background) is str and background in ("mean", "median", "off"), "Неизвестный метод расчёта фона.")
@@ -278,27 +295,50 @@ def validate(raw, settings):
                 and len(set(is_ids)) == len(is_ids), "Проверьте выбор ВС для измерения.")
 
 
-def suggest(trace):
-    """Propose, never certify, a pre-ablation blank and longest elevated interval."""
-    data = list(trace["channels"].values())
-    n = len(trace["time"])
-    k = max(2, n // 10)
-    total = [sum(max(0, value) for value in row) for row in zip(*data)]
-    baseline = median(total[:k])
-    mad = median(abs(y - baseline) for y in total[:k])
-    high = sorted(total)[int(0.95 * (n - 1))]
-    threshold = baseline + max(8 * mad, (high - baseline) * 0.15)
+def suggest(trace, *, strict=False):
+    """Vote on the pulse per acquisition. Use native indices, never display samples."""
+    t = trace["time"]
+    n = len(t)
+    k = max(2, min(n // 10, max(5, n // 20)))
+    minimum = max(2, min(6, n // 50 + 1))
+    votes = [0] * n
+    usable = 0
+    for values in trace["channels"].values():
+        # A large steady isotope must not hide a small responsive isotope.
+        early = values[:k]
+        base = median(early)
+        noise = max(1.4826 * median(abs(y - base) for y in early),
+                    median(abs(x-y) for x, y in zip(early, early[1:])),
+                    abs(base) * 1e-10)
+        high = sorted(values)[max(0, n - max(minimum, n // 20))]
+        if high <= base + 6 * noise:
+            continue
+        threshold = base + max(4 * noise, (high - base) * .10)
+        flags = [x > threshold for x in values]
+        # An isolated impulse, even a very strong one, is not a transition.
+        if not any(all(flags[j:j+minimum]) for j in range(k, n - minimum + 1)):
+            continue
+        usable += 1
+        for j in range(k, n):
+            votes[j] += flags[j]
+    quorum = max(1, math.ceil(.35 * usable))
+    active = [count >= quorum for count in votes]
+    for j in range(k+1, n-1):
+        if not active[j] and active[j-1] and active[j+1]:
+            active[j] = True
     runs = []
-    min_span = max(1, n // 50)
     start = k
-    for j in range(k, n + 1):
-        if j == n or total[j] <= threshold:
-            if j - 1 - start >= min_span:
-                runs.append((start, j - 1))
+    for j in range(k, n+1):
+        if j == n or not active[j]:
+            if j - start >= minimum and sum(votes[start:j]) >= quorum * minimum:
+                runs.append((start, j-1))
             start = j + 1
     if not runs:
+        if strict:
+            return None
+        # The legacy constructor for synthetic and already integrated traces
+        # requires complete windows. The explicit Auto command never uses these.
         return [0, k - 1], [min(n - 2, max(k, n // 4)), n - 1]
-    t = trace["time"]
 
     def blank_before(rise):
         # Keep the most recent 16 s, reserving 10% of the pre-rise time as a gap.
@@ -306,7 +346,7 @@ def suggest(trace):
         begin = min(end - 1, bisect_left(t, t[end] - 16, 0, end))
         return begin, end
 
-    a, b = max(runs, key=lambda run: run[1] - run[0])
+    a, b = max(runs, key=lambda run: t[run[1]] - t[run[0]])
     begin, end = blank_before(a)
     # Keep the longest signal. Move only a contaminated blank, checking each
     # earlier sustained pulse again after the window has shifted to the left.

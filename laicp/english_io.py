@@ -428,6 +428,8 @@ EN = {
     "Пакет не соответствует выбранному компоненту.": "The package does not match the selected component.",
     "Закройте окно управления версиями перед проверкой обновлений.": "Close the version manager before checking for updates.",
     "Обновления Ablate": "Ablate updates",
+    "Обновление Ablate": "Ablate update",
+    "Обновление расчётного ядра · Scientific Core": "Calculation engine update · Scientific Core",
     "Изменения в выпуске": "Release notes",
     "Позже": "Later",
     "Далее": "Next",

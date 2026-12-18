@@ -90,15 +90,20 @@ class ReviewActions:
         self.review_hint = label("", "sub")
         self.review_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.next_action = button("", self.review_next, "bar", "right")
-        self.protocol_button = button("Методика…", self.open_protocol, "bar", "cal")
-        self.qa_button = button("QA/QC…", self.open_dashboard, "bar", "profile")
+        from .ui_schema import label as caption
+        actions = self.ui["actions"]
+        self.review_buttons = {
+            k: button(caption(actions[k], "ru", short=True), self.commands[k].trigger, "bar", actions[k]["icon"])
+            for k in self.ui["review"]}
+        self.protocol_button = self.review_buttons["protocol"]
+        self.qa_button = self.review_buttons["quality"]
         self.unit_box = combo(units.UNITS, self.unit)
         self.unit_box.setAccessibleName("Единицы концентрации")
         self.unit_box.setToolTip("Единицы концентрации для результатов, профиля и экспорта")
         self.unit_box.activated.connect(lambda: self.change_unit(self.unit_box.currentData()))
-        self.inspect_button = button("Проверка…", lambda: self.analysis_tool("inspect"), "bar", "search")
-        self.review_bar = row(self.progress_label, self.review_hint, self.next_action, self.inspect_button,
-                              self.protocol_button, self.qa_button, self.unit_box)
+        self.inspect_button = self.review_buttons["overview"]
+        self.review_bar = row(self.progress_label, self.review_hint, self.next_action,
+                              *self.review_buttons.values(), self.unit_box)
         self.sync_unit()
         self.review_bar.layout().setStretch(1, 1)
         return self.review_bar
@@ -295,7 +300,6 @@ class ReviewActions:
         menu = QMenu(self)
         eligible = [i for i in ids if self.a.items[i].get("role") != "blank"]
         samples = [i for i in ids if review.sample(self.a, i)]
-        editable = [i for i in ids if i not in self.a.references]
         menu.addAction(tr("Подтвердить интервалы"), lambda: self.confirm_intervals(eligible)).setEnabled(
             any(self.a.items[i].get("auto") and self.a.items[i].get("included", True) for i in eligible))
         menu.addAction(tr("Интегрирование…"), lambda: self.integration(eligible)).setEnabled(bool(eligible))
@@ -308,9 +312,10 @@ class ReviewActions:
         menu.addAction(tr("Фильтр по каналам…"), lambda: self.analysis_tool("filter", eligible)).setEnabled(bool(eligible))
         self.group_actions(menu, ids)
         menu.addSeparator()
-        menu.addAction(tr("Включить в сводку"), lambda: self.include_regions(ids, True))
-        menu.addAction(tr("Исключить из сводки") + f" ({len(editable)})",
-                       lambda: self.include_regions(editable, False)).setEnabled(bool(editable))
+        for enabled, targets in review.inclusion_actions(self.a, ids):
+            title = tr("Вернуть в расчёт" if enabled else "Исключить из расчёта")
+            menu.addAction(f"{title} ({len(targets)})",
+                           lambda checked=False, subset=targets, flag=enabled: self.include_regions(subset, flag))
         menu.exec(pos if pos is not None else self.batch_button.mapToGlobal(self.batch_button.rect().bottomLeft()))
         menu.deleteLater()
 

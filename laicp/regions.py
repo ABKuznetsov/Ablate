@@ -25,7 +25,7 @@ class Regions(QWidget):
         self.find.setClearButtonEnabled(True)
         self.find.setMaximumWidth(195)
         self.filter = combo({"all": "Все области", "sample": "Образцы", "reference": "Стандарты",
-                             "blank": "Холостые", "spot": "Точки", "profile": "Профили",
+                             "blank": "Холостые", "comparison": "Образцы сравнения", "spot": "Точки", "profile": "Профили",
                              "auto": "Проверить", "excluded": "Вне сводки"})
         self.find.textChanged.connect(self.filter_rows)
         self.filter.currentIndexChanged.connect(self.filter_rows)
@@ -79,7 +79,10 @@ class Regions(QWidget):
                         return "—" if pair is None else f"{pair[0]:.2f} – {pair[1]:.2f}"
                     pending = self.analysis.items[i].get("unmarked")
                     status = "Без разметки" if pending else "Целиком" if r["role"] == "blank" else "Авто" if r["auto"] else "Задано"
-                    values = ["", r["name"], ROLES[r["role"]], KINDS[r["kind"]], span("bg"), span("signal"),
+                    if self.analysis.items[i].get("blank_range"):
+                        status = "Задано"
+                    role = "Образец сравнения" if self.analysis.items[i].get("comparison") else ROLES[r["role"]]
+                    values = ["", r["name"], role, KINDS[r["kind"]], span("bg"), span("signal"),
                               f"{r['duration']:.5g}" if r["signal"] else "—", str(r["count"]) if r["signal"] else "—",
                               status, r["external"] or "—", channels(r["internal"] or "—")]
                     for j, text in enumerate(values):
@@ -120,7 +123,8 @@ class Regions(QWidget):
         n = 0
         with QSignalBlocker(self.grid):
             for i, item in enumerate(self.records):
-                match = key in ("all", item["role"], item["kind"]) or (
+                role = "comparison" if self.analysis.items[i].get("comparison") else item["role"]
+                match = key in ("all", role, item["kind"]) or (
                     key == "auto" and item["auto"] or key == "excluded" and not item["included"])
                 keep = match and (search in (item["name"] + " " + item["source"]).casefold()
                                   or plain(self.find.text().strip()).casefold() in (item["internal"] or "").casefold())

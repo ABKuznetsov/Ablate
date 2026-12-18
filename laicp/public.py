@@ -64,14 +64,20 @@ def calculate(payload: bytes, params: dict) -> bytes:
             raise ValueError("В этом проекте нет готовых таблиц Iolite.")
         validate_iolite(tables)
         return tables_xlsx(tables)
-    if op == "suggest":
-        return encode(suggest(json.loads(payload)))
-    if op == "suggest_many":
-        return encode([suggest(trace) for trace in json.loads(payload)])
+    if op in ("suggest", "suggest_many"):
+        from .auto_spikes import proposal
+        def propose(trace):
+            intervals = suggest(trace, strict=True)
+            return proposal(trace, intervals) if params.get("inspect_spikes") else intervals
+        data = json.loads(payload)
+        return encode(propose(data) if op == "suggest" else [propose(trace) for trace in data])
     if op == "local_background_preview":
         from .analysis import raw_stats
         return encode(raw_stats(json.loads(payload), params["item"]))
     a = Analysis(json.loads(payload), params["settings"])
+    if op == "comparison_standard":
+        from .comparison_standard import calculate as characterise
+        return encode(characterise(a, params["selected"]))
     if op == "series_sheet":
         from .series_results import sheet
         return encode(sheet(a, params["view"], params.get("options", {})))
@@ -101,7 +107,9 @@ def calculate(payload: bytes, params: dict) -> bytes:
         return encode(report(a, i, params["mode"], params["options"]))
     def results(j):
         if a.items[j].get("role") == "blank":
-            return {k: dict(mean=fmean(v), sd=stdev(v)) for k, v in a.trace(j)["channels"].items()}
+            from .blanks import inspect
+            return {k: dict(n=n, mean=m, sd=sd, two_se=se, rsd=rsd)
+                    for k, n, m, sd, se, rsd in inspect(a, j)[1]}
         return a.results(j)
 
     if op == "results":

@@ -31,6 +31,9 @@ def _parser():
                    help="Один проект .acf, эксперимент Iolite (.pxp, .rar, .zip), файлы CSV или каталог с CSV.")
     p.add_argument("--out", type=Path, help="Каталог для article.zip, файлов пакета и исходных таблиц iolite.xlsx при наличии.")
     p.add_argument("--force", action="store_true", help="Заменять одноимённые файлы результата.")
+    p.add_argument("--view", type=Path, help="Сохранить исходные сигналы в новый автономный HTML или SVG.")
+    p.add_argument("--view-scope", choices=("signal", "series"), default="signal",
+                   help="Для --view показать одно измерение или всю серию. По умолчанию одно измерение.")
     p.add_argument("--kind", choices=("auto", "spot", "profile"), default="auto", help="Тип измерений при импорте.")
     p.add_argument("--laser", type=float, help="Частота лазера для серии в Гц.")
     p.add_argument("--speed", type=float, help="Скорость сканирования в мкм/с.")
@@ -49,6 +52,7 @@ def _parser():
 def _load(args):
     paths = args.inputs
     session = Session()
+    view_only = args.view and not args.out
     if len(paths) == 1 and paths[0].is_dir():
         paths = [p for p in paths[0].iterdir() if p.is_file() and p.suffix.lower() == ".csv"]
     if len(paths) == 1 and paths[0].suffix.lower() in (".acf", ".ablate"):
@@ -56,17 +60,18 @@ def _load(args):
             raise ValueError("--kind задаёт тип при импорте. В проекте типы уже сохранены.")
         session.load(paths[0].read_bytes())
     elif len(paths) == 1 and paths[0].suffix.lower() in (".pxp", ".rar", ".zip"):
-        session.import_iolite(paths[0], args.kind, args.laser, args.speed)
+        session.import_iolite(paths[0], args.kind, args.laser, args.speed, auto_mark=not view_only)
     else:
         if not paths or any(p.suffix.lower() not in (".csv", ".tsv", ".txt") for p in paths):
             raise ValueError("Укажите один проект .acf, эксперимент Iolite, файлы CSV или каталог с CSV.")
         # Preserve acquisition order when e.g. run_10 follows run_9.
         paths = sorted(paths, key=lambda p: [int(x) if x.isdigit() else x
                                              for x in re.split(r"(\d+)", p.name.casefold())])
-        session.import_files([(p.name, p.read_bytes()) for p in paths], args.kind, args.laser, args.speed)
+        session.import_files([(p.name, p.read_bytes()) for p in paths], args.kind, args.laser, args.speed,
+                             auto_mark=not view_only)
     a = session.analysis
     if not a.items:
-        if any(value is not None for value in (args.out, args.channel, args.index, args.laser,
+        if any(value is not None for value in (args.out, args.view, args.channel, args.index, args.laser,
                                                args.speed, args.background, args.despike, args.periods)):
             raise ValueError("В проекте нет измерений. Для расчёта или экспорта импортируйте данные.")
         return session, None, None
@@ -79,6 +84,8 @@ def _load(args):
     channel = args.channel if args.channel is not None else next(iter(channels))
     if channel not in channels:
         raise ValueError(f"Нет канала {channel}. Доступны " + ", ".join(channels))
+    if view_only:
+        return session, index, channel
     settings = session.history.settings
     for i, item in enumerate(settings["items"]):
         if args.laser is not None and args.laser != item["laser"]:
@@ -158,12 +165,36 @@ def _write(directory, package, force, iolite=None):
         return names
 
 
+def _portable_view(session, index, args):
+    from scientific_web_adapter.svg import SvgRenderer
+    from scientific_web_adapter.view import HtmlView
+    from .presentation import raw_chart
+
+    path = args.view
+    if path.suffix.lower() not in (".html", ".svg"):
+        raise ValueError("Для просмотра укажите имя нового файла .html или .svg.")
+    model = raw_chart(session, index, timeline=args.view_scope == "series", log=args.log,
+                      lang=args.lang, channel=args.channel)
+    renderer = SvgRenderer()
+    if path.suffix.lower() == ".html":
+        body = HtmlView(renderer).present(model, lang=args.lang)
+    else:
+        body = renderer.render(model.plan(1160, 520, full=True), model, lang=args.lang)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8") as file:
+        file.write(body)
+
+
 def main(argv=None):
     parser = _parser()
     args = parser.parse_args(argv)
     try:
         session, index, channel = _load(args)
-        report = _summary(session, index, channel)
+        report = (dict(count=len(session.analysis.items), revision=session.history.revision)
+                  if args.view and not args.out else _summary(session, index, channel))
+        if args.view:
+            _portable_view(session, index, args)
+            report["view"] = str(args.view)
         if args.out:
             spec = dict(channels=[channel], panels=args.panels, width=args.width, lang=args.lang,
                         title="", log=args.log, distance=True, colors={})

@@ -26,8 +26,23 @@ _PACKAGES = (
     ("libwinpthread-14.0.0.r777.g38da246f8-2", "521ff237e112e56378d0a29457e88dabdccc1d8d1718d26cd813ab22e25ea875",
      "libwinpthread-1.dll", "8aea76a1541fa76faf73b2c44eeb718dacd988d05c5c6970761a5c4ef94b776c"),
 )
+# The builder verifies the vendor .zst archives and additionally pins their
+# uncompressed tar streams so Python 3.11–3.13 need no third-party Zstandard module.
+_TAR = {
+    "unrar-7.3.2-1": "fa472f2cf847302f252f2f96737bcb792641b373bb2ae94f8dd0ee228299e796",
+    "libgcc-16.2.0-7": "f8069452b4b2a71f4d66784f321bc88f54af19171f7771ffe9f8b9e21f55451b",
+    "libstdc++-16.2.0-7": "1fd750fff57566028017bd9b5a9a5352bc24c342632308e25293ef2af93f5f9a",
+    "libwinpthread-14.0.0.r777.g38da246f8-2": "05c877b54c7fd69515cf0954f5445970c6f29970c5109f5d33d4991b1f5e4230",
+}
 _LIMIT = 12 << 20
 _RELEASE = "unrar-7.3.2-ucrt64-" + sha256(repr(_PACKAGES).encode()).hexdigest()[:10]
+_HERE = Path(__file__).resolve().parent
+ROOT = _HERE if (_HERE / "app.json").is_file() else _HERE.parent
+
+
+def offline_packages():
+    """Names and original MSYS2 SHA-256 hashes for the installer's offline directory."""
+    return {package + ".tar.zst": checksum for package, checksum, _, _ in _PACKAGES}
 
 
 @lru_cache(maxsize=4)
@@ -124,16 +139,36 @@ def _download(package):
                 raise
 
 
+def _read_package(package, checksum):
+    # Never mix local and remote packages. Standalone Sci repair still has its
+    # existing download path when no installer payload is present.
+    folder = ROOT / "offline"
+    if not os.path.lexists(folder):
+        if os.environ.get("ABLATE_OFFLINE_SETUP") == "1":
+            raise ValueError("Отсутствуют локальные компоненты UnRAR.")
+        return _download(package), checksum, "r:zst"
+    path = folder / (package + ".tar")
+    if os.path.lexists(path):
+        checksum, mode = _TAR[package], "r:"
+    else:
+        path = folder / (package + ".tar.zst")
+        mode = "r:zst"
+    if path.is_symlink() or not path.is_file() or path.resolve() != path:
+        raise ValueError(f"Восстановите файл установщика offline/{path.name}.")
+    with path.open("rb") as stream:
+        return stream.read(_LIMIT + 1), checksum, mode
+
+
 def _stage(dest):
     from io import BytesIO
     import tarfile
     for package, checksum, binary, digest in _PACKAGES:
-        blob = _download(package)
+        blob, checksum, mode = _read_package(package, checksum)
         if len(blob) > _LIMIT or sha256(blob).hexdigest() != checksum:
             raise ValueError(f"{package}: SHA-256")
-        with tarfile.open(fileobj=BytesIO(blob), mode="r:zst") as archive:
+        with tarfile.open(fileobj=BytesIO(blob), mode=mode) as archive:
             for entry in archive:
-                if not entry.isreg() or entry.size > _LIMIT:
+                if not entry.isreg() or not 0 <= entry.size <= _LIMIT:
                     continue
                 if entry.name == "ucrt64/bin/" + binary:
                     out = dest / binary

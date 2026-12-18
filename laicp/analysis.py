@@ -7,7 +7,7 @@ from math import isfinite
 from statistics import fmean, median, stdev
 
 from . import calibration as cal
-from . import masks, reduction
+from . import masks, reduction, blanks
 from .series import DEFAULT_DESPIKE_THRESHOLD, PERIODS, positive, require
 from .spectrum import spectrum
 
@@ -387,7 +387,7 @@ class Analysis:
         if item.get("unmarked"):
             return dict(spectrum([], [], None), error="Укажите интервалы фона и сигнала.")
         trace = self.trace(i)
-        cut = slice(None) if item.get("role") == "blank" else window(item["signal"])
+        cut = blanks.cut(item, trace) if item.get("role") == "blank" else window(item["signal"])
         if masks.has_mask(item, c):
             return dict(spectrum(trace["time"][cut], [], item["laser"]),
                         error="БПФ недоступно для окна с исключёнными отсчётами. Выберите непрерывный участок.")

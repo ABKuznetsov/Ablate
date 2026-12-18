@@ -11,6 +11,7 @@ from launcher.fast_start import sci_root
 from . import component_updates as releases, components, folders
 from .controls import button, frame, label, lay, row
 from .core_dialog import CoreDialog, _WORKER, restart_notice
+from .language import tr
 
 CACHE = sci_root() / "updates" / "ablate"
 
@@ -107,11 +108,12 @@ class LayerActions:
     def install_file(self, key, path, digest):
         pin = components.inspect(key, path, digest)
         info = ("Код Shell выполняется с правами вашей учётной записи. Выбирайте доверенные пакеты."
-                if key == "shell" else "Числовой рецепт будет установлен в выключенном состоянии.")
+                if key == "shell" else tr("После установки выберите разрешения.")
+                if key[7:] not in self.manager.center.inventory() else tr("Новые права останутся выключенными."))
         if _confirmed(self, f"Установить {path.name}?\n\nSHA-256\n{pin.sha256}\n\n{info}"):
             self.change(key, "install", path, digest)
 
-    def local(self, key):
+    def local(self, key, *, shell_only=False):
         selected, _ = QFileDialog.getOpenFileName(self, "Пакет Ablate", str(folders.last("plugins")),
                                                    "Python wheel (*.whl)")
         if not selected:
@@ -121,11 +123,17 @@ class LayerActions:
             path = Path(selected)
             if path.stat().st_size > components.MAX_BYTES:
                 raise ValueError("Размер пакета превышает 8 МиБ.")
-            self.install_file(key or components.plugin_key(path), path, sha256(path.read_bytes()).hexdigest())
+            key = key or components.plugin_key(path)
+            digest = sha256(path.read_bytes()).hexdigest()
+            if shell_only and "shell" not in components.recipe(key, path, digest):
+                raise ValueError(tr("Выберите пакет оболочки Ablate."))
+            self.install_file(key, path, digest)
         except Exception as exc:
             self.note.setText(str(exc))
 
     def change(self, key, op, path=None, digest=None):
+        previous = self.manager.center.inventory().get(key[7:]) if key.startswith("plugin:") else None
+
         def task():
             if key == "shell":
                 components.change(key, op, path, digest)
@@ -133,9 +141,12 @@ class LayerActions:
                 self.manager.change(key[7:], op, path, digest)
 
         def finish(_):
+            if key != "shell" and op != "remove":
+                self.after_install(key[7:], previous)
+                return
             version = self.refresh_layers(key[7:] or None)
             if key != "shell":
-                self.note.setText("Плагин удалён." if op == "remove" else "Пакет установлен. Проверьте разрешения.")
+                self.note.setText("Плагин удалён.")
             elif version:
                 self.note.setText("Сохраните проект и перезапустите Ablate для смены Shell.")
                 restart_notice(self, "Оболочка Ablate", version, installed=op == "install")

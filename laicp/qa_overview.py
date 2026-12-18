@@ -53,7 +53,8 @@ def overview(a, indices=None, record=None):
         role = "reference" if i in a.references else item.get("role", "sample")
         if role == "blank":
             for c, values in a.trace(i)["channels"].items():
-                add(i, c, role, "", "observed", fmean(values))
+                from .blanks import cut
+                add(i, c, role, "", "observed", fmean(values[cut(item, a.trace(i))]))
             continue
         name = material(a, i)
         internals = calibration.selected_internals(a, i)

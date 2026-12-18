@@ -1,5 +1,19 @@
 """Required analytes and calculation coverage."""
 EN = {
+    "Пропущено по фону": "Skipped at or below background",
+    "Нет аналитических сигналов выше фона": "No analyte signals above background",
+    "Исключить из расчёта": "Exclude from analysis",
+    "Вернуть в расчёт": "Include in analysis",
+    "Включено в расчёт": "Included in analysis",
+    "Исключено из расчёта": "Excluded from analysis",
+    "вне расчёта": "excluded from analysis",
+    "Правый щелчок по пробе открывает меню расчёта.": "Right-click a sample for analysis options.",
+    "Исключить пробу из расчёта": "Exclude sample from analysis",
+    "Вся проба будет исключена из расчёта серии. Отмена Ctrl+Z.": "Exclude the entire sample from series results. Undo with Ctrl+Z.",
+    "По умолчанию аналиты с сигналом на уровне фона или ниже пропускаются. "
+    "Каналы из единого списка или с заданными пределами остаются обязательными.":
+        "By default, analytes at or below background are skipped. "
+        "Channels in the required list or with method limits remain mandatory.",
     "Рассчитано частично": "Partially calculated",
     "Рассчитано с замечаниями": "Calculated with warnings",
     "Нет каналов аналитов": "No analyte channels",

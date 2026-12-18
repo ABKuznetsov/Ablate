@@ -1,6 +1,5 @@
 """Reference manager. Editing never mutates a certificate or a project snapshot."""
 from pathlib import Path
-import re
 
 from PySide6.QtCore import QIODevice, QSaveFile, QSignalBlocker, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -9,13 +8,14 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QHeade
 
 from .dialogs import Dialog
 from . import folders
-from .controls import button, combo, label, lay, row, table
+from .controls import button, combo, frame, label, lay, row, table
 from .notation import isotope, plain
+from .language import tr
 from .panels import split
 from .standard_editor import StandardEditor
-from .standard_import import normalize_key
+from .standard_library import catalogue_item, catalogue_query, preview_rows
 from .standard_library import CATALOGUES, Entry, GEOREM_URL, StandardLibrary, read_data, read_file
-from .standards import matched_key, pack, reference_id
+from .standards import pack, reference_id
 
 
 _LINKS = {
@@ -26,10 +26,6 @@ _LINKS = {
     "MPI-DING · природные составы стёкол": "https://doi.org/10.1029/2005GC001060",
     "IAG · каталог материалов и CRM": "https://www.geoanalyst.org/reference-material/",
 }
-
-
-def _compact(value):
-    return re.sub(r"[\W_]", "", value.casefold())
 
 
 def _is_user(entry):
@@ -50,33 +46,48 @@ def georem_rows(name, text):
 
 
 class LibraryDialog(Dialog):
-    def __init__(self, raw, channels, parent=None, *, choose=False, initial=None, library=None):
-        super().__init__(parent)
+    def __init__(self, raw, channels, parent=None, *, choose=False, initial=None, library=None, targets=()):
+        super().__init__(parent, layout_key="library.pick" if choose else None)
+        self.targets = list(targets)
+        self.editing = not choose
         self.setWindowTitle("Библиотека эталонов")
         available = self.screen().availableGeometry()
-        self.resize(min(1160, available.width()-30), min(700, available.height()-50))
+        self.resize(min(1020 if choose else 1160, available.width()-30), min(650 if choose else 700, available.height()-50))
         self.lib = library or StandardLibrary()
         self.choose = choose
         self.raw, self.channels = raw, list(dict.fromkeys(channels))
         self.current = self.selected_record = None
         self.snapshot = initial
         col = lay(self, 14, 10, True)
-        links = button("Источники ↗", lambda: None)
-        menu = QMenu(links)
+        self.manage = button("Управление", lambda: None)
+        menu = QMenu(self.manage)
+        self.manage.setMenu(menu)
+        self.new_action = menu.addAction("Новый эталон")
+        self.new_action.triggered.connect(self.new)
+        self.copy_action = menu.addAction("Редактировать копию…")
+        self.copy_action.triggered.connect(self.edit_copy)
+        self.copy_action.setVisible(choose)
+        menu.addSeparator()
+        self.load_button = button("Загрузить", lambda: None)
+        sources = QMenu(self.load_button)
+        self.load_button.setMenu(sources)
+        self.file_action = sources.addAction("Из файла…")
+        self.file_action.triggered.connect(self.browse)
+        sources.addSeparator()
+        sources.addAction("GeoReM…").triggered.connect(self.georem_online)
+        sources.addAction("NIST…").triggered.connect(self.nist)
+        self.export_button = menu.addAction("Экспорт JSON…")
+        self.export_button.triggered.connect(self.export_json)
+        links = menu.addMenu("Источники ↗")
         for title, url in _LINKS.items():
-            menu.addAction(title).triggered.connect(lambda _, u=url: QDesktopServices.openUrl(QUrl(u)))
-        links.setMenu(menu)
-        self.export_button = button("Экспорт JSON…", self.export_json)
-        self.new_button = button("Новый эталон", self.new, symbol="plus")
-        col.addWidget(row(label("Библиотека эталонов", "sampleTitle", True), None,
-                          self.new_button,
-                          button("Импорт…", self.browse, symbol="upload"),
-                          button("GeoReM…", self.georem_online, hint="Открыть каталог GeoReM и скачанные эталоны"),
-                          button("NIST…", self.nist),
-                          links, self.export_button))
-        left = QWidget()
-        left.setMinimumWidth(175)
-        l = lay(left, vertical=True)
+            links.addAction(title).triggered.connect(lambda _, u=url: QDesktopServices.openUrl(QUrl(u)))
+        if not choose:
+            self.new_action.setVisible(False)
+            self.new_button = button("Новый эталон", self.new, symbol="plus")
+            col.addWidget(row(label("Библиотека эталонов", "sampleTitle"), None, self.new_button, self.manage))
+        left = frame("calibrationPane")
+        left.setMinimumWidth(220)
+        l = lay(left, 10, 8, True)
         self.search = QLineEdit(placeholderText="Поиск по названию, источнику или составу")
         self.search.setClearButtonEnabled(True)
         self.exact_isotope = QCheckBox("Только изотоп")
@@ -90,10 +101,14 @@ class LibraryDialog(Dialog):
         self.coverage.setVisible(bool(self.channels))
         for box in (self.filter, self.coverage):
             box.setSizeAdjustPolicy(box.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        l.addWidget(row(self.search, self.exact_isotope))
+        self.search.setToolTip(self.search.placeholderText())
+        self.search.setPlaceholderText("Материал или изотоп")
+        l.addWidget(row(self.search, self.load_button))
+        l.addWidget(self.exact_isotope)
         l.addWidget(row(self.filter, self.coverage))
-        self.list = table(["Материал", "Источник", "Элементов", "Каналы"], "reference-library",
-                          (143, 105, 78, 70), (0, 1))
+        self.list = table(["Материал", "Источник", "Элементов", "Каналы"],
+                          "library.chooser" if choose else "reference-library", (150, 112, 78, 78), (0, 1))
+        self.list.setColumnHidden(2, choose and bool(self.channels))
         self.list.horizontalHeaderItem(2).setToolTip("Число разных элементов в составе")
         self.list.horizontalHeaderItem(3).setToolTip("Каналы серии с указанным содержанием")
         self.list.setColumnHidden(3, not self.channels)
@@ -102,17 +117,49 @@ class LibraryDialog(Dialog):
         l.addWidget(self.list, 1)
         self.count = label("", "sub", True)
         l.addWidget(self.count)
+        right = frame("calibrationPane")
+        body = lay(right, 10, 8, True)
+        self.preview = QWidget()
+        preview = lay(self.preview, spacing=8, vertical=True)
+        self.name = label("", "sampleTitle", True)
+        self.source = label("", "sub", True)
+        for field in (self.name, self.source):
+            field.setProperty("keepText", True)
+        self.measured = QCheckBox("Только каналы серии")
+        self.measured.setChecked(bool(self.channels))
+        self.measured.setVisible(bool(self.channels))
+        self.measured.toggled.connect(self.show_preview)
+        preview.addWidget(row(self.name, None, self.measured))
+        preview.addWidget(self.source)
+        self.values = table(["Канал", "В эталоне", "ppm", "Неопределённость", "Статус"],
+                            "library.values", (66, 83, 87, 136, 108), (2, 4))
+        self.values.setProperty("translateStatusColumns", [4])
+        self.values.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.values.horizontalHeaderItem(1).setToolTip("Если указан изотоп, его значение имеет приоритет")
+        self.values.horizontalHeaderItem(3).setToolTip("Исходное значение без пересчёта единиц")
+        preview.addWidget(self.values, 1)
+        body.addWidget(self.preview, 1)
         self.editor = StandardEditor()
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(self.editor)
-        scroll.setMinimumWidth(280)
-        col.addWidget(split("library.main", [left, scroll], [434, 669], stretch=1), 1)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setWidget(self.editor)
+        self.scroll.setMinimumWidth(280)
+        body.addWidget(self.scroll, 1)
+        panes = split("library.pick" if choose else "library.main", [left, right],
+                      [390, 590] if choose else [434, 669], stretch=1)
+        panes.setHandleWidth(12)
+        col.addWidget(panes, 1)
         self.note = label("", "sub", True)
-        self.use = button("Назначить спектрам", self.assign, "primary")
-        self.use.setVisible(choose)
-        self.save_button = button("Сохранить как свой…", self.save_copy, "" if choose else "primary")
-        footer = row(self.note, self.save_button, button("Закрыть", self.reject), self.use)
+        self.use = button("Назначить спектрам" if self.targets else "Выбрать материал", self.assign, "primary")
+        self.save_button = button("Сохранить как свой…", self.save_copy, "primary")
+        self.back = button("К выбору", self.return_to_list)
+        close = button("Закрыть", self.reject)
+        footer = row(self.note, self.manage, self.back, close, self.use, self.save_button) if choose else row(
+            self.note, close, self.save_button)
+        if not choose:
+            self.back.setParent(self)
+            self.use.setParent(self)
+        self.set_editing(not choose)
         footer.layout().setStretch(0, 1)
         col.addWidget(footer)
         self.search.textChanged.connect(self.filter_entries)
@@ -120,6 +167,7 @@ class LibraryDialog(Dialog):
         self.filter.currentIndexChanged.connect(self.filter_entries)
         self.coverage.currentIndexChanged.connect(self.filter_entries)
         self.list.currentCellChanged.connect(self.change_entry)
+        self.list.cellDoubleClicked.connect(lambda r, _: self.assign() if choose and not self.editing and r == self.current else None)
         self.editor.edited.connect(self.status)
         self.reload(reference_id(initial) if initial else None)
 
@@ -134,37 +182,15 @@ class LibraryDialog(Dialog):
             self.exact_isotope.setChecked(False)
             self.search.clear()
             self.list.setRowCount(len(self.entries))
-            row_index = 0
+            row_index = 0 if self.entries else None
             self.index = []
             for i, entry in enumerate(self.entries):
                 rec = entry.record
                 src = rec["source"]
-                geo = "georem" in src.casefold()
-                tags = {entry.kind, ""}
+                kind, missing, item = catalogue_item(entry, self.channels)
+                self.index.append(item)
                 user = _is_user(entry)
-                if user:
-                    tags.add("user")
-                    kind = "USER · проект" if entry.kind == "snapshot" else f"USER · v{entry.version}"
-                else:
-                    kind = {"imported": "Импорт", "project": "Iolite", "iolite": "Iolite",
-                            "nist": "NIST", "snapshot": "Из проекта", **CATALOGUES}[entry.kind]
-                    if geo and entry.kind in ("project", "iolite", "imported") and not rec.get("based_on"):
-                        kind = "GeoReM"
-                    if entry.kind == "imported":
-                        kind += f" · v{entry.version}"
-                if geo:
-                    tags.add("geo")
-                if entry.kind == "project":
-                    tags.add("iolite")
-                keys = set(rec["values"])
-                elements = {key.rstrip("0123456789") for key in keys}
-                name = _compact(rec["name"])
-                # The instrument labels the same material “NIST 610” rather than “NIST SRM 610”.
-                alias = re.sub(r"nistsrm(?=[0-9])", "nist", name)
-                text = " ".join((name, alias, _compact(src), _compact(plain(rec["matrix"])), _compact(kind)))
-                missing = [c for c in self.channels if not matched_key(keys, c)]
-                count = len(self.channels) - len(missing)
-                self.index.append((text, tags, keys, elements, count))
+                elements, count = item[-2:]
                 for j, text in enumerate((rec["name"], kind, str(len(elements)), f"{count}/{len(self.channels)}")):
                     cell = QTableWidgetItem(text)
                     if user and j == 1:
@@ -183,47 +209,105 @@ class LibraryDialog(Dialog):
                     self.list.setItem(i, j, cell)
                 if uid and entry.uid == uid:
                     row_index = i
-            self.list.setCurrentCell(row_index, 0)
+            self.list.setCurrentCell(row_index if row_index is not None else -1, 0)
+        self.set_editing(not self.choose)
         self.load_entry(row_index)
         self.filter_entries()
 
     def filter_entries(self):
-        search = self.search.text().strip()
-        q, kind = _compact(search), self.filter.currentData()
-        key = normalize_key(search)
-        if not key and search.islower():
-            key = normalize_key(re.sub("[a-z]+", lambda m: m[0].capitalize(), search))
-        mass = bool(key and key[-1].isdigit())
+        mass, accepts = catalogue_query(self.search.text(), self.filter.currentData(),
+                                         self.coverage.currentData(), len(self.channels), self.exact_isotope.isChecked())
         self.exact_isotope.setEnabled(mass)
-        exact = mass and self.exact_isotope.isChecked()
-        coverage = self.coverage.currentData()
-        total = len(self.channels)
-        matrix = _compact(plain(search))
+        self.exact_isotope.setVisible(mass)
         n = 0
-        for i, (text, tags, keys, elements, count) in enumerate(self.index):
-            # A request for ⁵⁷Fe may use Fe, never a different mass or a number in a material name.
-            if mass:
-                match = key in keys if exact else bool(matched_key(keys, key))
-            elif key:
-                match = key in elements
-            else:
-                match = q in text or matrix in text
-            covered = (not coverage or coverage == "all" and count == total or coverage == "any" and count > 0
-                       or coverage == "partial" and 0 < count < total or coverage == "none" and count == 0)
-            visible = kind in tags and match and covered
+        for i, item in enumerate(self.index):
+            visible = accepts(item)
             self.list.setRowHidden(i, not visible)
             n += visible
         self.count.setText(f"Показано {n} из {len(self.index)}")
         if n and self.current is not None and self.list.isRowHidden(self.current) and not self.editor.dirty:
             self.list.setCurrentCell(next(i for i in range(len(self.entries)) if not self.list.isRowHidden(i)), 0)
+        if not self.editing and (not n or self.values.rowCount() == 0):
+            self.show_preview()
         self.status()
+
+    def set_editing(self, editing):
+        self.editing = editing
+        self.preview.setVisible(not editing)
+        self.scroll.setVisible(editing)
+        self.save_button.setVisible(editing)
+        self.use.setVisible(not editing)
+        self.back.setVisible(self.choose and editing)
+        self.copy_action.setVisible(not editing)
+
+    def edit_copy(self):
+        if self.current is not None and not self.list.isRowHidden(self.current):
+            self.set_editing(True)
+            self.load_entry(self.current)
+
+    def return_to_list(self):
+        if not self.discard():
+            return
+        i = self.current
+        if i is None or self.list.isRowHidden(i):
+            i = next((r for r in range(len(self.entries)) if not self.list.isRowHidden(r)), None)
+            if i is None and self.entries:
+                self.reload()
+                return
+        with QSignalBlocker(self.list):
+            self.list.setCurrentCell(-1 if i is None else i, 0)
+        self.set_editing(False)
+        self.load_entry(i)
+
+    def show_preview(self):
+        self.values.setRowCount(0)
+        if self.current is None or self.list.isRowHidden(self.current):
+            self.name.setText(tr("Нет совпадений"))
+            self.name.setToolTip("")
+            self.source.clear()
+            self.source.setToolTip("")
+            return
+        doc = self.entries[self.current].record
+        self.name.setText(doc["name"])
+        self.name.setToolTip(doc["name"])
+        details = list(filter(None, (plain(doc["matrix"]), doc["source"], doc["origin"], doc["notes"])))
+        self.source.setToolTip("\n".join(details))
+        caption = "  ·  ".join(" ".join(s.split()) for s in details[:2])
+        self.source.setText(caption if len(caption) <= 120 else caption[:119] + "…")
+        self.source.setVisible(bool(caption))
+        channels = self.channels if self.measured.isChecked() else []
+        self.values.setColumnHidden(0, not channels)
+        rows = list(preview_rows(doc, channels))
+        self.values.setRowCount(len(rows))
+        for r, (values, origin) in enumerate(rows):
+            for col, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                item.setToolTip(tr("Нет значений") if values[1] == "—" else
+                                "\n".join(filter(None, (value, origin))))
+                self.values.setItem(r, col, item)
+        self.values.scrollToTop()
 
     def status(self):
         dirty = self.editor.dirty
         valid = self.current is not None and not self.list.isRowHidden(self.current)
-        self.use.setEnabled(valid and not dirty)
+        matched = valid and (not self.channels or self.index[self.current][-1] > 0)
+        self.use.setEnabled(matched and not dirty and not self.editing)
         self.export_button.setEnabled(valid and not dirty)
+        self.copy_action.setEnabled(valid)
         self.save_button.setText("Сохранить эталон" if self.current is None else "Сохранить как свой…")
+        if not self.editing:
+            if not valid:
+                self.note.setText(tr("Нет совпадений"))
+            elif not matched:
+                self.note.setText(tr("Нет совпадающих каналов"))
+            elif self.targets:
+                self.note.setText(tr("Выбрано спектров") + f" · {len(self.targets)}")
+            else:
+                self.note.clear()
+            self.note.setToolTip("\n".join(self.targets))
+            return
+        self.note.setToolTip("")
         self.note.setText("Новый эталон будет сохранён в «Мои эталоны · USER»." if self.current is None else
                           "Сохраните изменения как свой эталон." if dirty else
                           "Выберите карточку в списке." if self.current is not None and not valid else
@@ -241,7 +325,12 @@ class LibraryDialog(Dialog):
 
     def load_entry(self, i):
         self.current = i
-        self.editor.set_record(self.entries[i].record if i is not None else {}, self.channels)
+        if self.editing:
+            self.editor.set_record(self.entries[i].record if i is not None else {}, self.channels)
+        else:
+            if self.editor.dirty:
+                self.editor.set_record({}, [])
+            self.show_preview()
         self.status()
 
     def change_entry(self, i, *_):
@@ -257,6 +346,7 @@ class LibraryDialog(Dialog):
             with QSignalBlocker(self.list):
                 self.list.clearSelection()
                 self.list.setCurrentCell(-1, -1)
+            self.set_editing(True)
             self.load_entry(None)
             self.editor.name.setFocus()
 
@@ -298,6 +388,8 @@ class LibraryDialog(Dialog):
             self.accept()
 
     def import_records(self, docs):
+        if not docs:
+            raise ValueError(tr("В файле нет эталонов."))
         if not self.discard():
             return
         summary = "\n".join(f"{r['name']}  ·  {len(r['values'])} знач." for r in docs[:8])

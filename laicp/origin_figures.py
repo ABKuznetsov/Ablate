@@ -1,12 +1,21 @@
 """Headless publication graphics from the exact worksheet arrays sent to Origin."""
 
-from itertools import batched
 from math import isfinite
 import re
 from xml.sax.saxutils import escape
 
 from .figure import _FONT_FAMILY, _PT, _isotope, _label, _measure, _text, _tick, _wrap, figure
 from .series import require
+
+try:
+    from itertools import batched
+except ImportError:  # Python 3.11
+    from itertools import islice
+
+    def batched(values, count):
+        iterator = iter(values)
+        while batch := tuple(islice(iterator, count)):
+            yield batch
 
 
 FORMATS = ("svg",)

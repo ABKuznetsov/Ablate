@@ -37,7 +37,7 @@ def channel_tip(c, data):
     """Keep warnings tied to the applied channel, including estimates below zero."""
     status = data.get("status") or data.get("background_warning")
     if "bg" not in data:
-        return isotope(c) + " · " + tr("Для холостой пробы используется вся запись.")
+        return isotope(c) + " · " + tr("Холостая проба") + f" · N = {data.get('n', '—')}"
     if data["bg"] is None:
         return isotope(c) + " · " + tr(status or "Без вычитания фона")
     method = data.get("local_background")

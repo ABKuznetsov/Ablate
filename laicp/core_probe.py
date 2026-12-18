@@ -23,8 +23,8 @@ def main():
     from laicp.composition import layout_plan
     from laicp.history import History
     from laicp.session import Session
-    from laicp.window import Workbench  # Check the GUI import without starting Qt.
-    if not application or not Workbench or not layout_plan():
+    from laicp.tk_shell import Desktop  # Base installation has no Qt dependency.
+    if not application or not Desktop or not layout_plan():
         raise ValueError("Не удалось собрать интерфейс.")
     session = Session()
     session.load(sys.stdin.buffer.read())
