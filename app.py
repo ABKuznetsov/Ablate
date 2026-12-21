@@ -1,4 +1,4 @@
-"""Ablate. Standard-library Tk by default, Qt through a verified optional shell pack."""
+"""Ablate. First launch offers Qt through a verified plugin. Tk works offline."""
 import os
 import sys
 import traceback

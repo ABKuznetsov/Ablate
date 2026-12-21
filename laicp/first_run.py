@@ -106,6 +106,12 @@ def choose(manager, previous, offered):
     new = set() if first else offered - previous
     options = choices(manager, offered)
     current = shell_plugins.selected()
+    # Selecting the suggested desktop still goes through enable() on confirmation.
+    # Tk stays available for Skip, offline use and failed Qt preparation.
+    initial = current
+    if (first and current == "tk" and "shell-qt" in adapters
+            and not (shell_plugins._profile() / "shell.json").exists()):
+        initial = "shell-qt"
     label(tr("Интерфейс", "Interface"), font=("Segoe UI", 10, "bold"))
     desktops = ["tk", *adapters]
     labels = ["Ablate · Tk"]
@@ -121,7 +127,7 @@ def choose(manager, previous, offered):
         labels.append(manager.host.details[current]["title"])
     desktop = ttk.Combobox(panel, values=labels, state="readonly", height=8)
     desktop.pack(fill="x", pady=3)
-    desktop.current(desktops.index(current))
+    desktop.current(desktops.index(initial))
     controls.append(desktop)
     info = ttk.Label(panel, wraplength=500, foreground="#515461")
     info.pack(anchor="w", pady=4)
