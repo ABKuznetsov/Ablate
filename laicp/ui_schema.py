@@ -26,6 +26,7 @@ _ACTIONS = (
     _action("open", "Открыть проект…", "Open project…", "folder", "Ctrl+O", short=("Открыть", "Open"), when="always"),
     _action("save", "Сохранить", "Save", "save", "Ctrl+S", when="always"),
     _action("save_as", "Сохранить как…", "Save as…", "save", "Ctrl+Shift+S", when="always"),
+    _action("optimize_project", "Оптимизировать проект…", "Optimize project…"),
     _action("import", "Импортировать измерения…", "Import measurements…", "upload", "Ctrl+I",
             short=("Импорт", "Import"), primary=True, when="always"),
     _action("import_iolite", "Импорт Iolite · RAR, ZIP, PXP…", "Import Iolite · RAR, ZIP, PXP…", when="always"),
@@ -86,7 +87,7 @@ TOOLBAR = (
 )
 REVIEW = ["overview", "protocol", "quality"]
 MENUS = (
-    ("file", "Файл", "File", ["new", "open", "save", "save_as", "import", "import_iolite", "settings", "exit"]),
+    ("file", "Файл", "File", ["new", "open", "save", "save_as", "optimize_project", "import", "import_iolite", "settings", "exit"]),
     ("process", "Обработка", "Processing",
      ["undo", "redo", "measurement", "processing", "protocol", "quality", "overview", "history",
       "comparison", "profile", "fft", "drift", "integrate_series", "standards_read", "calibration",

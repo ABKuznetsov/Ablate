@@ -249,7 +249,10 @@ class Gallery(QWidget):
         key = (a, c, mode, scale, indices, w.unit)
         if self._key != key:
             try:
-                traces = None if mode == "raw" else a.series_signals(mode, 0, 0)["traces"]
+                traces = None
+                if mode != "raw":
+                    traces = (a.layers.signal_rows(a, indices, c, mode) if a.layers is not None
+                              else a.series_signals(mode, 0, 0)["traces"])
                 unit = "CPS"
                 if mode == "ppm":
                     unit = units.title(w.unit)

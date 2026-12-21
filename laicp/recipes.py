@@ -134,12 +134,17 @@ def _guide(recipe):
     return _PassiveDocument(recipe)
 
 
+# Passive packs may request a host-provided backend only by its bound ID.
+# This table is also shipped in the offline recipe validator.
+FIXED_SHELLS = {"qt": "shell-qt"}
+
+
 def _shell(recipe):
     """A shell pack describes a workspace. The host owns the adapter and commands."""
     _fields(recipe, "title", "description", "shell")
     _validate_title(recipe)
     spec = recipe["shell"]
-    if spec == {"backend": "qt"}:
+    if any(spec == {"backend": k} for k in FIXED_SHELLS):
         # A fixed capability of the host, with no executable or configurable fields.
         return _PassiveDocument(recipe)
     _fields(spec, "backend", "layout", "start", "log_y", "accent")
@@ -156,10 +161,11 @@ def _shell(recipe):
 
 def validate_shell_id(identifier, document):
     """Bind the passive shell declaration to its externally verified package name."""
-    if "shell" in document and identifier in ("tk", "qt"):
+    if "shell" in document and identifier in ("tk", *FIXED_SHELLS):
         raise ValueError(f"Идентификатор {identifier} зарезервирован для приложения.")
-    if (identifier == "shell-qt") != (document.get("shell") == {"backend": "qt"}):
-        raise ValueError("Для оболочки Qt допустим только пакет shell-qt.")
+    for backend, package in FIXED_SHELLS.items():
+        if (identifier == package) != (document.get("shell") == {"backend": backend}):
+            raise ValueError(f"Для оболочки {backend.title()} допустим только пакет {package}.")
 
 
 def _periodic(recipe):

@@ -58,7 +58,7 @@ def _load(args):
     if len(paths) == 1 and paths[0].suffix.lower() in (".acf", ".ablate"):
         if args.kind != "auto":
             raise ValueError("--kind задаёт тип при импорте. В проекте типы уже сохранены.")
-        session.load(paths[0].read_bytes())
+        session.load_path(paths[0])
     elif len(paths) == 1 and paths[0].suffix.lower() in (".pxp", ".rar", ".zip"):
         session.import_iolite(paths[0], args.kind, args.laser, args.speed, auto_mark=not view_only)
     else:
@@ -186,6 +186,21 @@ def _portable_view(session, index, args):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--record"]:
+        from .acquisition import capture
+        parser = argparse.ArgumentParser(description="Сохранить поток JSON Lines из stdin в новый проект.")
+        parser.add_argument("--record", type=Path, required=True, help="Каталог журнала измерения.")
+        parser.add_argument("--step", type=float, required=True, help="Шаг времени в секундах.")
+        parser.add_argument("--name", required=True, help="Имя измерения.")
+        parser.add_argument("--resume", action="store_true", help="Продолжить открытую ранее запись.")
+        parser.add_argument("--project", type=Path, required=True, help="Путь к новому файлу .acf.")
+        args = parser.parse_args(argv)
+        try:
+            capture(sys.stdin, args.record, args.project, step=args.step, name=args.name, resume=args.resume)
+        except (OSError, ValueError, TypeError, RuntimeError) as error:
+            parser.error(str(error))
+        return 0
     parser = _parser()
     args = parser.parse_args(argv)
     try:

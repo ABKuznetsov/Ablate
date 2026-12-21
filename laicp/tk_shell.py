@@ -23,7 +23,10 @@ def _write(path, data):
     temp = Path(file.name)
     try:
         with file:
-            file.write(data)
+            if callable(data):
+                data(file)
+            else:
+                file.write(data)
         temp.replace(path)
     finally:
         temp.unlink(missing_ok=True)
@@ -229,7 +232,7 @@ class Desktop(ChartTools):
                     return False
             if len(paths) == 1 and paths[0].suffix.lower() == ".acf":
                 project = paths[0]
-                incoming.load(project.read_bytes())
+                incoming.load_path(project)
             elif len(paths) == 1 and paths[0].suffix.lower() in (".pxp", ".rar", ".zip"):
                 incoming.import_iolite(paths[0], auto_mark=False, gases=gases)
             elif paths:
@@ -272,13 +275,27 @@ class Desktop(ChartTools):
             path = self.target(".acf") if copy or not self.path else self.path
             if not path:
                 return False
-            _write(path, self.session.export("save", 0, ""))
+            self.session.save_project(path, _write)
         except (ValueError, OSError) as exc:
             return self.error(exc)
         self.path, self.saved = path, self.session.history.revision
         self.title()
         self.status.set(str(path))
         return True
+
+    def optimize_project(self):
+        title = self.text("Оптимизация проекта", "Optimize project")
+        prompt = self.text("Сохранить изменения и удалить устаревший кэш графиков и результатов? "
+                           "Все измерения и история правок сохранятся.",
+                           "Save changes and remove obsolete plot and result caches? All measurements and edit history will remain.")
+        if not messagebox.askokcancel(title, prompt, parent=self.root) or not self.save():
+            return
+        try:
+            before, after = self.session.optimize_project()
+        except (ValueError, OSError) as exc:
+            return self.error(exc)
+        unit = self.text("МиБ", "MiB")
+        messagebox.showinfo(title, f"{before/1048576:.2f} → {after/1048576:.2f} {unit}", parent=self.root)
 
     def export(self, op):
         try:

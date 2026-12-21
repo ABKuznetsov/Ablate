@@ -1,5 +1,5 @@
 """Batch proposals for signal windows and masks. Nothing is adopted during preview."""
-from concurrent.futures import ThreadPoolExecutor
+from scientific_display.workload import Worker
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (QAbstractItemView, QGridLayout, QLineEdit,
@@ -13,7 +13,7 @@ from .panels import split
 from .style import isotope
 
 
-_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ablate-refine")
+_WORKER = Worker("batch")
 _MODES = {"stable": "Самый устойчивый участок", "threshold": "Порог по исходным CPS",
           "ratio": "Устойчивость отношения", "events": "Подозрение на включение"}
 _HINTS = {

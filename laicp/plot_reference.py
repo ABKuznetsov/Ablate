@@ -40,7 +40,8 @@ def reference(a, index, sources, channel, mode="raw", periods=0, smooth=0):
             return None
     batch = None
     if len(source_ids) > 1 and (mode != "raw" or smooth or periods):
-        batch = a.series_signals(mode, smooth, periods)["traces"]
+        batch = (a.layers.signal_rows(a, source_ids, channel, mode, smooth, periods)
+                 if getattr(a, "layers", None) is not None else a.series_signals(mode, smooth, periods)["traces"])
     from .calibration import primary
     for j in source_ids:
         item, trace = a.items[j], a.trace(j)

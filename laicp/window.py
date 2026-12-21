@@ -68,7 +68,21 @@ def save_file(path, data):
     file = QSaveFile(str(path))
     if not file.open(QIODevice.OpenModeFlag.WriteOnly):
         raise OSError(file.errorString())
-    if file.write(data) != len(data) or not file.commit():
+    if callable(data):
+        class Writer:
+            def write(self, block):
+                if file.write(block) != len(block):
+                    raise OSError(file.errorString())
+                return len(block)
+
+            def flush(self):
+                if not file.flush():
+                    raise OSError(file.errorString())
+
+        data(Writer())
+    elif file.write(data) != len(data):
+        raise OSError(file.errorString())
+    if not file.commit():
         raise OSError(file.errorString())
 
 
@@ -491,7 +505,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.plot.measurementSelected.connect(self.select_segment)
         tools = {"all_backgrounds": self.all_backgrounds, "heatmap": self.heatmap,
                  "separate": self.separate, "log_y": self.log}
-        for key, action in (("zoom_out", lambda: self.plot.zoom(0.67)), ("zoom_in", lambda: self.plot.zoom(1.5)),
+        for key, action in (("zoom_out", lambda: self.plot.zoom(0.67, smooth=True)), ("zoom_in", lambda: self.plot.zoom(1.5, smooth=True)),
                             ("fit", self.plot.reset_zoom)):
             tools[key] = button("", action, "tiny", icon_name(key), caption(key))
         self.graph_tools = row(*ordered("tools", tools), spacing=2)
@@ -2315,7 +2329,10 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         try:
             periods = self.item.get("periods", 0) if self.a.items else 0
             options = dict(result_label=self.result_label(), unit=self.unit) if numerical else {}
-            save_file(path, self.session.export(op, self.index, self.channel, periods, **options))
+            if op == "save":
+                self.session.save_project(path, save_file)
+            else:
+                save_file(path, self.session.export(op, self.index, self.channel, periods, **options))
         except (ValueError, OSError) as exc:
             self.error(exc)
             return False
@@ -2331,6 +2348,25 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
     def save(self, choose=False):
         legacy = self.path and self.path.suffix.casefold() == ".ablate"
         return self.export("save", None if choose or legacy else self.path)
+
+    def optimize_project(self):
+        en = self.ui_language == "en"
+        title = "Optimize project" if en else "Оптимизация проекта"
+        prompt = ("Save changes and remove obsolete plot and result caches? All measurements and edit history will remain."
+                  if en else "Сохранить изменения и удалить устаревший кэш графиков и результатов? "
+                  "Все измерения и история правок сохранятся.")
+        buttons = QMessageBox.StandardButton
+        if QMessageBox.question(self, title, prompt, buttons.Yes | buttons.Cancel, buttons.Cancel) != buttons.Yes:
+            return
+        if not self.save():
+            return
+        try:
+            before, after = self.session.optimize_project()
+        except (OSError, ValueError) as exc:
+            self.error(exc)
+            return
+        unit = "MiB" if en else "МиБ"
+        QMessageBox.information(self, title, f"{before/1048576:.2f} → {after/1048576:.2f} {unit}")
 
     def save_plot(self):
         stem = re.sub(r'[\\/:*?"<>|]', "-", self.item["name"])
@@ -2520,7 +2556,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             incoming = Session()
             project = len(paths) == 1 and paths[0].suffix.casefold() in (".acf", ".ablate")
             if project:
-                incoming.load(paths[0].read_bytes())
+                incoming.load_path(paths[0])
             elif any(p.suffix.casefold() in (".pxp", ".rar", ".zip") for p in paths):
                 if len(paths) != 1:
                     raise ValueError("Открывайте один архив или проект Iolite за раз.")

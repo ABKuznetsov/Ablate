@@ -1,5 +1,5 @@
 """Independent, read-only plots with an editable selection of measurements per plot."""
-from concurrent.futures import ThreadPoolExecutor
+from scientific_display.workload import Worker
 from copy import copy
 from math import ceil
 
@@ -20,7 +20,7 @@ from .shell import KINDS, PERIODS, ROLES, SIGNAL_STAGES, Shell
 from .style import PALETTE, isotope
 
 
-_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ablate-compare")
+_WORKER = Worker("foreground")
 
 
 def _swatch(color):

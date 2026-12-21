@@ -43,7 +43,15 @@ def _iolite(payload, params):
     return encode(dict(raw=raw, settings=settings))
 
 
-def calculate(payload: bytes, params: dict) -> bytes:
+def measurement_result(a, i):
+    if a.items[i].get("role") == "blank":
+        from .blanks import inspect
+        return {k: dict(n=n, mean=m, sd=sd, two_se=se, rsd=rsd)
+                for k, n, m, sd, se, rsd in inspect(a, i)[1]}
+    return a.results(i)
+
+
+def calculate(payload: bytes, params: dict, *, analysis=None) -> bytes:
     """One explicit, stateless protocol. Use application-owned input and output formats."""
     op = params["op"]
     if op in ("standards_read", "standard_copy", "standard_match"):
@@ -82,7 +90,7 @@ def calculate(payload: bytes, params: dict) -> bytes:
     if op == "local_background_preview":
         from .analysis import raw_stats
         return encode(raw_stats(json.loads(payload), params["item"]))
-    a = Analysis(json.loads(payload), params["settings"])
+    a = analysis if analysis is not None else Analysis(json.loads(payload), params["settings"])
     if op == "comparison_standard":
         from .comparison_standard import calculate as characterise
         return encode(characterise(a, params["selected"]))
@@ -116,17 +124,11 @@ def calculate(payload: bytes, params: dict) -> bytes:
     if op == "analytics":
         from .analytics import report
         return encode(report(a, i, params["mode"], params["options"]))
-    def results(j):
-        if a.items[j].get("role") == "blank":
-            from .blanks import inspect
-            return {k: dict(n=n, mean=m, sd=sd, two_se=se, rsd=rsd)
-                    for k, n, m, sd, se, rsd in inspect(a, j)[1]}
-        return a.results(j)
 
     if op == "results":
-        return encode(results(i))
+        return encode(measurement_result(a, i))
     if op == "series_results":
-        return encode([results(j) for j in range(len(a.items))])
+        return encode([measurement_result(a, j) for j in range(len(a.items))])
     if op == "trends":
         if params.get("all_backgrounds"):
             def fit(j, k):
@@ -134,15 +136,16 @@ def calculate(payload: bytes, params: dict) -> bytes:
                 if a.items[j].get("role") != "blank":
                     bg["local_level"] = a.local_stats(j)[k]["bg"]
                 return bg
-            return encode([{} if item.get("unmarked") else {k: fit(j, k) for k in a.trace(j)["channels"]}
-                           for j, item in enumerate(a.items)])
+            indices = params.get("indices", range(len(a.items)))
+            return encode([{} if a.items[j].get("unmarked") else {k: fit(j, k) for k in a.trace(j)["channels"]}
+                           for j in indices])
         if a.items[i].get("unmarked"):
             return encode({})
         return encode({k: local_trends(a, i, k) for k in a.trace(i)["channels"]})
     if op == "drift":
         report = a.drift.report()
         if params.get("include_results"):
-            report["results"] = [results(j) for j in range(len(a.items))]
+            report["results"] = [measurement_result(a, j) for j in range(len(a.items))]
         return encode(report)
     if op == "drift_detail":
         return encode(a.drift.detail(i, c))
@@ -151,7 +154,7 @@ def calculate(payload: bytes, params: dict) -> bytes:
     if op == "full_signal":
         return encode(a.full_signal(i, periods, params.get("smooth", 0)))
     if op == "series_signals":
-        return encode(a.series_signals(params["kind"], params.get("smooth", 0), periods))
+        return encode(a.series_signals(params["kind"], params.get("smooth", 0), periods, indices=params.get("indices")))
     if op == "validate_profiles":
         for j in params["targets"]:
             a.profile(j, periods)

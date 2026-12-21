@@ -1,5 +1,5 @@
 """Explore analytical results without changing the displayed series or reordering the project."""
-from concurrent.futures import ThreadPoolExecutor
+from scientific_display.workload import Worker
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QPen, QShortcut
@@ -16,7 +16,7 @@ from .standards import matched_key
 
 _MODES = {"matrix": "Матрица качества", "channel": "Аналит по серии",
           "calculation": "Показать расчёт", "history": "История обработки"}
-_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ablate-inspection")
+_WORKER = Worker("foreground")
 _MARKS = {"ok": "✓", "warning": "!", "error": "×", "assigned": "◆", "skip": "—"}
 _FILL = {"ok": "#d8efe8", "warning": "#ffe5af", "error": "#facbd2", "assigned": "#e5d7fa", "skip": "#e2e5eb"}
 

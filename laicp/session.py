@@ -6,9 +6,11 @@ from pathlib import Path
 from . import auto_spikes, blanks
 from .analysis import Analysis, sparkline
 from .adapter import (CoreAnalysis, automatic, automatic_many, export_options,
-                      inspect_intervals, read_iolite, read_trace)
+                      inspect_intervals, read_iolite, read_traces)
 from .archive import read_archive
 from .history import History
+from .project_layers import ProjectLayers
+from .project_store import restore
 from .masks import validate_masks
 from .series import demo_project, empty_project, new_project, require, set_intervals, validate, validate_raw
 
@@ -40,17 +42,54 @@ class Session:
     def demo(cls):
         return cls(demo_project())
 
-    def open(self, history: History) -> None:
-        raw = history.raw
-        analysis = _analyze(raw, history.settings, raw_bytes=history.raw_bytes, check_raw=True)
-        plots = [sparkline(tr) for tr in raw["traces"]]
+    def open(self, history: History, *, source=None) -> None:
+        raw = history.columns.raw if history.columns else history.raw
+        analysis = _analyze(raw, history.settings, raw_bytes=history.acquisition, check_raw=True)
+        plots = history.columns.plots if history.columns else [sparkline(tr) for tr in raw["traces"]]
         self.raw = raw
         self.history = history
         self.plots = plots
+        from .incremental import ResultGraph
+        analysis.graph = ResultGraph(history.acquisition, source)
+        analysis.layers = ProjectLayers(analysis, source)
         self.analysis = analysis
 
     def load(self, data: bytes) -> None:
-        self.open(History.load(data))
+        if type(data) is not bytes:
+            raise ValueError("Ожидался файл проекта в виде байтов.")
+        history, source = restore(data)
+        self.open(history, source=source)
+
+    def load_path(self, path) -> None:
+        history, source = restore(Path(path).absolute())
+        self.open(history, source=source)
+
+    def write_project(self, stream) -> None:
+        self.analysis.layers.write(stream, self.analysis, self.history)
+
+    def save_project(self, path, writer):
+        layers = self.analysis.layers
+        if not layers.update(path, self.analysis, self.history):
+            writer(path, self.write_project)
+            if self.analysis.items:
+                layers.saved(path)
+                if self.history.columns:
+                    self.history.columns.source = Path(path).absolute()
+
+    def optimize_project(self):
+        return self.analysis.layers.compact(self.analysis, self.history)
+
+    def adopt_revision(self, analysis) -> None:
+        """Keep session services when promoting a validated preview of this recording."""
+        analysis.graph = self.analysis.graph
+        analysis.layers = self.analysis.layers
+        # Integration edits leave the acquisition clock and raw columns untouched.
+        old = self.analysis._timeline
+        if (old is not None and analysis.settings.get("drift") == self.analysis.settings.get("drift")
+                and [s["trace"] for s in analysis.items] == [s["trace"] for s in self.analysis.items]):
+            segments = [dict(s, name=analysis.items[s["index"]]["name"]) for s in old["segments"]]
+            analysis._timeline = dict(old, segments=segments, series=old["series"].copy())
+        self.analysis = analysis
 
     def import_iolite(self, path: Path, kind: str = "auto",
                       laser: float | None = None, speed: float | None = None, *, auto_mark=True, gases=None) -> None:
@@ -61,15 +100,13 @@ class Session:
         store_gases(result["settings"], gases)
         self.open(History(result["raw"], result["settings"]))
 
+    def import_recording(self, recording, name, kind="spot"):
+        self.open(new_project([recording.trace(name)], kind, auto_mark=False))
+
     def import_files(self, files: list[tuple[str, bytes]], kind: str = "spot",
                      laser: float | None = None, speed: float | None = None, *, background="local", auto_mark=True, gases=None) -> None:
         require(0 < len(files) <= 500, "Выберите до 500 файлов одной серии.")
-        traces = []
-        for name, data in files:
-            try:
-                traces.append(read_trace(name, data))
-            except ValueError as exc:
-                raise ValueError(f"{name} · {exc}") from exc
+        traces = read_traces(files)
         self.open(new_project(traces, kind, laser, speed, background=background, auto_mark=auto_mark, gases=gases))
 
     def intervals_locked(self, index: int) -> bool:
@@ -79,7 +116,7 @@ class Session:
         from .standards_workflow import activate
         candidate = deepcopy(settings)
         activate(candidate)
-        analysis = _analyze(self.raw, candidate, raw_bytes=self.history.raw_bytes)
+        analysis = _analyze(self.raw, candidate, raw_bytes=self.history.acquisition)
         if self.lock_intervals:
             # Compare with the last committed snapshot. Only an explicit deletion
             # moves later indices, while new intervals are appended to the list.
@@ -97,7 +134,7 @@ class Session:
         self.history.commit(analysis.settings)
         # History compares the serialized settings (1 and 1.0 are distinct).
         if self.history.revision != revision or self.analysis.settings != analysis.settings:
-            self.analysis = analysis
+            self.adopt_revision(analysis)
 
     def check_index(self, i: int) -> None:
         require(self.analysis.items, "В проекте нет измерений. Сначала импортируйте данные.")
@@ -249,7 +286,8 @@ class Session:
     def _navigate(self, step, reverse) -> None:
         step()
         try:
-            self.analysis = _analyze(self.raw, self.history.settings, raw_bytes=self.history.raw_bytes)
+            analysis = _analyze(self.raw, self.history.settings, raw_bytes=self.history.acquisition)
+            self.adopt_revision(analysis)
         except ValueError:
             # A restored checkpoint may have an invalid historical selection.
             reverse()
@@ -266,7 +304,10 @@ class Session:
     def export(self, op: str, i: int, c: str, periods: int = 0, *, result_label=None, unit="ppm") -> bytes:
         a = self.analysis
         if op == "save":
-            return self.history.dump()
+            from io import BytesIO
+            stream = BytesIO()
+            self.write_project(stream)
+            return stream.getvalue()
         require(op in ("csv", "profile_csv", "fft_csv", "drift_csv", "pairs_csv", "xlsx", "iolite_xlsx"),
                 "Неизвестный формат экспорта.")
         self.check_index(i)

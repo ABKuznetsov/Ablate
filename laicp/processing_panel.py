@@ -1,5 +1,5 @@
 """Nonmodal Qt presentation for revision-bound previews from Scientific Core."""
-from concurrent.futures import ThreadPoolExecutor
+from scientific_display.workload import Worker
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QComboBox, QSizePolicy, QTableWidgetItem, QWidget
@@ -13,7 +13,7 @@ from .shell import PERIODS
 from .style import isotope
 from .ui_processing import PROCESSING, Controls
 
-_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ablate-preview")
+_WORKER = Worker("interactive")
 _METHOD_TEXT = {
     "local": "Одно значение из окна фона вычитается на всём измерении.",
     "linear": "Прямая по отсчётам фона продолжается на весь сигнал. Проверьте наклон.",

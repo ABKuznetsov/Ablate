@@ -1,5 +1,5 @@
 """Inspect channel advisories without blocking the rest of the series."""
-from concurrent.futures import ThreadPoolExecutor
+from scientific_display.workload import Worker
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QIcon
@@ -13,7 +13,7 @@ from .notation import isotope
 from .style import icon
 
 
-_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ablate-local-bg")
+_WORKER = Worker("interactive")
 _METHODS = {"mean": "Локальное среднее", "median": "Локальная медиана",
             "linear": "Тренд по окну пробы", "reset": "Как в серии"}
 

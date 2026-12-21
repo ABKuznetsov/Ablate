@@ -1,5 +1,5 @@
 """Read-only scientific checks. Only explicit window adoption edits a project."""
-from concurrent.futures import ThreadPoolExecutor
+from scientific_display.workload import Worker
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHeaderView, QLineEdit, QScrollArea,
@@ -19,7 +19,7 @@ from .spectrum_picker import SpectrumPicker
 from .workbook import xlsx
 
 
-_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ablate-analytics")
+_WORKER = Worker("foreground")
 MODES = {"quality": "Контроль по эталону", "detection": "Пороги и неопределённость",
          "stability": "Устойчивость и всплески", "longerich": "Longerich 1996"}
 

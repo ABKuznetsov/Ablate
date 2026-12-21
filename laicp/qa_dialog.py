@@ -1,5 +1,5 @@
 """Session QA/QC. One metric, channel and comparable group per chart."""
-from concurrent.futures import ThreadPoolExecutor
+from scientific_display.workload import Worker
 
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
@@ -19,7 +19,7 @@ from .quality import eligible_indices
 from .style import isotope
 
 
-_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ablate-qa")
+_WORKER = Worker("foreground")
 _HINTS = {
     "observed": "Среднее исходного фона до фильтрации. Для бланка используется выбранный участок или вся запись.",
     "applied": "Среднее значение вычтенного фона на участке сигнала.",

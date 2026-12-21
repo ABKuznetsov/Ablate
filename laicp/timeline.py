@@ -61,7 +61,8 @@ def timeline(analysis, keys, *, freeze=False) -> dict:
             x.append((x[-1] + start) / 2)
             for values in series.values():
                 values.append(None)
-        x.extend(start + (v - t[0]) for v in t)
+        origin = t[0]
+        x.extend(start + (v - origin) for v in t)
         for key, values in series.items():
             channel = trace["channels"].get(key)
             values.extend(channel if channel is not None else [None] * len(t))

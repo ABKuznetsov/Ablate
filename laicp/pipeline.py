@@ -118,4 +118,4 @@ def apply(manager, session, result):
     proposal = result["proposal"]
     if session.analysis.settings != proposal.settings:
         session.edit(proposal.settings)
-        session.analysis = proposal
+        session.adopt_revision(proposal)

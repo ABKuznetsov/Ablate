@@ -80,7 +80,7 @@ class GroupActions:
     def bind_groups(self):
         if self._series_raw is not self.a.raw:
             self._series_raw = self.a.raw
-            self._digest = sha256(self.session.history.raw_bytes).hexdigest()
+            self._digest = self.session.analysis.layers._raw_id
             from .guide_decisions import Decisions
             self.guide_decisions = Decisions(_read("guide/v1/" + self._digest))
             self._method = self._solo = self._tree_groups = None

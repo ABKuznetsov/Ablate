@@ -24,6 +24,7 @@ def bindings(w):
 
     commands = {
         "new": w.new_project, "open": w.open_dialog, "save": w.save, "save_as": lambda: w.save(True),
+        "optimize_project": w.optimize_project,
         "import": w.import_dialog, "import_iolite": w.iolite_dialog, "exit": w.close,
         "toggle_sidebar": w.toggle_sidebar, "undo": lambda: w.move_history(False),
         "redo": lambda: w.move_history(True), "regions": lambda: w.regions_b.toggle(),

@@ -1,6 +1,6 @@
 """Element profiles across measurements. Axes and styling are independent of calibration."""
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from scientific_display.workload import Worker
 from dataclasses import dataclass
 import json
 from math import isfinite
@@ -140,7 +140,7 @@ class Book:
             color = COLORS[(len(counts) - 1) % len(COLORS)] if not n else colors[group]
             colors[group] = color
             self.styles[i] = Line(i, name, color, n % len(SHAPES))
-        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ablate-pattern")
+        self.pool = Worker("foreground")
         self.cache = {}
 
     def t(self, ru, en):

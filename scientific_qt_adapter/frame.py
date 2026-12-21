@@ -4,7 +4,9 @@ from functools import partial
 from math import ceil, isfinite
 from weakref import ref
 
-from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer, Slot
+from scientific_display.workload import record_frame, sample, shared_host
+
+from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QRegion
 
 try:
@@ -25,28 +27,26 @@ def application_group():
     if not hasattr(app, "_scientific_display_group"):
         from scientific_core.lifecycle import ResourceScope
         scope = ResourceScope()
-        # Core caps slots at the detected CPU width. Its default memory grant
-        # is zero, so give the desktop a shared ceiling for transient rasters.
-        limits = resources.Resources(slots=64, memory_bytes=48*1024**2)
-        if hasattr(resources, "LocalTelemetry"):
-            host = resources.ResourceHost.local(limits, policy=resources.Policy(mode="balanced"))
-            # Collect only local process data. One timer for the entire desktop,
-            # outside paintEvent, with no polling while the application is idle.
-            readings = scope.enter(resources.LocalTelemetry())
+        host = shared_host()
+        if host is not None:
+            # FramePacer protects gestures on the same host as calculations.
+            limits = resources.Resources(slots=host.limits.slots,
+                                         memory_bytes=min(48*1024**2, host.limits.memory_bytes))
             timer = QTimer(app, singleShot=True, interval=1000)
-            timer.timeout.connect(partial(host.sample, readings))
+            timer.timeout.connect(sample)
             scope.on_stop(timer.stop)
 
             def record(timing):
                 if not scope.closed:
-                    readings.record_frame(timing)
+                    record_frame(timing)
                     if not timer.isActive():
                         timer.start()
 
             app._scientific_display_timing = record
         else:
-            host = resources.ResourceHost.local(limits)
-        app._scientific_display_group = resources.ResourceGroup(host, scope, host.limits)
+            host = resources.ResourceHost.local(resources.Resources(slots=64, memory_bytes=48*1024**2))
+            limits = host.limits
+        app._scientific_display_group = resources.ResourceGroup(host, scope, limits)
         app.aboutToQuit.connect(scope.close)
     return app._scientific_display_group
 
@@ -79,6 +79,9 @@ class FrameBridge(QObject):
     QWidget cannot confirm actual display times. The Core leaves these unknown.
     With older SDKs we only coalesce damage within the Qt event loop.
     """
+    # Advance interactive views only when Core admits another frame.
+    beforeFrame = Signal()
+
     def __init__(self, widget, *, resource_group=None, refresh_hz=None):
         super().__init__(widget)
         self._timer = QTimer(self, singleShot=True, timerType=Qt.TimerType.PreciseTimer)
@@ -88,7 +91,6 @@ class FrameBridge(QObject):
         self._queued = self._closed = False
         self._visible = widget.isVisible()
         self._group = resource_group
-        self._motion_cpu = None
         self._pacer = None
         factory = (getattr(resources, "FramePacer", None) if resource_group is None
                    else getattr(resource_group, "frame_pacer", None))
@@ -202,6 +204,7 @@ class FrameBridge(QObject):
         region, self._region, self._queued = self._region, None, False
         self._updates += 1
         self._timer.start(500)
+        self.beforeFrame.emit()
         if region is None:
             widget.update()
         else:
@@ -216,8 +219,6 @@ class FrameBridge(QObject):
         ticket, self._ticket = self._ticket, None
         self._timer.stop()
         self._last_cpu = float(cpu_ms)
-        if self._mode == "motion":
-            self._motion_cpu = self._last_cpu
         self._rendered += 1
         if self._pacer is not None:
             self._pacer.rendered(ticket)
@@ -253,18 +254,6 @@ class FrameBridge(QObject):
             self._closed = True
             if self._pacer is not None:
                 self._pacer.close()
-
-    def motion_columns(self, initial=1200):
-        """Use Core's live frame allowance for transient detail only."""
-        if self._closed or not self._pacer or not hasattr(self._group, "frame_budget_ms"):
-            return initial
-        target = 800 / self._pacer.display_hz
-        budget = self._group.frame_budget_ms(target)
-        cost = self._motion_cpu
-        factor = min(1., budget / max(target, cost or 0.))
-        if self._group.pressure:
-            factor = min(factor, .5)
-        return max(initial//4, round(initial*factor))
 
     def reserve_pixels(self, size):
         if self._closed or not hasattr(self._group, "reserve") or getattr(self._group, "pressure", None):

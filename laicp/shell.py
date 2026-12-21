@@ -154,11 +154,24 @@ class Shell:
         if kind == "timeline":
             mode = view.timeline_mode
             require(mode in SIGNAL_STAGES, "Неизвестный вид сигнала серии.")
-            out.update(a.timeline(keys), ylabel=_SIGNAL_AXES[mode])
+            transformed = mode != "raw" or view.smooth or view.periods
+            out.update(a.timeline(() if transformed else keys), ylabel=_SIGNAL_AXES[mode])
             processed = None
-            if mode != "raw" or view.smooth or view.periods:
-                processed = a.series_signals(mode, view.smooth, view.periods or 0)
-                out["series"] = {c: [] for c in keys}
+            layers = getattr(a, "layers", None)
+            stage = None
+            if transformed:
+                cached = None
+                if layers is not None:
+                    sources = [i if a.items[s["index"]]["trace"] == item["trace"] else s["index"]
+                               for s in out["segments"]]
+                    stage = layers.stage(a, mode, view.smooth, view.periods or 0, sources)
+                    cached = layers.processed(stage, keys, len(out["x"]), sources)
+                if cached is None:
+                    processed = (layers.signals(a, stage, keys, mode, view.smooth, view.periods or 0)
+                                 if layers is not None else a.series_signals(mode, view.smooth, view.periods or 0))
+                    out["series"] = {c: [] for c in keys}
+                else:
+                    out["series"], out["missing"] = cached
             offset = 0
             for segment in out["segments"]:
                 j = segment["index"]
@@ -182,7 +195,9 @@ class Shell:
                         array = processed["traces"][source].get(c)
                         line.extend(array if array is not None else [None]*len(a.trace(j)["time"]))
                 offset += len(a.trace(j)["time"]) + 1
-            if processed is not None and not any(
+            if processed is not None and stage is not None:
+                layers.remember(stage, out["series"], out["missing"])
+            if transformed and not any(
                     any(v is not None for v in line) for line in out["series"].values()):
                 out["error"] = {"ratio": "Нет отношений. Проверьте выбор ВС и его чистый сигнал.",
                                 "ppm": "Для профилей ppm проверьте калибровку измерений."}.get(
@@ -194,6 +209,8 @@ class Shell:
             if kind != "raw" or view.full_record and (view.smooth or view.periods):
                 p = a.full_signal(i, view.periods or 0, view.smooth)
                 values = p[kind]
+                if getattr(a, "layers", None) is not None:
+                    a.layers.remember_signal(a, i, keys, kind, view.smooth, view.periods or 0, p)
                 if kind == "ratio":
                     out["missing"] = [c for c in keys if all(v is None for v in values[c])]
                     if not p["internal"]:
@@ -298,7 +315,7 @@ class Shell:
             self.session.edit(params)
             if preview is not None and preview.settings == params:
                 # The SDK preview belongs to exactly this input and validated revision.
-                self.session.analysis = preview
+                self.session.adopt_revision(preview)
             return
         if preview is None or preview.settings != params:
             current.preview = current.fork(params)
@@ -384,7 +401,7 @@ class Shell:
                 "Данные изменились. Обновите предпросмотр.")
         if draft.preview.settings != self.session.analysis.settings:
             self.session.edit(draft.preview.settings)
-            self.session.analysis = draft.preview
+            self.session.adopt_revision(draft.preview)
 
     def processing(self, i, background, despike, periods, same_kind=False, commit=False, model=None,
                    despike_threshold=_UNCHANGED, pool=_UNCHANGED):

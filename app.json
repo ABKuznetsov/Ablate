@@ -1,7 +1,7 @@
 {
   "id": "ablate",
   "name": "Ablate · LA-ICP-MS",
-  "version": "0.7.13",
+  "version": "0.8.2",
   "python": "3.15.3",
   "qt": "6.12.1",
   "entry_module": "app",

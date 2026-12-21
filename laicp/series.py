@@ -55,9 +55,13 @@ def validate_raw(raw):
         require(type(meta) is dict and all(isinstance(meta.get(k, ""), str) for k in ("instrument", "acquired")))
         t = trace["time"]
         channels = trace["channels"]
-        require(type(t) is list and len(t) >= 4 and type(channels) is dict and channels)
+        from .project_arrays import Vector
+        require(type(t) in (list, Vector) and len(t) >= 4 and type(channels) is dict and channels)
         for key, values in channels.items():
             require(re.fullmatch(r"[A-Z][a-z]?[0-9]{0,3}", key) and len(values) == len(t))
+        if isinstance(t, Vector):
+            require(all(isinstance(v, Vector) for v in channels.values()))
+            continue
         for values in (t, *channels.values()):
             require(type(values) is list and all(type(v) in (int, float) and abs(v) < 1e30 for v in values))
         require(all(a < b for a, b in zip(t, t[1:])), "Время должно строго возрастать.")

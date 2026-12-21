@@ -1,11 +1,13 @@
 """Interactive trace, profile and FFT display. Reduction affects the screen only."""
 
 import math
-from time import thread_time_ns
+from functools import partial
+from time import monotonic, thread_time_ns
 
-from scientific_display.series import Chart, RenderPlan, curve as _curve, auto_y as _auto_y, curve_range, pixel_step
+from scientific_display.series import Chart, RenderPlan, curve as _curve, auto_y as _auto_y, curve_range
 from scientific_display.motion import MotionPreview
-from scientific_qt_adapter.renderer import PainterRenderer
+from scientific_display.workload import Worker
+from scientific_qt_adapter.renderer import PainterRenderer, pan_image
 from scientific_qt_adapter.frame import FrameBridge, application_group
 from bisect import bisect_left, bisect_right
 
@@ -23,6 +25,35 @@ _CENTER = Qt.AlignmentFlag.AlignCenter
 _AXIS = "#708296"
 _MASK_INK = "#c44952"
 _PREVIOUS_LAYER_BYTES = 16 * 1024**2
+_PAN_WIDTH = 1.5
+_PAN_HEIGHT = 1.25
+_PAN_BYTES = 32 * 1024**2
+
+
+def _pan_size(size):
+    width, height, ratio = size
+    return math.ceil(width * _PAN_WIDTH * ratio), math.ceil(height * _PAN_HEIGHT * ratio)
+
+
+def _rasterize_pan(curves, limits, size, yrange, line_width, colors):
+    """Pure raster work. Only the GUI thread may access the widget or a QPixmap."""
+    width, height, ratio = size
+    lo, hi = yrange
+    pad = (hi - lo) * (_PAN_HEIGHT - 1) / 2
+    key = (lo - pad, hi + pad, (line_width, tuple(colors.get(k) for k in curves)))
+    layer = pan_image(*_pan_size(size), ratio)
+    plan = RenderPlan(width*_PAN_WIDTH, height*_PAN_HEIGHT, curves, limits, key[:2], colors, fast=True)
+    chart = Chart("", (), {}, colors, {}, "", "", joined=True)
+    with QPainter(layer) as painter:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        PainterRenderer(painter, weight=1.55*line_width).render(plan, chart)
+    return key, layer
+
+
+def _warm_pan(prepare, limits, size, yrange, line_width, colors):
+    data = prepare()
+    curves = {k: row[1] for k, row in data.items()}
+    return (*limits, size, data, *_rasterize_pan(curves, limits, size, yrange, line_width, colors))
 
 
 def _heat_colors():
@@ -139,19 +170,25 @@ class Plot(_Graph):
 
     def __init__(self, parent=None, *, renderer=PainterRenderer, resource_group=None):
         super().__init__(parent)
+        # Both the cached and the live paths cover the entire dirty region.
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self._renderer = renderer
         budget = application_group() if resource_group is None else None
         if budget is not None:
             resource_group = budget.child()
         self._frames = FrameBridge(self, resource_group=resource_group)
-        self._motion = MotionPreview(resource_group=resource_group)
+        self._motion = MotionPreview(resource_group=resource_group, shared=budget is not None)
         self.destroyed.connect(self._motion.close)
         if budget is not None:
             self.destroyed.connect(resource_group.close)
         self._strip = self._strip_reservation = None
+        self._pan_worker = Worker("batch")
+        self._pan_job = None
+        self._pan_timer = QTimer(self, singleShot=True, interval=200)
+        self._pan_timer.timeout.connect(self._warm_view)
         self._fast = False
-        self._settle = QTimer(self, singleShot=True, interval=130)
-        self._settle.timeout.connect(self._finish_motion)
+        self._transition = None
+        self._frames.beforeFrame.connect(self._advance_view)
         self.setMinimumSize(230, 200)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMouseTracking(True)
@@ -285,7 +322,7 @@ class Plot(_Graph):
         self.update()
 
     def linked_zoom(self, zoom):
-        if self._zoom != zoom:
+        if self._transition is not None or self._zoom != zoom:
             self._clear_mask_edit()
             self._zoom = zoom
             self._yview = self._hover = None
@@ -293,24 +330,68 @@ class Plot(_Graph):
 
     def _refresh(self, *, motion=False):
         self._image = None
-        self._fast = bool(motion and self._segments and not self._separate
-                          and self._area.width() > 0
-                          and bisect_right(self._x, self._limits[1]) - bisect_left(
-                              self._x, self._limits[0]) > self._area.width() * 1.5)
-        if not self._fast or not self._pan:
+        self._fast = bool(motion and self._segments and not self._separate)
+        if not motion:
+            self._transition = None
             self._release_strip()
-        if self._fast:
-            self._frames.request("motion")
-        else:
-            self._settle.stop()
-            self._frames.request("final")
+        self._frames.request("motion" if motion else "final")
 
     def _finish_motion(self):
-        if self._fast:
+        if self._transition is not None or self._fast:
             self._refresh()
+
+    def _navigate(self, target, y=None, *, drag=False):
+        """Keep exactly one destination, even across a burst of wheel events."""
+        self._hover = None
+        if not self.isVisible() or self._fft_limit or self._separate or not self._segments:
+            self._zoom = None if target == self._extent else target
+            self._yview = y
+            self._refresh()
+            self.viewportChanged.emit()
+            return
+        if drag:
+            # The frame pacer already coalesces pointer events. Sample the most
+            # recent position on the next frame, without a second animation.
+            self._transition = (0., 0., self._limits, target, None, y)
+            self._frames.request("motion")
+            return
+        start_y = (self._yview or self._yrange) if y is not None else None
+        # Many pointer samples can arrive between two paints. Preserve the
+        # start time of the pending frame, avoiding starvation at high input rates.
+        start = monotonic()
+        if self._transition and self._transition[2] == self._limits and self._transition[4] == start_y:
+            start = self._transition[0]
+        self._transition = (start, .095, self._limits, target, start_y, y)
+        self._frames.request("motion")
+
+    def _advance_view(self):
+        if self._transition is None:
+            return
+        start, duration, old, target, old_y, target_y = self._transition
+        t = min(1., max(0., (monotonic()-start)/duration)) if duration else 1.
+        # Cubic ease-out follows the cursor without overshooting the limits.
+        # Interpolating both endpoints together keeps the wheel anchor fixed.
+        if t < 1:
+            def ease(a, b):
+                return tuple(v + (u-v)*(1-t)**3 for u, v in zip(a, b))
+            view = ease(old, target)
+            y = ease(old_y, target_y) if old_y is not None else target_y
+        else:
+            view, y = target, target_y
+            self._transition = None
+        self._zoom = None if view == self._extent else view
+        self._yview = y
+        self._image = None
+        self._fast = self._transition is not None or self._pan is not None
+        if self._transition is not None:
+            self._frames.request("motion")
+        if not self._fast:
+            self._release_strip()
+        self.viewportChanged.emit()
 
     def set_graph_settings(self, options):
         super().set_graph_settings(options)
+        self._finish_motion()
         self._release_strip()
         self._image = self._layer = self._previous_layer = None
         self._y_title_rect = QRectF()
@@ -391,9 +472,9 @@ class Plot(_Graph):
         self._refresh()
         self.viewportChanged.emit()
 
-    def zoom(self, factor: float):
+    def zoom(self, factor: float, *, smooth=False):
         if not self._error:
-            self._scale(factor, sum(self._zoom or self._extent) / 2)
+            self._scale(factor, sum(self._zoom or self._extent) / 2, wheel=smooth)
 
     def focus_window(self, key):
         """Zoom to one integration interval with room for both handles."""
@@ -412,18 +493,21 @@ class Plot(_Graph):
                 or self._mask_drag or self._pick_start is not None):
             return
         a, b = self._zoom or self._extent
-        width = (b - a) / factor
-        if width >= self._extent[1] - self._extent[0]:
-            self.reset_zoom()
+        fraction = (center-a)/(b-a)
+        if wheel and self._transition is not None:
+            a, b = self._transition[3]
+            center = a + fraction*(b-a)
+        width = (b-a) / factor
+        target = bound_x(center - fraction*width, width, self._extent)
+        if target != self._extent and bisect_right(self._x, target[1]) - bisect_left(self._x, target[0]) < 2:
             return
-        left, right = bound_x(center - (center - a) / factor, width, self._extent)
-        if bisect_right(self._x, right) - bisect_left(self._x, left) >= 2:
-            self._clear_mask_edit()
-            self._zoom = left, right
+        self._clear_mask_edit()
+        if wheel and target != self._limits:
+            self._navigate(target)
+        else:
+            self._zoom = None if target == self._extent else target
             self._yview = None
-            self._refresh(motion=wheel)
-            if self._fast:
-                self._settle.start()
+            self._refresh()
             self.viewportChanged.emit()
 
     def wheelEvent(self, event):
@@ -431,7 +515,8 @@ class Plot(_Graph):
             event.ignore()
             return
         delta = event.angleDelta().y() or event.pixelDelta().y()
-        self._scale(1.5 ** max(-4, min(delta / 120, 4)), self._at(event.position()), wheel=True)
+        if delta:
+            self._scale(1.5 ** max(-4, min(delta / 120, 4)), self._at(event.position()), wheel=True)
         event.accept()
 
     def _cancel_title_click(self):
@@ -439,7 +524,7 @@ class Plot(_Graph):
         self._title_timer.stop()
 
     def hideEvent(self, event):
-        self._settle.stop()
+        self._transition = None
         self._previous_layer = None
         self._release_strip()
         self._motion.close()
@@ -500,6 +585,7 @@ class Plot(_Graph):
 
     def pick_window(self, key):
         """Arm one drag on the active trace, with all bounds kept trace-local."""
+        self._finish_motion()
         self._cancel_title_click()
         self._clear_mask_edit()
         self.cancel_pick()
@@ -794,6 +880,7 @@ class Plot(_Graph):
             self.maskMoved.emit(i, *bounds)
 
     def mousePressEvent(self, event):
+        self._finish_motion()
         self._cancel_title_click()
         middle = event.button() == Qt.MouseButton.MiddleButton
         if self._error or self._pan or self._handle or self._moving or self._mask_drag:
@@ -846,6 +933,22 @@ class Plot(_Graph):
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
         self.update()
 
+    def _pan_to(self, pos):
+        origin, horizontal, vertical, _, prior_y = self._pan
+        delta = pos - origin
+        area = self._area
+        x, y = pan(horizontal, vertical or (0, 1), self._extent,
+                   delta.x(), delta.y(), area.width(), area.height())
+        if self._lock_x:
+            x = horizontal
+        if self._lock_y or self._separate or vertical is None or (prior_y is None and not delta.y()):
+            y = None
+        elif self._log and (y[0] < -250 or y[1] > 250):
+            y = vertical
+        current = (self._transition[3], self._transition[5]) if self._transition else (self._limits, self._yview)
+        if (x, y) != current:
+            self._navigate(x, y, drag=True)
+
     def mouseMoveEvent(self, event):
         if self._error:
             return
@@ -881,22 +984,7 @@ class Plot(_Graph):
                 pair[end] = value
                 self.windowsPreviewed.emit(self._preview)
         elif self._pan:
-            origin, horizontal, vertical, _, prior_y = self._pan
-            delta = pos - origin
-            area = self._area
-            x, y = pan(horizontal, vertical or (0, 1), self._extent,
-                       delta.x(), delta.y(), area.width(), area.height())
-            if self._lock_x:
-                x = self._limits
-            if self._lock_y or self._separate or vertical is None or (prior_y is None and not delta.y()):
-                y = None
-            elif self._log and (y[0] < -250 or y[1] > 250):
-                y = vertical
-            if x != self._limits or y != self._yview:
-                self._zoom = None if x == self._extent else x
-                self._yview = y
-                self._refresh(motion=True)
-                self.viewportChanged.emit()
+            self._pan_to(pos)
             return
         else:
             grip = self._move_hit(pos)
@@ -965,8 +1053,13 @@ class Plot(_Graph):
                     event.button() == Qt.MouseButton.LeftButton and
                     (event.position()-origin).manhattanLength() < 4):
                 segment = self._segment(event.position())
+            if self._pan and not segment:
+                # Qt may combine the final move and release between two frames.
+                self._pan_to(event.position())
+                self._advance_view()
             self._handle = self._moving = self._pan = self._preview = None
-            self._finish_motion()
+            if segment or self._transition is None:
+                self._finish_motion()
             self.unsetCursor()
             if preview and self._trends:
                 self._image = None
@@ -1006,7 +1099,14 @@ class Plot(_Graph):
         else:
             super().keyPressEvent(event)
 
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        if self._segments and not self._fast:
+            self._pan_timer.start()
+
     def leaveEvent(self, event):
+        if not self._pan:
+            self._release_strip()
         if self._mask_hot:
             self._mask_hot = None
             self.update()
@@ -1091,7 +1191,7 @@ class Plot(_Graph):
                     name = p.fontMetrics().elidedText(name, Qt.ElideRight, pitch - 34)
                 p.drawText(x+22, y+4, name)
             p.translate(0, top)
-            # A full-resolution export must not replace the reduced screen cache.
+            # Export always starts with the original samples, even mid-gesture.
             previous = self._curve_axis, self._prepared, self._layer
             if self._segments:
                 self._curve_axis, self._prepared, self._layer = None, {}, None
@@ -1116,22 +1216,27 @@ class Plot(_Graph):
     def _paint(self):
         # Cache axes and curves separately from the interactive overlay.
         dpr = self.devicePixelRatioF()
-        if (self._image is None or self._image.size() != self.size() * dpr
-                or self._image.devicePixelRatio() != dpr):
+        # Qt already double-buffers QWidget paints. During navigation draw
+        # directly into that buffer and clear it before painting any curves.
+        live = self._fast and self._renderer is PainterRenderer
+        if not live and (self._image is None or self._image.size() != self.size() * dpr
+                         or self._image.devicePixelRatio() != dpr):
             self._image = QPixmap(self.size() * dpr)
             self._image.setDevicePixelRatio(dpr)
             self._image.fill(Qt.GlobalColor.white)
             with QPainter(self._image) as p:
-                p.setRenderHint(QPainter.RenderHint.Antialiasing)
-                p.setFont(self.font())
-                _font(p)
-                self._message = self._error or self._draw_curves(p)
-                if self._message:
-                    p.setPen(QColor("#64748b"))
-                    p.drawText(self.rect().adjusted(26, 8, -16, -8),
-                               _CENTER | Qt.TextFlag.TextWordWrap, tr(self._message))
+                self._paint_base(p)
+            if self._segments and self.underMouse() and not self._fast:
+                self._pan_timer.start()
         with QPainter(self) as p:
-            p.drawPixmap(0, 0, self._image)
+            if live:
+                self._image = None
+                p.fillRect(self.rect(), Qt.GlobalColor.white)
+                p.save()
+                self._paint_base(p)
+                p.restore()
+            else:
+                p.drawPixmap(0, 0, self._image)
             if not self._error:
                 # The title remains available if log hides every data point.
                 self._draw_y_title(p, screen=True)
@@ -1143,6 +1248,16 @@ class Plot(_Graph):
                     _line(p, x, self._area.top(), x, self._area.bottom(), "#8143b6", True)
                 if self._hover is not None:
                     self._draw_tip(p)
+
+    def _paint_base(self, p):
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setFont(self.font())
+        _font(p)
+        self._message = self._error or self._draw_curves(p)
+        if self._message:
+            p.setPen(QColor("#64748b"))
+            p.drawText(self.rect().adjusted(26, 8, -16, -8),
+                       _CENTER | Qt.TextFlag.TextWordWrap, tr(self._message))
 
     def _background_range(self, key):
         """Keep the extrapolation in frame when zooming into a high signal."""
@@ -1162,59 +1277,97 @@ class Plot(_Graph):
                 u = (t-x0)/(x1-x0)
                 yield math.log10(_fit_value(y0, y1, u)) if self._log else y0+(y1-y0)*u
 
+    def _warm_view(self):
+        if (self._pan_job or self._strip or self._pan or self._transition or self._fast
+                or self._separate or not self._segments or not self._yrange or self._message
+                or self._renderer is not PainterRenderer or not self.isVisible() or not self.underMouse()):
+            return
+        a, b = self._limits
+        pad = (b - a) * (_PAN_WIDTH - 1) / 2
+        limits = a - pad, b + pad
+        size = self._area.width(), self._area.height(), self.devicePixelRatioF()
+        cost = math.prod(_pan_size(size)) * 4
+        if not 0 < cost <= _PAN_BYTES:
+            return
+        snapshot = self._motion.snapshot_job(limits, size[0] * _PAN_WIDTH, size[2])
+        if not snapshot:
+            return
+        prepare, count = snapshot
+        self._strip_reservation = self._frames.reserve_pixels(cost + 128 * count)
+        if self._strip_reservation is None:
+            return
+        work = partial(_warm_pan, prepare, limits, size, self._yrange, self._line_width, dict(self._colors))
+        try:
+            self._pan_job = self._pan_worker.request(work, 64 * count)
+        except (MemoryError, RuntimeError):
+            self._release_strip()
+
     def _release_strip(self):
+        self._pan_timer.stop()
+        if self._pan_job is not None:
+            job, self._pan_job = self._pan_job, None
+            if not job.cancel() and not job.done():
+                lease, self._strip_reservation = self._strip_reservation, None
+                job.add_done_callback(lambda _: lease.close())
         self._strip = None
         if self._strip_reservation is not None:
             self._strip_reservation.close()
             self._strip_reservation = None
 
     def _preview_window(self, a, b, width):
-        # Keep a margin on either side while dragging at a constant X scale.
+        # Cache a margin on all sides so a one-pixel vertical movement during
+        # a horizontal drag doesn't restroke the entire timeline.
         # Overlays and axes still follow the actual viewport on every frame.
         ratio = self.devicePixelRatioF()
-        columns = self._frames.motion_columns()
-        if self._pan and self._renderer is PainterRenderer and self._motion.poll():
+        if self._fast and (self._pan or self._strip) and self._renderer is PainterRenderer and self._motion.poll():
             height = self._area.height()
             span = b-a
+            if self._pan_job is not None:
+                job = self._pan_job
+                if job.done() and not job.cancelled() and job.exception() is None:
+                    self._pan_job = None
+                    self._strip = job.result()
+                else:
+                    # Never wait for speculative work during a gesture.
+                    self._release_strip()
             if self._strip:
                 start, end, size, data, _, _ = self._strip
                 if (start <= a and b <= end and size == (width, height, ratio)
-                        and math.isclose(end-start, 1.5*span, rel_tol=1e-10)):
+                        and math.isclose(end-start, _PAN_WIDTH*span, rel_tol=1e-10)):
                     return data
                 self._release_strip()
-            cost = math.ceil(width*1.5*ratio)*math.ceil(height*ratio)*4
-            if cost <= _PREVIOUS_LAYER_BYTES:
+            cost = math.prod(_pan_size((width, height, ratio))) * 4
+            if cost <= _PAN_BYTES:
                 self._strip_reservation = self._frames.reserve_pixels(cost)
                 if self._strip_reservation is not None:
-                    start, end = a-span/4, b+span/4
-                    data = self._motion.window((start, end), width*1.5, ratio, round(columns*1.5))
+                    pad = span * (_PAN_WIDTH - 1) / 2
+                    start, end = a-pad, b+pad
+                    data = self._motion.window((start, end), width*_PAN_WIDTH, ratio)
                     if data is not None:
                         self._strip = (start, end, (width, height, ratio), data, None, None)
                         return data
                     self._release_strip()
-        return self._motion.window((a, b), width, ratio, columns)
+        return self._motion.window((a, b), width, ratio)
 
     def _draw_strip(self, p, area, curves, lo, hi):
         start, end, size, data, key, layer = self._strip
-        style = (lo, hi, self._line_width, tuple(self._colors.get(k) for k in curves))
-        width, height, ratio = size
-        if style != key:
-            # Drop the old pixels before reusing the reservation for a new Y range.
+        style = (self._line_width, tuple(self._colors.get(k) for k in curves))
+        height = size[1]
+        span = hi - lo
+        if (key is None or key[2] != style or not (key[0] <= lo and hi <= key[1])
+                or not math.isclose(key[1] - key[0], span * _PAN_HEIGHT, rel_tol=1e-10)):
             self._strip = (start, end, size, data, None, None)
             del layer
-            layer = QPixmap(math.ceil(width*1.5*ratio), math.ceil(height*ratio))
-            if layer.isNull():
+            try:
+                key, layer = _rasterize_pan(curves, (start, end), size, (lo, hi), self._line_width, self._colors)
+            except MemoryError:
                 self._release_strip()
                 self._stroke_curves(p, curves, area, (lo, hi), True)
                 return
-            layer.setDevicePixelRatio(ratio)
-            layer.fill(Qt.GlobalColor.transparent)
-            with QPainter(layer) as painter:
-                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-                plan = RenderPlan(width*1.5, height, curves, (start, end), (lo, hi), self._colors, fast=True)
-                self._renderer(painter, weight=1.55*self._line_width).render(plan, self._chart)
-            self._strip = (start, end, size, data, style, layer)
-        p.drawPixmap(QPointF(self._px(start), area.top()), layer)
+            self._strip = (start, end, size, data, key, layer)
+        # Translate only. Never stretch a previous raster or blend two frames.
+        top = area.top() - (key[1] - hi) * height / span
+        p.drawImage(QPointF(self._px(start), top), layer)
 
     def _prepare_curves(self, *, screen=True):
         """Keep just the current viewport. Compare samples, not list identities.
@@ -1228,24 +1381,30 @@ class Plot(_Graph):
         stop = min(len(self._x), bisect_right(self._x, b) + 1)
         if self._fft_limit and self._fft_limit < self._x[-1]:
             stop = min(stop, bisect_right(self._x, self._fft_limit))
-        # The joined timeline alone gets a screen-space envelope. Narrowing the
-        # viewport restores detail from the original arrays, never a prior level.
+        # Never split a point allowance between channels. Core receives the
+        # physical viewport for each channel. Export, a cold index or a failed
+        # background task uses every visible observation, including gaps.
         width = max(1., area.width())
-        pixel = pixel_step((a, b), width, stop-start, screen and self._segments)
-        if pixel and not self._separate:
+        ratio = self.devicePixelRatioF()
+        pan_cache = (self._fast and self._pan is not None
+                     and (self._strip is not None or (stop-start)*len(self._series) >= 2000))
+        if screen and self._segments and not self._separate and (stop-start > width*ratio or pan_cache):
             self._motion.prime(self._x, self._series, self._log)
-            if self._fast:
-                preview = self._preview_window(a, b, width)
-                if preview is not None:
-                    self._prepared, self._curve_axis, self._layer = preview, None, None
-                    return {k: preview[k][1] for k in self._series}
+            axis = self._motion.generation, a, b, width, ratio
+            if self._curve_axis == axis and not self._fast:
+                return {k: self._prepared[k][1] for k in self._series}
+            preview = self._preview_window(a, b, width)
+            if preview is not None:
+                self._prepared = preview
+                self._curve_axis = None if self._strip else axis
+                return {k: preview[k][1] for k in self._series}
         if type(self._x) is tuple and all(type(row) is tuple for row in self._series.values()):
             # A frozen timeline changes identity only with its data revision.
             # Slice the UI geometry, never copy or rescan an unchanged viewport.
             if getattr(self, "_frozen_axis", None) is not self._x:
                 self._prepared.clear()
                 self._frozen_axis = self._x
-            axis = self._log, pixel, start, stop
+            axis = self._log, start, stop
             if self._curve_axis != axis:
                 self._curve_axis = axis
                 self._prepared.clear()
@@ -1253,14 +1412,14 @@ class Plot(_Graph):
             for key, series in self._series.items():
                 cached = self._prepared.get(key)
                 if cached is None or cached[0] is not series:
-                    points = _curve(self._x, series, start, stop, pixel, self._log)
+                    points = _curve(self._x, series, start, stop, 0, self._log)
                     cached = series, points, curve_range(points)
                 current[key] = cached
             self._prepared = current
             return {key: data[1] for key, data in current.items()}
         self._frozen_axis = None
         x = self._x[start:stop]
-        axis = self._log, pixel, x
+        axis = self._log, x
         if self._curve_axis != axis:
             self._curve_axis = axis
             self._prepared.clear()
@@ -1269,7 +1428,7 @@ class Plot(_Graph):
             values = series[start:stop]
             cached = self._prepared.get(key)
             if not cached or cached[0] != values:
-                curve = _curve(x, values, 0, len(x), pixel, self._log)
+                curve = _curve(x, values, 0, len(x), 0, self._log)
                 cached = values, curve, curve_range(curve)
             current[key] = cached
         self._prepared = current
@@ -1277,15 +1436,24 @@ class Plot(_Graph):
 
     def _draw_curves(self, p):
         area = self._area
-        curves = self._prepare_curves(screen=isinstance(p.device(), QPixmap))
-        if self._strip and isinstance(p.device(), QPixmap) and self._prepared is self._strip[3]:
+        # Zoom from samples at the current scale. Stretching the previous
+        # raster also stretches each stroke and blends adjacent peaks.
+        curves = self._prepare_curves(screen=(p.device() is self or isinstance(p.device(), QPixmap)))
+        if self._strip and (p.device() is self or isinstance(p.device(), QPixmap)) and self._prepared is self._strip[3]:
             # Extra samples outside the screen must not set the visible Y range.
             a, b = self._limits
-            ys = [pt[1] for curve in curves.values() for pt in curve if pt and a <= pt[0] <= b]
+            visible = (pt[1] for curve in curves.values() for pt in curve if pt and a <= pt[0] <= b)
+            if self._yview is not None:
+                # Manual Y needs just one point inside the viewport. Avoid
+                # copying and scanning every channel on every pointer event.
+                self._yview = bound_y(self._yview, visible)
+                ys = list(self._yview or ())
+            else:
+                ys = list(visible)
         else:
             ys = [v for _, _, limits in self._prepared.values() for v in limits]
         if not ys:
-            if isinstance(p.device(), QPixmap):
+            if (p.device() is self or isinstance(p.device(), QPixmap)):
                 self._layer = self._previous_layer = None
             self._yrange = self._yview = None
             return ("Нет положительных значений. Выберите линейную шкалу." if self._log
@@ -1295,7 +1463,7 @@ class Plot(_Graph):
             return self._draw_heatmap(p, curves, min(ys), max(ys))
         if self._separate:
             return self._draw_lanes(p, curves)
-        if self._yview is not None:
+        if self._yview is not None and not (self._strip and self._prepared is self._strip[3]):
             # Neighbours outside the clip, fitted lines and zero padding are
             # not observations. Only actual visible curve points constrain pan.
             a, b = self._limits
@@ -1443,7 +1611,7 @@ class Plot(_Graph):
     def _draw_paths(self, p, curves, area, py, lo, hi):
         # A cached screen layer lets the timeline highlight a different trace
         # without stroking every channel again. Snapshots always redraw at 3x.
-        screen = isinstance(p.device(), QPixmap)
+        screen = (p.device() is self or isinstance(p.device(), QPixmap))
         p.setClipRect(area)
         if screen and self._fast:
             if self._strip and self._prepared is self._strip[3]:
@@ -1452,10 +1620,13 @@ class Plot(_Graph):
                 self._stroke_curves(p, curves, area, (lo, hi), True)
         elif screen and not self._separate:
             style = tuple((k, self._colors.get(k)) for k in curves)
-            # Compare the actual prepared coordinates (including gaps), never
-            # the mutable input arrays. The style tuple also fixes draw order.
+            # The index generation identifies one immutable snapshot (including
+            # gaps). Do not pin all its Python vertices just to reuse a pixmap.
+            # Unindexed inputs still need a comparison of the actual points.
+            indexed = self._segments and all(row[0] is None for row in self._prepared.values())
+            content = self._motion.generation if indexed else curves
             key = (self._limits, area, lo, hi, style, self.devicePixelRatioF(),
-                   self._fast, self._log, self._line_width, self._renderer, curves)
+                   self._fast, self._log, self._line_width, self._renderer, content)
             spare = self._layer if self._layer and self._layer[2] else None
             if self._previous_layer is not None and self._previous_layer[0] == key:
                 self._layer, self._previous_layer = self._previous_layer, spare
@@ -1471,19 +1642,22 @@ class Plot(_Graph):
                 # Keep at most one extra dense raster. Charge physical pixels
                 # plus a conservative estimate for retained Python vertices.
                 count = sum(map(len, curves.values()))
-                cost = pixmap.width() * pixmap.height() * 4 + 128 * count
+                cost = pixmap.width() * pixmap.height() * 4 + (0 if indexed else 128 * count)
                 retain = not self._fast and count >= 2000 and cost <= _PREVIOUS_LAYER_BYTES
                 self._layer = key, pixmap, retain
             p.drawPixmap(0, 0, self._layer[1])
         else:
             self._stroke_curves(p, curves, area, (lo, hi), screen)
+        self._draw_fits(p, curves, py, lo, hi)
+        p.setClipping(False)
+
+    def _draw_fits(self, p, curves, py, lo, hi):
         if self._reference and self._reference["channel"] in curves:
             self._draw_reference(p, py)
         if self._trends and self._preview is None:
             for key in curves:
                 if self._trends.get(key):
                     self._draw_trends(p, key, py, lo, hi)
-        p.setClipping(False)
 
     def _reference_range(self):
         ref = self._reference

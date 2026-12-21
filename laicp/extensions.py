@@ -176,7 +176,7 @@ def main(argv=None):
         from .session import Session
         from .export import csv_bytes
         session = Session()
-        session.load(args.project.read_bytes())
+        session.load_path(args.project)
         index = args.index - 1
         analysis = session.analysis
         if group == "scientific":

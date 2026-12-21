@@ -1,5 +1,5 @@
 """Series results and links back to the existing single-measurement inspector."""
-from concurrent.futures import ThreadPoolExecutor
+from scientific_display.workload import Worker
 import json
 from pathlib import Path
 
@@ -17,7 +17,7 @@ from .series_results import VIEWS, PRIMARY_VIEWS, EXTRA_VIEWS, filter_choices, d
 from .workbook import xlsx
 
 
-_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ablate-results")
+_WORKER = Worker("foreground")
 
 
 def _compute(a, view, options):

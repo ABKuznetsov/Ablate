@@ -49,6 +49,23 @@ def _read(app: Application, ref: RevisionRef) -> dict:
     return json.loads(app.store.revisions.get(ref).snapshot.payload)
 
 
+def _changes(old, new, path=()):
+    """Sparse replacements, preserving index order, JSON types and signed zero."""
+    if type(old) is type(new):
+        if isinstance(old, dict) and list(old) == list(new):
+            for k in old:
+                yield from _changes(old[k], new[k], (*path, k))
+            return
+        if isinstance(old, list) and len(old) == len(new):
+            for i, (a, b) in enumerate(zip(old, new)):
+                yield from _changes(a, b, (*path, i))
+            return
+        if not isinstance(old, (dict, list)) and old == new:
+            if not isinstance(old, float) or repr(old) == repr(new):
+                return
+    yield [list(path), new]
+
+
 class History:
     """Keep the original data selected through all edits, including Undo/Redo."""
 
@@ -64,6 +81,7 @@ class History:
         self._undo = self._redo = 0
         self._points = {1: ""}
         self.draft = None
+        self.columns = None
 
     @property
     def _state(self):
@@ -71,12 +89,20 @@ class History:
 
     @property
     def raw(self) -> dict:
+        if self.columns is not None:
+            return json.loads(self.columns.payload())
         return _read(self._app, _RAW)
 
     @property
     def raw_bytes(self) -> bytes:
         """Immutable measurement payload already owned by Scientific Core."""
+        if self.columns is not None:
+            return self.columns.payload()
         return self._app.store.revisions.get(_RAW).snapshot.payload
+
+    @property
+    def acquisition(self):
+        return self.columns if self.columns is not None else self.raw_bytes
 
     def start_draft(self):
         """Only desktop imports opt into a temporary local journal."""
@@ -157,13 +183,60 @@ class History:
             self._redo -= 1
             self._record_draft()
 
+    def changes_since(self, revision):
+        """Only new Core commands. Use the actual parent, including after Undo."""
+        for event in self._app.commands.events()[revision - 1:]:
+            number = event.after.number
+            payload = b""
+            if event.command_id.startswith("edit-"):
+                node = self._app.store.revisions.get(_settings_ref(number))
+                parent = _read(self._app, node.parents[0])
+                current = json.loads(node.snapshot.payload)
+                payload = _encode({"changes": list(_changes(parent, current))})
+            yield number, event.command_id, payload
+
+    def replay(self, number, command, payload):
+        """Rebuild revisions through the SDK, never assign history state directly."""
+        before = self._state.revision.number
+        if number != before + 1:
+            raise ValueError("Нарушен порядок ревизий.")
+        if command == f"edit-{number}":
+            settings = self.settings
+            for path, value in json.loads(payload)["changes"]:
+                if not path:
+                    settings = value
+                    continue
+                target = settings
+                for key in path[:-1]:
+                    target = target[key]
+                target[path[-1]] = value
+            self.commit(settings)
+        elif command == f"undo-{before}" and not payload:
+            self.undo()
+        elif command == f"redo-{before}" and not payload:
+            self.redo()
+        if self._state.revision.number != number:
+            raise ValueError("Некорректная команда истории.")
+
+    def with_raw(self, raw):
+        """Rebind only the immutable acquisition, preserving the entire Core command tree."""
+        other = History(raw, self.settings_at(1))
+        for number, command, payload in self.changes_since(1):
+            other.replay(number, command, payload)
+        return other._app.checkpoint(compact=True)
+
     def dump(self) -> bytes:
+        if self.columns is not None:
+            return self.with_raw(self.raw)
         return self._app.checkpoint(compact=True)
 
     @classmethod
     def load(cls, data: bytes) -> "History":
         if type(data) is not bytes:
             raise ValueError("Ожидался файл проекта в виде байтов.")
+        if data.startswith(b"SQLite format 3\0"):
+            from .project_store import restore
+            return restore(data)[0]
         try:
             # Core verifies hashes. Replaying only our commands also checks the
             # application schema and every past and future selection, including

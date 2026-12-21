@@ -47,13 +47,14 @@ def _fingerprint(data):
     return ContentFingerprint("raw-bytes-v1", sha256(data).hexdigest())
 
 
-def _install(app, contract, compute):
+def _install(app, contract, compute, *, incremental=False):
     def handler(inputs, parameters):
         (_, source), = inputs
         data = compute(source.snapshot.payload, json.loads(parameters.payload))
         if type(data) is not bytes:
             raise ValueError("Операция должна вернуть результат в виде bytes.")
-        result = ObjectRevision(_RESULT, Snapshot(_OUTPUT, data), (source.ref,))
+        ref = RevisionRef(ObjectId("result"), RevisionId(uuid4().hex)) if incremental else _RESULT
+        result = ObjectRevision(ref, Snapshot(_OUTPUT, data), (source.ref,))
         details = ExecutionDetails(backend=sys.implementation.name, backend_version=sys.version.split()[0])
         return ExecutionOutcome((("result", result),), parameters, details)
 
@@ -74,6 +75,21 @@ def _install(app, contract, compute):
     return app.plugins.select(capability)
 
 
+def prepare_operation(app, name, payload, compute, *, incremental=False):
+    contract = OperationContract(name, 1, (Port("source", _INPUT),),
+                                 (Port("result", _OUTPUT),), parameters=_PARAMS)
+    for schema in (_INPUT, _OUTPUT):
+        app.schemas.register(SchemaDescriptor(schema, schema.type_id, "binary"))
+        app.schemas.register_validator(schema, lambda s: type(s) is Snapshot)
+    app.schemas.register(SchemaDescriptor(_PARAMS, "Operation parameters", "json"))
+    app.schemas.register_validator(_PARAMS, lambda s: type(json.loads(s.payload)) is dict)
+    app.contracts.register(contract)
+    state = app.store.create(_PROJECT)
+    source = ObjectRevision(_SOURCE, Snapshot(_INPUT, payload))
+    app.store.apply(ProjectChange(state.revision, (_SOURCE,), revisions=(source,)))
+    return _install(app, contract, compute, incremental=incremental)
+
+
 def execute(name: str, payload: bytes, params: dict,
             compute: Callable[[bytes, dict], bytes]) -> tuple[bytes, bytes]:
     """Run a local operation once, returning committed bytes and its SDK checkpoint.
@@ -84,19 +100,8 @@ def execute(name: str, payload: bytes, params: dict,
     if type(payload) is not bytes or not callable(compute):
         raise ValueError("Нужны входные данные в виде bytes и функция расчёта.")
     parameters = _parameters(params)
-    contract = OperationContract(name, 1, (Port("source", _INPUT),),
-                                 (Port("result", _OUTPUT),), parameters=_PARAMS)
     with Application() as app:
-        for schema in (_INPUT, _OUTPUT):
-            app.schemas.register(SchemaDescriptor(schema, schema.type_id, "binary"))
-            app.schemas.register_validator(schema, lambda s: type(s) is Snapshot)
-        app.schemas.register(SchemaDescriptor(_PARAMS, "Operation parameters", "json"))
-        app.schemas.register_validator(_PARAMS, lambda s: type(json.loads(s.payload)) is dict)
-        app.contracts.register(contract)
-        state = app.store.create(_PROJECT)
-        source = ObjectRevision(_SOURCE, Snapshot(_INPUT, payload))
-        app.store.apply(ProjectChange(state.revision, (_SOURCE,), revisions=(source,)))
-        selection = _install(app, contract, compute)
+        selection = prepare_operation(app, name, payload, compute)
         step = ScientificStep(uuid4().hex, selection, (Binding("source", _SOURCE),),
                               parameters, select_outputs=True)
         # SDK workflow calls runtime.prepare and commands.apply on the owner

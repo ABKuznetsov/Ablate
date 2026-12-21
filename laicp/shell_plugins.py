@@ -1,5 +1,7 @@
 """Resolve data-only desktop packs without importing any graphics toolkit."""
 import configparser
+from dataclasses import dataclass
+from typing import Callable
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,60 @@ _DEFAULT = "tk"
 _BUILTIN = dict(id="tk", title="Ablate · Tk", version="1", backend="tk", layout="left",
                 description="Ablate", start="signal", log_y=True, accent="#7134A5")
 _UNAVAILABLE = "Оболочка недоступна. Проверьте плагин и его разрешения."
+
+
+def _tk_start(spec, paths, lang):
+    from .tk_shell import run
+    return run(spec, paths, reset=lambda: select(_DEFAULT), lang=lang)
+
+
+def _qt_install():
+    from launcher import sci
+    return sci.install_qt()
+
+
+@dataclass(frozen=True)
+class DesktopAdapter:
+    launch: Callable
+    prepare: Callable | None = None
+    hint: tuple[str, str] | None = None
+
+
+# Only trusted host code implements adapters. Bundled packs select a backend
+# and supply passive settings. None delegates to the host's Qt event loop.
+ADAPTERS = {
+    "tk": DesktopAdapter(_tk_start),
+    "qt": DesktopAdapter(lambda spec, paths, lang: None, _qt_install,
+                         ("Расширенные графики и таблицы. Недостающие библиотеки загрузятся с PyPI.",
+                          "Advanced charts and tables. Missing libraries will download from PyPI.")),
+}
+
+
+def candidates(manager, ids):
+    """Recognised shell packs including ones awaiting user authorization."""
+    from .recipes import validate_shell_id
+    result = {}
+    inventory = manager.center.inventory()
+    for key in sorted(ids):
+        recipe = manager.host.details.get(key, {})
+        if ("shell" not in recipe or recipe["shell"]["backend"] not in ADAPTERS
+                or inventory.get(key, {}).get("features") != ["ui.shell"] or manager.center.issues(key)):
+            continue
+        validate_shell_id(key, recipe)
+        result[key] = recipe
+    return result
+
+
+def enable(manager, key):
+    recipe = candidates(manager, {key}).get(key)
+    if recipe is None:
+        raise ValueError(_UNAVAILABLE)
+    manager.host.verify(key)
+    prepare = ADAPTERS[recipe["shell"]["backend"]].prepare
+    folder = prepare() if prepare else None
+    manager.host.verify(key)
+    manager.configure(key, True, ["ui.shell"], manager.center.policy(key)["settings"])
+    return folder
 
 
 def _profile():
@@ -33,10 +89,9 @@ def _spec(manager, key):
     if ("shell" not in recipe or key in manager.errors
             or not manager.center.allowed(key, "ui.shell")):
         return None
-    if recipe["shell"]["backend"] == "qt":
-        if key != "shell-qt":
-            return None
-    elif not find_spec("tkinter") or not find_spec("_tkinter"):
+    if key not in candidates(manager, {key}):
+        return None
+    if recipe["shell"]["backend"] == "tk" and (not find_spec("tkinter") or not find_spec("_tkinter")):
         return None
     pin = manager.host.verify(key)
     return dict(id=key, version=pin.version, title=recipe["title"],
@@ -80,21 +135,14 @@ def select(identifier):
 
 
 def configure_desktop(qt):
-    """Installer only, in the original user's Sci. No download on normal startup."""
+    """Compatibility entry point for earlier installers."""
     try:
         if not qt:
             select("tk")
             return 0
-        from launcher import sci
         from . import extensions
-        key = "shell-qt"
-        manager = extensions.controller()
-        manager.host.verify(key)
-        if manager.host.details[key].get("shell", {}).get("backend") != "qt":
-            raise ValueError(_UNAVAILABLE)
-        sci.install_qt()
-        manager.configure(key, True, ["ui.shell"], manager.center.policy(key)["settings"])
-        select(key)
+        enable(extensions.controller(), "shell-qt")
+        select("shell-qt")
         return 0
     except Exception:
         import sys
@@ -136,8 +184,6 @@ def launch(paths, *, builtin=False, fallback=False):
             spec = _spec(manager, key)
             if not spec:
                 raise ValueError(_UNAVAILABLE)
-            if spec["backend"] == "qt":
-                return None
         lang = _language(manager)
     except (OSError, KeyError, ValueError):
         if not builtin:
@@ -145,5 +191,4 @@ def launch(paths, *, builtin=False, fallback=False):
         lang = "en"
     if fallback:
         spec["fallback"] = True
-    from .tk_shell import run
-    return run(spec, paths, reset=lambda: select(_DEFAULT), lang=lang)
+    return ADAPTERS[spec["backend"]].launch(spec, paths, lang)

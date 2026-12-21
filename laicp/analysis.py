@@ -478,7 +478,7 @@ class Analysis:
         return dict(output, time=t.copy(), width=width, internal=internal, invalid=invalid,
                     gain_unavailable=unavailable)
 
-    def series_signals(self, kind, smooth=0, periods=0):
+    def series_signals(self, kind, smooth=0, periods=0, *, indices=None):
         """One native-grid record per integration, including repeated uses of a trace.
 
         Sliding display averages apply to full-record stages only. Concentrations
@@ -487,7 +487,11 @@ class Analysis:
         require(isinstance(kind, str) and (kind == "ppm" or kind in FULL_SIGNAL_STAGES),
                 "Неизвестный вид сигнала серии.")
         traces, missing, invalid = [], [], 0
+        selected = set(indices) if indices is not None else None
         for i, item in enumerate(self.items):
+            if selected is not None and i not in selected:
+                traces.append({})
+                continue
             channels = self.trace(i)["channels"]
             values = {}
             if kind == "raw" and not smooth and not periods:

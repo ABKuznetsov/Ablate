@@ -31,6 +31,9 @@ class JsonInterpreter:
                          drift=a.settings.get("drift", {}))
         if node["type"] == "plot":
             value["data"] = self.shell.chart(self.view) if a.items else None
+            if a.items and self.view.mode == "timeline":
+                lines = value["data"]["series"]
+                value["data"]["series"] = {k: list(row) for k, row in lines.items()}
         if node["type"] == "table":
             value["rows"] = a.results(i) if a.items and not a.items[i].get("unmarked") else {}
             value["regions"] = self.shell.regions()
@@ -57,7 +60,7 @@ def main():
     client = Shell(Session.demo()) if args.demo else Shell()
     try:
         if args.project:
-            client.session.load(args.project.read_bytes())
+            client.session.load_path(args.project)
         i = args.index - 1 if args.index is not None else 0
         a = client.session.analysis
         if not a.items and (args.index is not None or args.channel is not None):

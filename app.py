@@ -30,7 +30,12 @@ def launch_desktop(check_qt=None):
     if "--view" in sys.argv[1:] or any(v.startswith("--view=") for v in sys.argv[1:]):
         from laicp.cli import main as portable
         return portable()
-    from laicp import shell_plugins
+    from laicp import components, shell_plugins
+    if components.INSTALLED and not {"--safe-tk", "--safe-qt"}.intersection(sys.argv[1:]):
+        from laicp.first_run import setup
+        status = setup(sys.argv[1:])
+        if status is not None:
+            return status
     paths = [Path(arg) for arg in sys.argv[1:] if arg not in ("--safe-qt", "--safe-tk")]
     if "--safe-tk" in sys.argv[1:]:
         return shell_plugins.launch(paths, builtin=True)

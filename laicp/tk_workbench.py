@@ -166,6 +166,7 @@ def attach(d):
     d.actions = {k: (lambda key=k: invoke(d, _ALIASES.get(key, key))) for k in d.ui["actions"]}
     d.actions.update({
         "open": lambda: _open(d), "save": d.save, "save_as": lambda: d.save(True),
+        "optimize_project": d.optimize_project,
         "new": lambda: d.open_paths([]), "import": d.open_dialog, "import_iolite": d.open_dialog,
         "exit": d.close, "plugins": lambda: d.open_tool("plugins"), "periodic": lambda: _elements(d),
         "shortcuts": lambda: _shortcuts(d),

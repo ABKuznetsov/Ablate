@@ -50,9 +50,15 @@ class Chart:
                 or any(len(row) != len(self.x) for row in self.series.values())):
             raise ValueError("Invalid graph dimensions or time axis.")
         limits = self.x[0], self.x[-1]
-        step = pixel_step(limits, width, len(self.x), self.joined and not full)
-        curves = {key: curve(self.x, y, 0, len(self.x), step, self.log)
-                  for key, y in self.series.items()}
+        curves = None
+        if self.joined and not full and len(self.x) > width:
+            # Tk calls the same physical-pixel M4 reducer as the Qt viewport.
+            # Unlike Qt, Tk already supplies cropped data and needs no index.
+            from scientific_display.motion import screen_curves
+            curves = screen_curves(self.x, self.series, self.log, width)
+        if curves is None:
+            curves = {key: curve(self.x, y, 0, len(self.x), 0, self.log)
+                      for key, y in self.series.items()}
         ranges = [r for points in curves.values() if (r := curve_range(points))]
         if not ranges:
             raise ValueError("No visible values on this scale.")
@@ -69,12 +75,6 @@ class Renderer(Protocol[Output]):
 
 class Presentation(Protocol[Output]):
     def present(self, chart: Chart, *, lang: str = "ru") -> Output: ...
-
-
-def pixel_step(limits, width, count, reduce):
-    if not reduce or count <= 1.5 * width:
-        return 0
-    return 1.5 * (limits[1] - limits[0]) / width
 
 
 def curve_range(points):

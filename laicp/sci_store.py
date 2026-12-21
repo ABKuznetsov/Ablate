@@ -58,11 +58,12 @@ class Store:
         require(folder.resolve() == self.root.resolve() / name, "Проверьте папку плагина.")
         return folder
 
+    def bundled_ids(self):
+        return {_OVERLAP} if self._has_base(_OVERLAP) else set()
+
     def ids(self):
         names = {d.name for d in self.root.glob("*") if pkg.valid_id(d.name) and (d / "active.json").is_file()}
-        if self._has_base(_OVERLAP):
-            names.add(_OVERLAP)
-        return sorted(names)
+        return sorted(names | self.bundled_ids())
 
     def _index(self, name):
         path = self.folder(name) / "active.json"
