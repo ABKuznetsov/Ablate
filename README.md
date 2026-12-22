@@ -13,6 +13,8 @@
 
 **[Download macOS 14+ Installer for Apple Silicon (.pkg)](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.5/Ablate-0.8.5-macOS-arm64.pkg)** · [SHA-256](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.5/Ablate-0.8.5-macOS-arm64.pkg.sha256)
 
+**Upgrading from an earlier macOS version?** Save your project, quit Ablate, and run the full 0.8.5 installer above over your existing installation. A Shell-only update cannot upgrade the macOS launcher. Keep your existing Sci environment.
+
 The macOS installer is unsigned and has not been notarized by Apple.
 
 ## Key features

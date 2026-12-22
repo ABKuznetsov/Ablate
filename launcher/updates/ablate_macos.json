@@ -1,0 +1,25 @@
+{
+  "app_id": "ablate",
+  "manifest_version": 1,
+  "published_at": "2026-12-22T09:12:41Z",
+  "version": "0.8.5",
+  "channel": "stable",
+  "platform_versions": {
+    "macos": "0.8.5"
+  },
+  "summary": [
+    "Для перехода на Ablate 0.8.5 на Mac требуется полный установщик. Обновления одной оболочки недостаточно.",
+    "Для Mac с Apple Silicon и macOS 14 или новее. Сохраните проект и закройте Ablate. Откройте скачанный PKG и установите его поверх предыдущей версии.",
+    "Не удаляйте окружение Sci. Установщик не подписан Apple Developer ID и не прошёл нотарификацию Apple."
+  ],
+  "assets": [
+    {
+      "platform": "macos",
+      "type": "installer",
+      "name": "Ablate-0.8.5-macOS-arm64.pkg",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.5/Ablate-0.8.5-macOS-arm64.pkg",
+      "size_bytes": 35536927,
+      "sha256": "840474bab992a0fb9949500c7d43d6d857daccf2560d79ffd8e9fa2668d577c1"
+    }
+  ]
+}
