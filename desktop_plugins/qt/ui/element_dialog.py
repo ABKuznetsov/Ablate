@@ -140,15 +140,16 @@ class ElementDialog(Dialog):
         if self.session.analysis is not self.a:
             self.note.setText("Серия изменилась. Откройте настройки заново.")
             return
-        settings = self.session.history.settings
-        for i, links in self.links.items():
-            item = settings["items"][i]
-            if links:
-                item["element_references"] = links
-            else:
-                item.pop("element_references", None)
+        contract = self.parent().contract
         try:
-            self.session.edit(settings)
+            settings = contract.calibration_editor_state(self.a)
+            for i, links in self.links.items():
+                item = settings["items"][i]
+                if links:
+                    item["element_references"] = links
+                else:
+                    item.pop("element_references", None)
+            contract.commit_calibration(self.a, settings, bindings_only=True)
         except ValueError as exc:
             self.note.setText(str(exc))
             return

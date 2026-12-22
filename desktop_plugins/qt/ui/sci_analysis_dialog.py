@@ -236,7 +236,7 @@ class AnalysisPlugin(Dialog):
 
     def commit(self):
         try:
-            sci_analysis.apply_intervals(self.manager, self.proposal, self.owner.session)
+            self.owner.contract.apply_plugin_intervals(self.manager, self.proposal)
         except (ValueError, OSError) as exc:
             self.note.setText(tr(str(exc)))
             return

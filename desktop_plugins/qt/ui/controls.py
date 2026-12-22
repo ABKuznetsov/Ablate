@@ -222,6 +222,7 @@ class Calibration(Dialog):
         self.setWindowTitle("Стандарты")
         self.resize(930, 600)
         self.session, self.i, self.a = session, i, session.analysis
+        self.contract = parent.contract
         self.unit = getattr(parent, "unit", "ppm")
         self.unit_name = units.title(self.unit)
         self.internal_unit = self.unit
@@ -594,7 +595,7 @@ class Calibration(Dialog):
         from laicp import comparison_standard
         ids = self.selected_references()
         try:
-            settings = self.session.history.settings
+            settings = self.contract.calibration_editor_state(self.a)
             settings["cal"] = self.calibration()
             standards_workflow.finalize(settings, self.initial_refs, self.comparisons)
             report = comparison_standard.preview(self.a, settings, ids)
@@ -1081,7 +1082,7 @@ class Calibration(Dialog):
         if not self.apply_button.isEnabled():
             return
         try:
-            settings = self.session.history.settings
+            settings = self.contract.calibration_editor_state(self.a)
             if self.comparison_only.isChecked() and not self.comparisons:
                 self.tabs.setCurrentWidget(self.comparison_page)
                 self.error(tr("Добавьте спектры образцов сравнения."))
@@ -1125,8 +1126,7 @@ class Calibration(Dialog):
                     QMessageBox.StandardButton.No)
                 if answer != QMessageBox.StandardButton.Yes:
                     return
-            if settings != self.a.settings:
-                self.session.edit(settings)
+            self.contract.commit_calibration(self.a, settings)
             self.follow_up = follow_up
             self.accept()
         except ValueError as exc:

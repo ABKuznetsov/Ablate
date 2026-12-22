@@ -455,11 +455,11 @@ class ChartTools:
             exclusions(self, pair)
         elif pair[0] < pair[1]:
             if self.session.analysis.items[self.index].get("role") == "blank":
-                from . import blanks
                 a, i = self.session.analysis, self.index
                 start, end = [a.trace(i)["time"][j] for j in pair]
                 try:
-                    blanks.apply(self.session, i, start, end, a.items[i].get("blank_anchor", False))
+                    self.contract.dispatch("set_blank_window", index=i, begin=start, end=end,
+                                           anchor=a.items[i].get("blank_anchor", False), clear_exclusions=False)
                 except ValueError as exc:
                     return self.error(exc)
                 bounds = self.bounds
@@ -470,15 +470,8 @@ class ChartTools:
 
     def change_mask(self, index, pair=None):
         try:
-            settings = self.session.history.settings
-            item = settings["items"][self.index]
-            if pair is None:
-                item["masks"].pop(index)
-                if not item["masks"]:
-                    del item["masks"]
-            else:
-                item["masks"][index].update(start=pair[0], end=pair[1])
-            self.session.edit(settings)
+            self.contract.dispatch("edit_exclusion", index=self.index, position=index,
+                                   span=None if pair is None else list(pair))
         except ValueError as exc:
             return self.error(exc)
         bounds = self.bounds

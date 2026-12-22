@@ -36,6 +36,32 @@ def _folder(key):
     return folder
 
 
+def _removal(identifier):
+    root = repos.profile() / "removed-bundles"
+    if identifier not in repos.BUILTINS - repos.RETIRED or root.is_symlink():
+        raise ValueError("Выберите комплектный плагин.")
+    return root / identifier
+
+
+def removed_bundle(identifier):
+    try:
+        return identifier in repos.BUILTINS - repos.RETIRED and _removal(identifier).is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def removed_bundles():
+    return sorted(identifier for identifier in repos.BUILTINS - repos.RETIRED if removed_bundle(identifier))
+
+
+def hide_bundle(identifier):
+    sci_store._write(_removal(identifier), b"removed\n")
+
+
+def restore_bundle(identifier):
+    _removal(identifier).unlink(missing_ok=True)
+
+
 def plugins():
     keys = set(components.plugins()) if components.INSTALLED else set(_source())
     for path in (repos.profile() / "desktop").glob("*/active.txt"):
@@ -45,7 +71,7 @@ def plugins():
     keys.discard(qt_plugin.KEY)  # Earlier versions had a passive shell-qt wheel.
     if qt_plugin.present():
         keys.add(qt_plugin.KEY)
-    return sorted(keys)
+    return sorted(key for key in keys if not removed_bundle(key[7:]))
 
 
 def verified_path(key, pin):

@@ -259,7 +259,8 @@ def existing_qt(root, *, current=False):
     for folder in candidates(root):
         if current and folder.resolve() == here:
             continue
-        if ready(folder) and _qt_check(python_in(folder)):
+        python = python_in(folder)
+        if python.is_file() and _qt_check(python):
             return folder
     return None
 
@@ -304,11 +305,11 @@ def launch(folder, args):
     if Path(sys.prefix) == folder:
         return fast_start.main()
     python = python_in(folder)
-    if os.name == "nt" and sys.stdout is None:
+    if os.name == "nt" and sys.stdout is None and python.with_name("pythonw.exe").is_file():
         python = python.with_name("pythonw.exe")
     command = [str(python), "-I", "-B", str(HERE / "fast_start.py"), *args]
     if os.name == "nt":
-        return subprocess.call(command)
+        return subprocess.call(command, creationflags=_HIDDEN if sys.stdout is None else 0)
     os.execv(command[0], command)
 
 

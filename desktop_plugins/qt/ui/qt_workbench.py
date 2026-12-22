@@ -143,6 +143,10 @@ def create(w, toolbar, layout, spec):
                 w.commands[key] = action
             else:
                 menu.addAction(w.commands[key])
+    from .update_notice import show_changes
+    changes = spec["help"].get("release_notes")
+    if changes:
+        w.action(w.menus["help"], ui_schema.label(changes, w.ui_language), lambda: show_changes(w))
     w.commands["toggle_sidebar"].setCheckable(True)
     w.commands["toggle_sidebar"].setChecked(True)
     w.commands["demo"].setCheckable(True)

@@ -530,9 +530,9 @@ class _Method(tk.Toplevel):
             return
         self.authorize("project.apply")
         if self.stage:
-            pipeline.apply(self.manager, self.d.session, self.proposal)
+            self.d.contract.apply_plugin_processing(self.manager, self.proposal)
         else:
-            sci_analysis.apply_intervals(self.manager, self.proposal, self.d.session)
+            self.d.contract.apply_plugin_intervals(self.manager, self.proposal)
         self.d.refresh()
         self.destroy()
 

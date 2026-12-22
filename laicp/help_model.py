@@ -244,6 +244,7 @@ _LABEL_TOPICS = {label: key for key, labels in _LABEL_GROUPS.items() for label i
 _LAYOUT = {
     "version": 1,
     "browse": {"command": "help_catalog", "shortcut": "F1"},
+    "release_notes": {"label": {"ru": "Что нового…", "en": "What’s new…"}},
     "inspect": {"command": "help_topic", "shortcut": "Shift+F1", "toolbar_action": "help",
                 "label": {"ru": "Справка по клику", "en": "Click for help"}},
     "calculation": {"command": "explain_result", "readings": "result_readings",

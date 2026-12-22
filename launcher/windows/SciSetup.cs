@@ -12,8 +12,8 @@ using System.Text;
 using System.Windows.Forms;
 
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.7.2")]
-[assembly: System.Reflection.AssemblyVersion("0.8.4.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.8.4.0")]
+[assembly: System.Reflection.AssemblyVersion("0.8.5.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.8.5.0")]
 
 internal sealed class SciSetup
 {

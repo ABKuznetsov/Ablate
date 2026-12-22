@@ -490,7 +490,7 @@ class ProcessingPanel(QWidget):
             options = {"despike_threshold": self.threshold.currentData()} if self.spikes.isChecked() else {}
             if self.model.currentData() == "poisson":
                 options["pool"] = self.pool.currentData()
-            self.draft = w.shell.processing_draft(w.index, self.bg.currentData(), self.spikes.isChecked(),
+            self.draft = w.contract.processing_draft(w.index, self.bg.currentData(), self.spikes.isChecked(),
                 self.periods.currentData(), model=self.model.currentData(), targets=self.target_ids(), **options)
             self.future = _WORKER.submit(self.draft.compute)
             self.poll.start()
@@ -522,8 +522,8 @@ class ProcessingPanel(QWidget):
         model = self.model.currentData()
         options = {"pool": self.pool.currentData()} if model == "poisson" else {}
         try:
-            draft = w.shell.background_draft(w.index, self.bg.currentData(), model,
-                                             targets=self.target_ids(), **options)
+            draft = w.contract.background_draft(w.index, self.bg.currentData(), model,
+                                                targets=self.target_ids(), **options)
             if draft.preview.settings == w.a.settings:
                 w.message("Этот фон уже применяется.")
                 return
@@ -547,7 +547,7 @@ class ProcessingPanel(QWidget):
         pending = (self.spikes.isChecked(), self.threshold.currentData(), self.periods.currentData())
         destination = self.destination.currentData()
         targets = self.target_ids()
-        w.shell.commit_processing(self.draft)
+        w.contract.commit_processing(self.draft)
         w.refresh()
         if pending != (self.spikes.isChecked(), self.threshold.currentData(), self.periods.currentData()):
             with (QSignalBlocker(self.spikes), QSignalBlocker(self.threshold),
@@ -564,7 +564,7 @@ class ProcessingPanel(QWidget):
 
     def commit(self):
         try:
-            self.owner.shell.commit_processing(self.draft)
+            self.owner.contract.commit_processing(self.draft)
             self.owner.refresh()
         except ValueError as exc:
             self.display(str(exc))

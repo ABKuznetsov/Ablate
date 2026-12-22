@@ -668,7 +668,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
     def show_regions(self, show):
         self.regions.setVisible(show)
         if show:
-            self.regions.sync(self.shell, self.index)
+            self.regions.sync(self.contract, self.index)
             self.center.initialize(self.center.defaults)
 
     def select_region(self, index):
@@ -678,16 +678,16 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.tree.scrollToItem(self.tree.currentItem())
 
     def include_regions(self, indices, enabled):
-        indices = [i for i in indices if not self.a.items[i].get("unmarked")]
+        indices = [i for i in indices if self.contract.dispatch("measurement_info", index=i)["marked"]]
         if not indices:
             self.message("Сначала задайте фон и сигнал.")
             return
         try:
-            self.shell.include_regions(indices, enabled)
+            self.contract.dispatch("set_included", indices=indices, enabled=enabled)
             self.message(("Включено в расчёт" if enabled else "Исключено из расчёта") +
                          f"   ·   {len(indices)}   ·   Отмена Ctrl+Z")
         except ValueError as exc:
-            self.regions.analysis = None
+            self.regions.project_stamp = None
             self.error(exc)
         self.refresh()
 
@@ -865,7 +865,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.tabs.setCurrentIndex(1)
 
     def toggle_interval_lock(self, enabled):
-        self.session.lock_intervals = enabled
+        policy = self.contract.snapshot().changes["interval_policy"]
+        self.contract.dispatch("set_interval_policy", protect=enabled, limit_spots=policy["limit_spots"])
         if self.a.items:
             self.plot.cancel_pick()
             self.sync_interval_lock()
@@ -873,9 +874,10 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.draw()
 
     def sync_interval_lock(self):
-        locked = self.session.intervals_locked(self.index)
+        state = self.contract.snapshot().changes
+        locked = bool(state["measurement"] and state["measurement"]["locked"])
         with QSignalBlocker(self.interval_lock):
-            self.interval_lock.setChecked(self.session.lock_intervals)
+            self.interval_lock.setChecked(state["interval_policy"]["protect"])
         self.plot.intervals_locked = locked
         for key, pick in self.pick_buttons.items():
             pick.setEnabled(not self.blank and (not self.unmarked if key == "mask" else not locked))
@@ -1270,7 +1272,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                 self.results_panel.refresh()
             self.processor.sync()
             if self.regions_b.isChecked():
-                self.regions.sync(self.shell, self.index)
+                self.regions.sync(self.contract, self.index)
             background = a.settings.get("drift", {}).get("background")
             self.series_bg.setChecked(background in ("robust", "poisson"))
             self.series_bg.setText("Редкий счёт" if background == "poisson" else "Устойчивый фон")
@@ -1866,14 +1868,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         menu.exec(self.tree.viewport().mapToGlobal(pos))
         menu.deleteLater()
 
-    def apply(self, modify, index=None, *, removed=None):
-        settings = self.session.history.settings
+    def edit_project(self, command, **params):
         try:
-            modify(settings["items"][self.index], settings)
-            if settings != self.a.settings:
-                self.session.edit(settings, removed=removed)
-            if index is not None:
-                self.index = index
+            self.contract.dispatch(command, **params)
         except ValueError as exc:
             self.error(exc)
             return False
@@ -1887,7 +1884,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
 
     def parameters(self):
         from .measurement_dialog import MeasurementDialog
-        dlg = MeasurementDialog(self.shell, self.index, self)
+        dlg = MeasurementDialog(self.contract, self.index, self)
         if dlg.exec():
             self.refresh()
         dlg.deleteLater()
@@ -1895,7 +1892,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
     def integration(self, indices=None):
         if indices or not self.blank:
             from .integration_dialog import IntegrationDialog
-            dlg = IntegrationDialog(self.shell, indices[0] if indices else self.index, self)
+            dlg = IntegrationDialog(self.contract, indices[0] if indices else self.index, self)
             if indices:
                 dlg.set_scope(indices)
             if dlg.exec():
@@ -1929,13 +1926,13 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         if not self.refreshing:
             k = self.periods.currentData()
             try:
-                self.a.profile(self.index, k)
+                self.contract.dispatch("set_averaging", index=self.index, periods=k)
             except ValueError as exc:
                 with QSignalBlocker(self.periods):
                     self.periods.setCurrentIndex(self.periods.findData(self.item.get("periods", 0)))
                 self.message(str(exc))
                 return
-            self.apply(lambda s, p: s.update(periods=k))
+            self.refresh()
 
     def set_field(self, key, field, editor):
         if self.refreshing or not editor.isModified() or self.blank:
@@ -1962,9 +1959,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             return
         try:
             if self.blank:
-                from laicp import blanks
                 start, end = [self.trace["time"][j] for j in bounds["bg"]]
-                blanks.apply(self.session, self.index, start, end, self.item.get("blank_anchor", False))
+                self.contract.dispatch("set_blank_window", index=self.index, begin=start, end=end,
+                                       anchor=self.item.get("blank_anchor", False), clear_exclusions=False)
             else:
                 self.contract.dispatch("set_intervals", bg=bounds.get("bg", []), signal=bounds.get("signal", []))
         except ValueError as exc:
@@ -2071,11 +2068,11 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
     def review_spikes(self, indices):
         from laicp.language import tr
         try:
-            count = self.session.review_spikes(indices, ask_spikes=self._auto_spikes)
+            result = self.contract.auto_intervals(indices, ask_spikes=self._auto_spikes, review=True)
         except (ValueError, OSError) as exc:
             self.error(exc)
             return
-        added = self.session.last_auto_exclusions
+        count, added = result["candidates"], result["exclusions"]
         if added:
             self.refresh()
         self.message(tr("Подозрительные участки") + f" · {count}   " +
@@ -2090,17 +2087,18 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         try:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
-                applied, skipped = self.session.auto_many(indices, ask_spikes=self._auto_spikes)
+                result = self.contract.auto_intervals(indices, ask_spikes=self._auto_spikes)
             finally:
                 QApplication.restoreOverrideCursor()
         except (ValueError, OSError) as exc:
             self.error(exc)
             return
+        applied, skipped = result["applied"], result["skipped"]
         if applied:
             self.refresh()
         message = tr("Предложены интервалы") + f" · {len(applied)}"
-        if self.session.last_auto_exclusions:
-            message += "   ·   " + tr("Исключено участков") + f" · {self.session.last_auto_exclusions}"
+        if result["exclusions"]:
+            message += "   ·   " + tr("Исключено участков") + f" · {result['exclusions']}"
         if skipped:
             message += "   ·   " + tr("Пропущено") + f" · {len(skipped)}"
         if applied:
@@ -2117,14 +2115,14 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         if dispatch(self, "intervals"):
             return
         try:
-            self.session.auto(self.index, ask_spikes=self._auto_spikes)
+            result = self.contract.auto_intervals([self.index], ask_spikes=self._auto_spikes, current=True)
         except (ValueError, OSError) as exc:
             self.error(exc)
             return
         self.refresh()
-        if self.session.last_auto_exclusions:
+        if result["exclusions"]:
             from laicp.language import tr
-            self.message(tr("Исключено участков") + f" · {self.session.last_auto_exclusions}  ·  Ctrl+Z")
+            self.message(tr("Исключено участков") + f" · {result['exclusions']}  ·  Ctrl+Z")
 
     def analytics(self, mode="detection"):
         if self.unmarked:
@@ -2158,15 +2156,16 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         dialog.deleteLater()
 
     def toggle_background(self, checked):
-        config = dict(self.a.settings.get("drift", {}), background="robust" if checked else "local")
+        config = self.contract.dispatch("drift_configuration")
+        config["background"] = "robust" if checked else "local"
         config.pop("pool", None)
-        self.shell.drift(config, commit=True)
+        self.contract.dispatch("apply_drift", config=config)
         self.refresh()
 
     def drift(self):
         from .drift_dialog import DriftDialog
         channel = self.trend_channel.currentData() if self.tabs.currentIndex() == 2 else self.channel
-        dialog = DriftDialog(self.shell, self.index, channel, self)
+        dialog = DriftDialog(self.contract, self.index, channel, self)
         if self.tabs.currentIndex() == 2:
             dialog.role.setCurrentIndex(max(0, dialog.role.findData(self.trend_role.currentData())))
             dialog.kind.setCurrentIndex(dialog.kind.findData(self.trend_kind.currentData()))
@@ -2209,7 +2208,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.message("Добавлен участок той же записи. Задайте его границы сигнала.")
 
     def remove(self):
-        changed_links = self.shell.removal_changes_bindings(self.index)
+        if not self.contract.enabled("remove_region"):
+            return
+        changed_links = self.contract.dispatch("removal_changes_bindings", index=self.index)
         if changed_links:
             if QMessageBox.question(self, "Эталоны по элементам",
                     "После удаления измерения часть поэлементных привязок будет потеряна. "
@@ -2293,7 +2294,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             periods = self.item.get("periods", 0) if self.a.items else 0
             options = dict(result_label=self.result_label(), unit=self.unit) if numerical else {}
             if op == "save":
-                self.session.save_project(path, save_file)
+                self.contract.save_project(path, save_file)
             else:
                 save_file(path, self.session.export(op, self.index, self.channel, periods, **options))
         except (ValueError, OSError) as exc:
@@ -2324,7 +2325,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         if not self.save():
             return
         try:
-            before, after = self.session.optimize_project()
+            before, after = self.contract.optimize_project()
         except (OSError, ValueError) as exc:
             self.error(exc)
             return
@@ -2367,9 +2368,10 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.error(exc)
 
     def discard_draft(self):
-        draft = self.session.history.draft
-        if not self.session.history.discard_draft():
-            self.error("Не удалось удалить временный проект." + "\n" + str(draft.path))
+        try:
+            self.contract.discard_project_draft()
+        except OSError as exc:
+            self.error(exc)
 
     def allow_close(self):
         if not self.dirty:
@@ -2433,8 +2435,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             return
         if self.allow_close():
             self.discard_draft()
-            self.shell = Shell()
-            self.session = self.shell.session
+            self.session = self.contract.use_project(Session())
+            self.shell = self.contract.shell
             self.changed_series()
 
     def tour(self, code):
@@ -2459,13 +2461,13 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         if self._before_demo is not None:
             self.end_demo()
             return
-        self._before_demo = (self.shell, self.path, self.saved, self.index, self.channel, self.hidden.copy(),
+        self._before_demo = (self.session, self.path, self.saved, self.index, self.channel, self.hidden.copy(),
                              self.tabs.currentIndex(), self.mode.currentData(), self.log.isChecked(),
                              self.separate.isChecked(), self.search.text(), workspaces.snapshot(self))
         self.processor.stop()
         self.results_dialog.hide()
-        self.shell = Shell(Session.demo())
-        self.session = self.shell.session
+        self.session = self.contract.use_project(Session.demo())
+        self.shell = self.contract.shell
         self.demo_action.setChecked(True)
         self.changed_series()
         self.message("Демонстрационный режим. Чтобы вернуться к проекту, снимите галочку в меню «Справка».")
@@ -2477,11 +2479,12 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.processor.stop()
         self.results_dialog.hide()
         self.discard_draft()
-        (self.shell, self.path, self.saved, self.index, self.channel, self.hidden,
+        (session, self.path, self.saved, self.index, self.channel, self.hidden,
          tab, mode, log, separate, search, state) = self._before_demo
         self._before_demo = None
         self.demo_action.setChecked(False)
-        self.session = self.shell.session
+        self.session = self.contract.use_project(session, index=self.index)
+        self.shell = self.contract.shell
         self.refreshing = True
         self.tabs.setCurrentIndex(tab)
         self.mode.setCurrentIndex(self.mode.findData(mode))
@@ -2530,21 +2533,21 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             if archive:
                 QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
                 try:
-                    incoming = request.load(**{"auto_mark": example, **(options or {})})
+                    incoming = self.contract.stage_project(request, draft=not project or example,
+                                                           **{"auto_mark": example, **(options or {})})
                 finally:
                     QApplication.restoreOverrideCursor()
             else:
-                incoming = request.load(**{"auto_mark": example, **(options or {})})
+                incoming = self.contract.stage_project(request, draft=not project or example,
+                                                       **{"auto_mark": example, **(options or {})})
         except (ValueError, OSError) as exc:
             self.error(exc)
             return False
-        if not project or example:
-            incoming.history.start_draft()
         self.processor.stop()
         self.results_dialog.hide()
         self.discard_draft()
-        self.session = incoming
-        self.shell = Shell(incoming)
+        self.session = self.contract.use_project(incoming)
+        self.shell = self.contract.shell
         self.changed_series(request.project_path if not example else None, imported=not project)
         if not example:
             folders.remember("project" if project else "import", request.paths[0])

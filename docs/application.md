@@ -32,14 +32,20 @@ python -IB launcher/sci.py --cli series.acf --workflow docs/workflow.json --save
 | --- | --- |
 | Измерения и расчёты | `select_measurement`, `results`, `signal_data`, `apply_processing` |
 | Интервалы | `window_info`, `set_intervals`, `create_interval`, `change_interval`, `copy_intervals`, `paste_intervals` |
-| История | `undo`, `redo` |
+| Разметка серии | `preview_integration`, `integrate_measurements`, `confirm_intervals`, `set_interval_policy` |
+| Исключения и холостые пробы | `set_exclusions`, `edit_exclusion`, `set_blank_window` |
+| История | `processing_history`, `compare_processing_revisions`, `name_revision`, `restore_revision`, `undo`, `redo` |
 | Редактирование серии | `rename_series`, `rename_measurement`, `duplicate_region`, `remove_region` |
+| Параметры измерений | `measurement_info`, `list_regions`, `configure_measurement`, `move_measurements`, `set_included`, `set_averaging` |
+| Дрейф и журнал лазера | `drift_configuration`, `preview_drift`, `apply_drift`, `preview_laser_log`, `apply_laser_log` |
 | Локальные методы | `list_methods`, `preview_method` |
 | Справка и происхождение чисел | `help_catalog`, `help_topic`, `explain_result`, `result_readings` |
 | Фракционирование в точках | `set_downhole` |
 | Отчёты | Встроенная сводка `report.layout-series.summary` и команды `report.<плагин>.<таблица>` включённых [плагинов разметки](plugins.md) |
 
 Сводка серии возвращает таблицу с одной строкой на измерение. В ней указаны тип измерения, число каналов, длительность фона и сигнала, число отсчётов сигнала, число исключённых участков и состояние проверки. Команда доступна для чтения при открытой серии. Идентификатор сохранён для ранее записанных сценариев.
+
+Для окон редактирования сначала прочитайте состояние и запомните `version`. Передайте его как `expected_version` вместе с подтверждённым изменением. Если серия изменилась после предпросмотра, приложение вернёт `version_conflict`. Полученные снимки параметров можно использовать в форме без изменения проекта.
 
 `list_methods` перечисляет установленные локальные методы плагинов с версией и необходимыми разрешениями. Для выдачи таблицы через `preview_method` требуются права на данные, расчёт и экспорт. Разрешения проверяются повторно при получении результата. Сценарий не может сам выдать себе права. Например, после разрешения плагина «Наложения изотопов» можно запросить таблицу для каналов демосерии.
 

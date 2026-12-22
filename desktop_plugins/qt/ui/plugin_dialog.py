@@ -123,6 +123,8 @@ class PluginCenter(LayerActions, Dialog):
         self.plugins.check.setVisible(False)
         self.plugins.offer.setVisible(False)
         menu = self.plugins.packages.menu()
+        self.restore_menu = menu.addMenu("Вернуть из комплекта…")
+        self._restore_bundled_menu()
         self.scientific_add = self._package_action(menu, "Установить научный метод (.sciplugin)…", "scientific")
         menu.insertAction(self.plugins.add, self.scientific_add)
         self.shell_add = self._package_action(menu, "Установить оболочку (.whl)…", "shell_pack")
@@ -441,6 +443,7 @@ class PluginCenter(LayerActions, Dialog):
 
     def sync_menu(self):
         self._display_versions()
+        self._restore_bundled_menu()
         self.owner.sync_plugin_menu()
         self.refresh_languages()
         from laicp import ui_schema
@@ -459,7 +462,22 @@ class PluginCenter(LayerActions, Dialog):
         self.method_info()
         self.sync_menu()
 
+    def _restore_bundled_menu(self):
+        menu = getattr(self, "restore_menu", None)
+        if menu is None:
+            return
+        from laicp import plugin_storage
+        menu.clear()
+        removed = plugin_storage.removed_bundles()
+        menu.menuAction().setVisible(bool(removed))
+        for key in removed:
+            action = self._package_action(menu, key, "restore_bundled:" + key)
+            menu.addAction(action)
+
     def plugin_action(self, action, identifier):
+        if action.startswith("restore_bundled:"):
+            identifier = action.removeprefix("restore_bundled:")
+            action = "restore_bundled"
         key = "plugin:" + identifier
         try:
             if action in ("mini", "full"):
@@ -486,7 +504,9 @@ class PluginCenter(LayerActions, Dialog):
             elif action == "offer":
                 if identifier in self.available:
                     self.show_offers((self.available[identifier],), single=True)
-            elif action == "remove" and _confirmed(self, f"Удалить все установленные версии {identifier}?"):
+            elif action == "restore_bundled":
+                self.change(key, action)
+            elif action == "remove" and _confirmed(self, plugin_ui.removal_prompt(identifier)[0]):
                 self.change(key, "remove")
             elif action == "export":
                 _save(self, *plugin_ui.export_package(self.manager, identifier))
@@ -1006,7 +1026,7 @@ class Preview(Dialog):
 
         def commit():
             try:
-                pipeline.apply(self.manager, self.owner.session, result)
+                self.owner.contract.apply_plugin_processing(self.manager, result)
                 self.owner.refresh()
                 self.owner.message("Обработка применена · " + self.title)
                 dlg.accept()

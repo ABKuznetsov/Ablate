@@ -40,6 +40,13 @@ def caption(a, i, tr):
             f"  ·  N₀ = {hi-lo+1}" + ("  ·  " + tr("Тренд фона") if item.get("blank_anchor") else ""))
 
 
+def seconds(start, end):
+    try:
+        return [float(str(value).strip().replace(",", ".")) for value in (start, end)]
+    except (ValueError, TypeError):
+        raise ValueError("Введите границы в секундах.") from None
+
+
 def inspect(a, i, start=None, end=None, *, clear_masks=False):
     item, trace = a.items[i], a.trace(i)
     require(item.get("role") == "blank", "Выберите холостую пробу.")
@@ -47,10 +54,7 @@ def inspect(a, i, start=None, end=None, *, clear_masks=False):
     if start is None and end is None:
         lo, hi = bounds(item, trace)
     else:
-        try:
-            start, end = [float(str(x).strip().replace(",", ".")) for x in (start, end)]
-        except (ValueError, TypeError):
-            raise ValueError("Введите границы в секундах.") from None
+        start, end = seconds(start, end)
         require(isfinite(start) and isfinite(end) and t[0] <= start < end <= t[-1],
                 "Выберите границы внутри записи.")
         lo, hi = bisect_left(t, start), bisect_right(t, end) - 1

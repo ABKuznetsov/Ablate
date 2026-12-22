@@ -20,6 +20,35 @@ _OFFERS = {"plugins": "Обновления плагинов", "shell": "Обн�
            "app": "Ablate · полный установщик"}
 
 
+def show_changes(owner, *, automatic=False):
+    from laicp import release_notes
+
+    content = release_notes.current(owner.ui_language, unseen=automatic)
+    if content is None:
+        return
+    existing = getattr(owner, "_release_notes_window", None)
+    if existing is not None:
+        existing.raise_()
+        return existing
+    title, notes = content
+    dialog = owner._release_notes_window = Dialog(owner)
+    dialog.setWindowTitle(title)
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    dialog.resize(510, 250)
+    body = lay(dialog, 12, 8, True)
+    text = QPlainTextEdit("\n\n".join("• " + entry for entry in notes))
+    text.setReadOnly(True)
+    body.addWidget(text)
+    body.addWidget(row(None, button(tr("Закрыть"), dialog.close)))
+    dialog.finished.connect(lambda: setattr(owner, "_release_notes_window", None))
+    dialog.show()
+    try:
+        release_notes.remember()
+    except OSError:
+        pass
+    return dialog
+
+
 def _lookup(source, future):
     try:
         future.set_result(startup_updates.lookup(source))

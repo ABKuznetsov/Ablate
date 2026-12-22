@@ -155,7 +155,7 @@ shell-lab = "lab_ui:launch"
 Из корня репозитория соберите новую версию плагина.
 
 ```sh
-python -IBS scripts/build_plugin_catalog.py --qt-version 1.2.11
+python -IBS scripts/build_plugin_catalog.py --qt-version 1.2.12
 python -IBS scripts/build_plugin_catalog.py --check
 ```
 

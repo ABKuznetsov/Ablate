@@ -159,7 +159,24 @@ class Controller(PackageController):
 
     def change(self, identifier, action, path=None, digest=None):
         if action == "remove":
-            return super().change(identifier, action, path, digest)
+            from . import shell_plugins
+            selected = shell_plugins.preference() == identifier
+            super().change(identifier, action, path, digest)
+            if selected:
+                shell_plugins.select("tk")
+            return
+        if action == "restore_bundled":
+            if not plugin_storage.removed_bundle(identifier):
+                raise ValueError("Выберите удалённый комплектный плагин.")
+            plugin_storage.restore_bundle(identifier)
+            self.reload()
+            if identifier not in self.center.inventory():
+                error = self.errors.get(identifier) or "Комплектный пакет недоступен."
+                plugin_storage.hide_bundle(identifier)
+                self.reload()
+                raise ValueError(error)
+            self.center.record(identifier, "Комплектный плагин восстановлен.")
+            return
         target = digest
         if action in ("rollback", "reset"):
             if identifier in self.host.external_ids:

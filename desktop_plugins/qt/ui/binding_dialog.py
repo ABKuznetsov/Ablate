@@ -187,7 +187,7 @@ class BindingDialog(Dialog):
         self.setModal(True)
         self.resize(1110, 650)
         self.setMinimumSize(920, 505)
-        self.session = session
+        self.contract = parent.contract
         self.unit = getattr(parent, "unit", "ppm")
         unit = units.title(self.unit)
         self.a = a = session.analysis
@@ -350,7 +350,7 @@ class BindingDialog(Dialog):
                         values[channel] = _internal_ppm(field.text(), self.unit)
                     except ValueError as exc:
                         raise ValueError(isotope(channel) + " · " + str(exc)) from None
-            params = self.session.history.settings
+            params = self.contract.calibration_editor_state(self.a)
             lost_elements = False
             for j in self.selection:
                 item = params["items"][j]
@@ -372,7 +372,7 @@ class BindingDialog(Dialog):
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
-            self.session.edit(params)
+            self.contract.commit_calibration(self.a, params, bindings_only=True)
         except ValueError as exc:
             QMessageBox.warning(self, self.windowTitle(), str(exc))
             return

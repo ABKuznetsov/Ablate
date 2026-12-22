@@ -139,18 +139,8 @@ class Routine:
         source = self.sender()
         if hasattr(source, "_masks") and source._masks is not current:
             return
-        def change(item, _):
-            masks = item["masks"]
-            if start is None:
-                masks.pop(position)
-                if not masks:
-                    item.pop("masks")
-                return
-            left, right = item["signal"]
-            if not left <= start <= end <= right:
-                raise ValueError(tr("Выделите участок внутри окна сигнала."))
-            masks[position].update(start=start, end=end)
-        if self.apply(change):
+        if self.edit_project("edit_exclusion", index=self.index, position=position,
+                             span=None if start is None else [start, end]):
             self.message("Участок возвращён в расчёт. Отмена · Ctrl+Z" if start is None else
                          "Границы исключения изменены. Отмена · Ctrl+Z")
 

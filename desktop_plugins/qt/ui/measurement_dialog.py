@@ -4,26 +4,25 @@ from PySide6.QtWidgets import QCheckBox, QFormLayout, QLineEdit, QMessageBox
 
 from .dialogs import Dialog
 from .controls import button, combo, frame, label, lay, number, row, gas_fields
+from laicp.desktop_api import ActionRequest
 from laicp.shell import KINDS, ROLES
 
 
 class MeasurementDialog(Dialog):
-    def __init__(self, shell, index, parent=None):
+    def __init__(self, contract, index, parent=None):
         super().__init__(parent)
-        self.shell, self.index = shell, index
-        analysis = shell.session.analysis
-        item = analysis.items[index]
+        self.contract, self.index = contract, index
+        item = contract.dispatch("measurement_info", index=index)
+        self.version = contract.version
         self.original_speed = item["speed"]
-        trace = analysis.trace(index)
-        meta = trace.get("metadata", {})
 
         self.setWindowTitle("Параметры измерения")
         self.setModal(True)
         self.setMinimumWidth(420)
         root = lay(self, 16, 10, True)
         root.addWidget(label(item["name"], "sampleTitle", True))
-        details = "  ·  ".join(filter(None, (meta.get("instrument"), meta.get("acquired"))))
-        root.addWidget(label("\n".join(filter(None, (trace["source"], details))), "sub", True))
+        details = "  ·  ".join(filter(None, (item["instrument"], item["acquired"])))
+        root.addWidget(label("\n".join(filter(None, (item["source"], details))), "sub", True))
 
         panel = frame()
         root.addWidget(panel)
@@ -42,7 +41,7 @@ class MeasurementDialog(Dialog):
         self.form.addRow("Частота лазера, Гц", self.laser)
         self.form.addRow("Скорость, мкм/с", self.speed)
         self.form.addRow(label("Газы всей серии · поиск наложений", "sub"))
-        self.gas_boxes = gas_fields(self.form, analysis.settings)
+        self.gas_boxes = gas_fields(self.form, {"gases": item["gases"]})
 
         self.same = QCheckBox()
         root.addWidget(self.same)
@@ -65,9 +64,10 @@ class MeasurementDialog(Dialog):
             kind = self.kind.currentData()
             laser = number(self.laser)
             speed = number(self.speed) if kind == "profile" else self.original_speed
-            self.shell.measurement(self.index, kind, self.role.currentData(), laser, speed,
-                                   same_kind=self.same.isChecked(),
-                                   gases={k: box.currentData() for k, box in self.gas_boxes.items()})
+            change = dict(index=self.index, kind=kind, role=self.role.currentData(), laser=laser, speed=speed,
+                          same_kind=self.same.isChecked(),
+                          gases={key: box.currentData() for key, box in self.gas_boxes.items()})
+            self.contract.dispatch(ActionRequest("configure_measurement", change, self.version))
         except ValueError as exc:
             QMessageBox.warning(self, self.windowTitle(), str(exc))
             return

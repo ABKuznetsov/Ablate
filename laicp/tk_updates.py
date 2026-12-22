@@ -18,6 +18,33 @@ _RELEASES = "https://github.com/ABKuznetsov/Ablate/releases/latest"
 _POLL_MS = 120
 
 
+def show_changes(root, lang, *, automatic=False):
+    from . import release_notes
+
+    content = release_notes.current(lang, unseen=automatic)
+    if content is None:
+        return
+    existing = getattr(root, "_release_notes_window", None)
+    if existing is not None and existing.winfo_exists():
+        existing.lift()
+        return existing
+    title, notes = content
+    window = root._release_notes_window = tk.Toplevel(root)
+    window.title(title)
+    window.transient(root)
+    text = ScrolledText(window, width=64, height=10, wrap="word", padx=12, pady=10)
+    text.insert("1.0", "\n\n".join("• " + entry for entry in notes))
+    text.configure(state="disabled")
+    text.pack(padx=10, pady=(10, 0), fill="both", expand=True)
+    ttk.Button(window, text="Закрыть" if lang == "ru" else "Close", command=window.destroy).pack(pady=10)
+    window.bind("<Escape>", lambda _: window.destroy())
+    try:
+        release_notes.remember()
+    except OSError:
+        pass
+    return window
+
+
 def _settings():
     try:
         data = json.loads((shell_plugins._profile() / "tk-updates.json").read_text(encoding="utf-8"))

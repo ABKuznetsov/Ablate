@@ -3,7 +3,7 @@ from copy import deepcopy
 from dataclasses import asdict
 import json
 
-from . import review, ui_schema, ui_shortcuts
+from . import project_actions, review, ui_schema, ui_shortcuts
 from .composition import layout_plan
 from .frontend import API_VERSION, ActionError, ActionRequest, FrontendCapabilities, StatePatch, present, validate_parameters
 from .language import tr
@@ -67,6 +67,133 @@ class Application:
         self.language = language
         self.sync()
 
+    def _local_edit(self, operation, *args, **params):
+        if self._publishing:
+            raise ActionError("publishing_state", "Дождитесь завершения обновления интерфейса.")
+        if self.read_only:
+            raise ActionError("command_unavailable", tr("Команда недоступна в текущем состоянии."))
+        result = operation(*args, **params)
+        self.sync()
+        return result
+
+    def stage_project(self, source, *, draft=False, **options):
+        """Read an explicitly selected input before replacing the open project."""
+        incoming = source.load(**options)
+        if draft:
+            incoming.history.start_draft()
+        return incoming
+
+    def use_project(self, session, *, index=0):
+        """Adopt a validated project staged by a local client."""
+        def activate():
+            self.shell = Shell(session)
+            self.index = index
+            self.review = review.Review()
+        self._local_edit(activate)
+        return session
+
+    def save_project(self, path, writer):
+        """The client selects the path and supplies the platform's atomic writer."""
+        self._local_edit(self.shell.session.save_project, path, writer)
+
+    def optimize_project(self):
+        return self._local_edit(self.shell.session.optimize_project)
+
+    def discard_project_draft(self):
+        history = self.shell.session.history
+        path = history.draft.path if history.draft else None
+        if not history.discard_draft():
+            raise OSError("Не удалось удалить временный проект.\n" + str(path))
+
+    def processing_draft(self, index, background, despike, periods, **options):
+        return self.shell.processing_draft(index, background, despike, periods, **options)
+
+    def background_draft(self, index, background, model, **options):
+        return self.shell.background_draft(index, background, model, **options)
+
+    def local_background_draft(self, index, channels, method):
+        return self.shell.local_background_draft(index, channels, method)
+
+    def commit_processing(self, draft):
+        self._local_edit(self.shell.commit_processing, draft)
+
+    def calibration_editor_state(self, original):
+        """Return a detached settings draft for the current calibration editor."""
+        self._check_revision(original)
+        return self.shell.session.history.settings
+
+    def commit_calibration(self, original, draft, *, bindings_only=False):
+        """Commit calibration fields from a native editor against its original revision."""
+        session = self.shell.session
+        settings = self.calibration_editor_state(original)
+        fields = {"reference_ids", "internal_ids", "element_references", "internal_ppm", "internal_values"}
+        if not bindings_only:
+            settings["cal"] = deepcopy(draft["cal"])
+            fields.update(("role", "comparison", "pending_standard"))
+        for item, edited in zip(settings["items"], draft["items"], strict=True):
+            for key in fields:
+                if key in edited:
+                    item[key] = deepcopy(edited[key])
+                else:
+                    item.pop(key, None)
+        if settings == original.settings:
+            return False
+        self._local_edit(session.edit, settings)
+        return True
+
+    def commit_uncertainty(self, original, index, values):
+        from .uncertainty import set_inputs
+        self._check_revision(original)
+        settings = set_inputs(original, index, values)
+        if settings == original.settings:
+            return False
+        self._local_edit(self.shell.session.edit, settings)
+        return True
+
+    def _check_revision(self, original):
+        if self.shell.session.analysis is not original:
+            raise ActionError("version_conflict", tr("Данные изменились. Обновите состояние перед выполнением команды."))
+
+    def apply_protocol(self, result, manager):
+        from .protocol import apply
+        self._local_edit(apply, self.shell.session, result, manager)
+
+    def apply_refinement(self, preview, indices):
+        from .refinement import apply
+        self._local_edit(apply, self.shell.session, preview, indices)
+
+    def apply_plugin_processing(self, manager, proposal):
+        from .pipeline import apply
+        self._local_edit(apply, manager, self.shell.session, proposal)
+
+    def apply_plugin_intervals(self, manager, proposal):
+        from .sci_analysis import apply_intervals
+        self._local_edit(apply_intervals, manager, proposal, self.shell.session)
+
+    def auto_intervals(self, indices, *, ask_spikes=None, current=False, review=False):
+        """Run automatic marking or spike review with a local confirmation callback."""
+        if review and ask_spikes is None:
+            raise ValueError(tr("Для проверки выбросов нужен выбор пользователя."))
+        session = self.shell.session
+        revision = session.history.revision
+
+        def decide(rows):
+            decision = ask_spikes(rows)
+            if self.shell.session is not session or session.history.revision != revision:
+                raise ActionError("version_conflict", tr("Данные изменились. Обновите состояние перед выполнением команды."))
+            return decision
+
+        ask = decide if ask_spikes is not None else None
+        if review:
+            count = self._local_edit(session.review_spikes, indices, ask_spikes=ask)
+            return dict(candidates=count, exclusions=session.last_auto_exclusions)
+        if current:
+            index, = indices
+            self._local_edit(session.auto, index, ask_spikes=ask)
+            return dict(exclusions=session.last_auto_exclusions)
+        applied, skipped = self._local_edit(session.auto_many, indices, ask_spikes=ask)
+        return dict(applied=applied, skipped=skipped, exclusions=session.last_auto_exclusions)
+
     def subscribe(self, callback, *, initial=True):
         if initial:
             callback(self.snapshot())
@@ -100,6 +227,8 @@ class Application:
                      count=len(a.items), index=self.index if item else None, copied=bool(self._copy),
                      channels=list(a.trace(self.index)["channels"]) if item else [],
                      windows=self.shell.window_info(self.index) if item else {},
+                     measurement=project_actions.measurement(self.shell, self.index) if item else None,
+                     interval_policy=dict(protect=session.lock_intervals, limit_spots=session.limit_spots),
                      capabilities=asdict(self.capabilities))
         actions = ui_schema.availability(session, spec=self.ui, index=self.index, copied=bool(self._copy),
                                          read_only=self.read_only)
@@ -145,6 +274,9 @@ class Application:
         return result
 
     def _execute(self, key, params):
+        operation = project_actions.COMMANDS.get(key)
+        if operation is not None:
+            return operation(self.shell, **params)
         session, i = self.shell.session, self.index
         a = session.analysis
         if key == "list_methods":

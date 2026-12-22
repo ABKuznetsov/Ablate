@@ -11,7 +11,7 @@ class AutoDialog(_Dialog):
         super().__init__(desktop, desktop.text(*ui_auto.TITLE), width=620, height=550)
         selected = (int(key) for key in desktop.samples.selection()
                     if key.isdigit() and int(key) in desktop.visible_ids)
-        self.plan = ui_auto.AutoIntervals(desktop.session, desktop.index, selected)
+        self.plan = ui_auto.AutoIntervals(desktop.contract, desktop.index, selected)
         self.scope_keys = tuple(ui_auto.SCOPES)
         form = ttk.Frame(self.wrapper)
         form.pack(fill="x")
@@ -23,8 +23,9 @@ class AutoDialog(_Dialog):
 
         boundaries = ttk.LabelFrame(self.wrapper, text=self.field("windows"), padding=8)
         boundaries.pack(fill="x", pady=5)
-        self.protect = tk.BooleanVar(self, desktop.session.lock_intervals)
-        self.limit = tk.BooleanVar(self, desktop.session.limit_spots)
+        policy = desktop.contract.snapshot().changes["interval_policy"]
+        self.protect = tk.BooleanVar(self, policy["protect"])
+        self.limit = tk.BooleanVar(self, policy["limit_spots"])
         self.protect_box = ttk.Checkbutton(boundaries, text=self.field("protect"),
                                            variable=self.protect, command=self.update_count)
         self.limit_box = ttk.Checkbutton(boundaries, text=self.field("limit"), variable=self.limit)

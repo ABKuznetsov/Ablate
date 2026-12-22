@@ -15,7 +15,7 @@ class Regions(QWidget):
         super().__init__()
         self.owner = owner
         self.unit = None
-        self.analysis = None
+        self.project_stamp = None
         self.records = []
         self.current = -1
         self.setMinimumHeight(155)
@@ -58,30 +58,32 @@ class Regions(QWidget):
         self.find.clear()
         self.filter.setCurrentIndex(0)
 
-    def sync(self, shell, index):
+    def sync(self, contract, index):
         self.current = index
         grid = self.grid
         with QSignalBlocker(grid):
             unit = getattr(self.owner, "unit", "ppm")
-            if self.analysis is not shell.session.analysis or self.unit != unit:
-                from laicp import units, calibration
+            state = contract.snapshot().changes
+            stamp = state["project"], state["revision"]
+            if self.project_stamp != stamp or self.unit != unit:
+                from laicp import units
                 self.unit = unit
                 grid.horizontalHeaderItem(10).setText("ВС, " + units.title(unit))
-                self.analysis = shell.session.analysis
-                self.records = shell.regions()
+                self.project_stamp = stamp
+                self.records = contract.dispatch("list_regions")
                 grid.setRowCount(len(self.records))
                 for i, r in enumerate(self.records):
                     if unit != "ppm" and r["internal"]:
-                        r["internal"] = ", ".join(f"{c} {units.convert(calibration.internal_value(self.analysis, i, c), unit) or '—'}"
-                                                  for c in calibration.selected_internals(self.analysis, i))
+                        r["internal"] = ", ".join(f"{value['channel']} {units.convert(value['ppm'], unit) or '—'}"
+                                                  for value in r["internal_values"])
                     def span(key):
                         pair = r[key]
                         return "—" if pair is None else f"{pair[0]:.2f} – {pair[1]:.2f}"
-                    pending = self.analysis.items[i].get("unmarked")
+                    pending = not r["marked"]
                     status = "Без разметки" if pending else "Целиком" if r["role"] == "blank" else "Авто" if r["auto"] else "Задано"
-                    if self.analysis.items[i].get("blank_range"):
+                    if r["blank_range"]:
                         status = "Задано"
-                    role = "Образец сравнения" if self.analysis.items[i].get("comparison") else ROLES[r["role"]]
+                    role = "Образец сравнения" if r["comparison"] else ROLES[r["role"]]
                     values = ["", r["name"], role, KINDS[r["kind"]], span("bg"), span("signal"),
                               f"{r['duration']:.5g}" if r["signal"] else "—", str(r["count"]) if r["signal"] else "—",
                               status, r["external"] or "—", channels(r["internal"] or "—")]
@@ -114,7 +116,7 @@ class Regions(QWidget):
             if not grid.isRowHidden(index):
                 grid.scrollToItem(grid.item(index, 1))
         self.integrate.setEnabled(self.records[index]["role"] != "blank")
-        self.add.setEnabled(self.integrate.isEnabled() and not self.analysis.items[index].get("unmarked"))
+        self.add.setEnabled(self.integrate.isEnabled() and self.records[index]["marked"])
         self.remove.setEnabled(len(self.records) > 1)
 
     def filter_rows(self):
@@ -123,7 +125,7 @@ class Regions(QWidget):
         n = 0
         with QSignalBlocker(self.grid):
             for i, item in enumerate(self.records):
-                role = "comparison" if self.analysis.items[i].get("comparison") else item["role"]
+                role = "comparison" if item["comparison"] else item["role"]
                 match = key in ("all", role, item["kind"]) or (
                     key == "auto" and item["auto"] or key == "excluded" and not item["included"])
                 keep = match and (search in (item["name"] + " " + item["source"]).casefold()

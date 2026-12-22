@@ -82,6 +82,7 @@ def _requests(run):
             yield key, {}
     yield "copy_intervals", {}
     yield "set_intervals", {"bg": [25, 135], "signal": [210, 800]}
+    yield "create_measurement_window", {"index": 7, "key": "signal", "begin": 8.4, "end": 32.0}
     yield "paste_intervals", {}
     yield "change_interval", {"key": "bg", "field": "end", "value": 5.2}
     yield "apply_processing", {"background": "median", "despike": False, "periods": 0}
@@ -92,6 +93,38 @@ def _requests(run):
     yield "remove_region", {"confirm_links": False}
     yield "undo", {}
     yield "redo", {}
+    yield "measurement_info", {"index": 1}
+    yield "list_regions", {}
+    yield "removal_changes_bindings", {"index": 0}
+    yield "configure_measurement", {"index": 1, "kind": "profile", "role": "sample",
+                                    "laser": 5.0, "speed": 10.0, "same_kind": False,
+                                    "gases": {"plasma": "Ar", "carrier": "He"}}
+    yield "set_averaging", {"index": 1, "periods": 3}
+    yield "set_exclusions", {"index": 1, "exclusions": [
+        {"start": 300, "end": 301, "channels": ["Sr88"], "note": "SDK demo range"}]}
+    yield "edit_exclusion", {"index": 1, "position": 0, "span": [303, 305]}
+    yield "confirm_intervals", {"indices": [1]}
+    yield "set_included", {"indices": [7], "enabled": False}
+    yield "move_measurements", {"indices": [8], "destination": "blank"}
+    yield "set_blank_window", {"index": 8, "begin": 0.8, "end": 5.6, "anchor": True, "clear_exclusions": True}
+    integration = {"groups": {"all": {"bg": [0.8, 5.6], "signal": [8.0, 32.8]}}, "kind": "all"}
+    yield "preview_integration", integration
+    yield "integrate_measurements", dict(integration, indices=[1])
+    yield "preview_drift", {"config": {"background": "robust"}}
+    yield "drift_detail", {"config": {"background": "robust"}, "index": 1, "channel": "Sr88"}
+    yield "drift_configuration", {}
+    yield "apply_drift", {"config": {"background": "robust"}}
+    laser = {"log": "name;start_s;end_s\nRM-01;9.0;31.0\n"}
+    yield "preview_laser_log", laser
+    yield "apply_laser_log", laser
+    yield "set_required_analytes", {"channels": ["Sr88"]}
+    yield "keep_standard_bindings", {"indices": [1]}
+    yield "processing_history", {}
+    previous = run.last_response["result"]["selected"]
+    yield "name_revision", {"name": "Reviewed SDK series"}
+    yield "compare_processing_revisions", {"previous": previous, "unit": "ppm"}
+    yield "restore_revision", {"number": previous}
+    yield "set_interval_policy", {"protect": True, "limit_spots": True}
 
 
 class _ExamplePackages:
@@ -159,6 +192,7 @@ def _demo(ui, path, language):
     demo = demo_project()
     settings = demo.settings
     settings["items"][1].update(bg=[], unmarked=True, included=False, auto=True)
+    settings["items"][7].update(signal=[], unmarked=True, included=False, auto=True)
     session = Session(History(demo.raw, settings))
     manager = Controller(SCHEMA, path, _ExamplePackages(layouts))
     with ui_schema.use_layouts(layouts.items()):

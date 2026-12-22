@@ -68,24 +68,25 @@ class Scope:
 
 
 class AutoIntervals:
-    def __init__(self, session, current, selected, *, plugin=False):
-        self.session = session
+    def __init__(self, contract, current, selected, *, plugin=False):
+        self.contract = contract
         self.current = current
         self.selected = tuple(dict.fromkeys(selected))
         self.plugin = plugin
 
     def initial_operation(self, scope):
-        items = self.session.analysis.items
-        return "review" if scope == "current" and items and items[self.current].get("role") == "blank" else "mark"
+        item = self.contract.snapshot().changes["measurement"]
+        return "review" if scope == "current" and item and item["role"] == "blank" else "mark"
 
     def scope(self, operation, scope, protect, search_spikes=True):
-        items = self.session.analysis.items
+        items = self.contract.dispatch("list_regions")
         if scope == "current":
             indices = (self.current,) if 0 <= self.current < len(items) else ()
         elif scope == "selected":
             indices = tuple(i for i in self.selected if 0 <= i < len(items))
         elif scope == "unmarked":
-            indices = tuple(unmarked(items))
+            indices = tuple(i for i, row in enumerate(items)
+                            if not row["marked"] and not any(row["bounds"].values()))
         else:
             indices = tuple(range(len(items)))
         if operation == "review":
@@ -107,8 +108,7 @@ class AutoIntervals:
 
     def save(self, level, policy, protect, limit, *, search_spikes=None, margins=None):
         auto_spikes.configure(level, policy, search_spikes=search_spikes, margins=margins)
-        changed = self.session.lock_intervals != protect
-        self.session.lock_intervals = protect
-        self.session.limit_spots = limit
+        changed = self.contract.snapshot().changes["interval_policy"]["protect"] != protect
+        self.contract.dispatch("set_interval_policy", protect=protect, limit_spots=limit)
         return changed
 

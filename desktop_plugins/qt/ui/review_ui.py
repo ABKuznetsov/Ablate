@@ -197,12 +197,7 @@ class ReviewActions:
         menu.deleteLater()
 
     def confirm_intervals(self, indices):
-        def confirm(_, settings):
-            for i in indices:
-                s = settings["items"][i]
-                if s.get("included", True) and s.get("role") != "blank":
-                    s["auto"] = False
-        return self.apply(confirm)
+        return bool(indices) and self.edit_project("confirm_intervals", indices=list(indices))
 
     def confirm_references(self):
         from laicp.guide_decisions import auto_issue

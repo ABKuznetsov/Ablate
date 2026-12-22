@@ -34,7 +34,9 @@ def tk_dialog(d, i):
         try:
             if d.session.analysis is not a:
                 raise ValueError(tr("Проект изменился. Откройте настройки заново.", "Project changed. Reopen this dialog."))
-            blanks.apply(d.session, i, start.get(), end.get(), anchor.get(), clear_masks=clear.get())
+            begin, finish = blanks.seconds(start.get(), end.get())
+            d.contract.dispatch("set_blank_window", index=i, begin=begin, end=finish,
+                                anchor=anchor.get(), clear_exclusions=clear.get())
         except ValueError as exc:
             return dlg.error(exc)
         dlg.destroy()

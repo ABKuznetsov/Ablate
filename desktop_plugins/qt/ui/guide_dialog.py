@@ -264,14 +264,8 @@ def _open(w, action, issues):
             w.include_regions(indices, False)
         return
     if action == "pin":
-        # Explicit project operation. Keep manual and element-specific links.
-        available = set(review.automatic(w.a))
-        assignments = {j: calibration.assigned(w.a, j) for j in indices if j in available}
-        if assignments:
-            def assign(_, settings):
-                for j, refs in assignments.items():
-                    settings["items"][j].setdefault("reference_ids", list(refs))
-            w.apply(assign)
+        if indices:
+            w.edit_project("keep_standard_bindings", indices=indices)
         return
     if action == "manual":
         w.bind_standards(indices)

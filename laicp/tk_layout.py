@@ -223,8 +223,8 @@ def tree_menu(d, event):
         select_measurement(d, ids[0])
     def move(key):
         try:
-            standards_workflow.move(d.session, ids, key)
-            d.index = ids[0]
+            d.contract.dispatch("move_measurements", indices=list(ids), destination=key)
+            d.index = d.contract.dispatch("select_measurement", index=ids[0])
             d.refresh()
             if key in ("reference", "comparison"):
                 d.status.set(t("Откройте «Стандарты» и назначьте материал.", "Open Standards to assign the material."))

@@ -1,10 +1,11 @@
-"""Preview and apply common integration windows through the workbench shell."""
+"""Preview and apply common integration windows through the application contract."""
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import QGridLayout, QLineEdit, QSizePolicy, QTableWidgetItem
 
 from .dialogs import Dialog
 from .controls import button, combo, frame, label, lay, number, row, shown, table
+from laicp.desktop_api import ActionRequest
 from laicp.shell import KINDS, ROLES
 
 
@@ -14,21 +15,19 @@ _BOUNDS = (("bg", 0, "Фон от"), ("bg", 1, "Фон до"),
 
 
 class IntegrationDialog(Dialog):
-    def __init__(self, shell, index, parent=None):
+    def __init__(self, contract, index, parent=None):
         super().__init__(parent)
-        self.shell, self.index = shell, index
-        self.a = shell.session.analysis
+        self.contract, self.index = contract, index
+        self.regions = {row["index"]: row for row in contract.dispatch("list_regions")}
+        self.version = contract.version
         self.setWindowTitle("Интегрирование серии")
         self.setSizeGripEnabled(True)
         self.setMinimumSize(780, 465)
         self.resize(1000, 665)
         self.primary = {}
-        self.existing = {}
-        for i, item in enumerate(self.a.items):
-            if item.get("role") != "blank":
+        for i, item in self.regions.items():
+            if item["role"] != "blank":
                 self.primary.setdefault(item["trace"], i)
-                key = item["trace"], tuple(item["bg"]), tuple(item["signal"])
-                self.existing.setdefault(key, []).append(i)
         self.chosen = self._defaults()
         self.timer = QTimer(self, singleShot=True, interval=150)
         self.timer.timeout.connect(self.refresh)
@@ -68,7 +67,7 @@ class IntegrationDialog(Dialog):
                 grid.addWidget(widget, r, col)
             self.copy_current(role, refresh=False)
         settings.addLayout(grid)
-        current = self.a.items[index]["name"]
+        current = self.regions[index]["name"]
         settings.addWidget(label(f"На графике — {current}. В таблице показаны ближайшие отсчёты "
                                  "для каждого измерения.", "sub", True))
 
@@ -95,17 +94,16 @@ class IntegrationDialog(Dialog):
         self.scope = set(indices)
         self.primary = {}
         for i in indices:
-            self.primary.setdefault(self.a.items[i]["trace"], i)
+            self.primary.setdefault(self.regions[i]["trace"], i)
         self.chosen = self._defaults()
         self.refresh()
 
     def _defaults(self):
         return {trace: i for trace, i in self.primary.items()
-                if self.a.items[i].get("included", True) or self.a.items[i].get("unmarked")}
+                if self.regions[i]["included"] or not self.regions[i]["marked"]}
 
     def copy_current(self, role, refresh=True):
-        item = self.a.items[self.index]
-        time = self.a.trace(self.index)["time"]
+        item = self.regions[self.index]
         for key, end, _ in _BOUNDS:
             field = self.inputs[role, key, end]
             with QSignalBlocker(field):
@@ -113,7 +111,7 @@ class IntegrationDialog(Dialog):
                     field.clear()
                     field.setProperty("originalText", None)
                     continue
-                value = time[item[key][end]]
+                value = item[key][end]
                 field.setProperty("originalTime", value)
                 field.setText(f"{value:.8g}".replace(".", ","))
                 field.setProperty("originalText", field.text())
@@ -140,24 +138,15 @@ class IntegrationDialog(Dialog):
         return {role: {key: [seconds(self.inputs[role, key, end]) for end in (0, 1)]
                        for key in ("bg", "signal")} for role in roles}
 
-    def _guard_duplicate(self, entry):
-        if entry["error"]:
-            return entry
-        i = entry["index"]
-        key = self.a.items[i]["trace"], tuple(entry["bg"]), tuple(entry["signal"])
-        other = next((j for j in self.existing.get(key, ()) if j != i), None)
-        if other is not None:
-            return dict(entry, error=f"Такие границы уже есть у области № {other + 1}.")
-        return entry
-
     def refresh(self):
         self.timer.stop()
         self.rows = []
         message = ""
         try:
             self.groups = self._groups()
-            rows = self.shell.integrate(self.groups, self.kind.currentData())
-            self.rows = [self._guard_duplicate(entry) for entry in rows
+            params = dict(groups=self.groups, kind=self.kind.currentData())
+            rows = self.contract.dispatch(ActionRequest("preview_integration", params, self.version))
+            self.rows = [entry for entry in rows
                          if not hasattr(self, "scope") or entry["index"] in self.scope]
         except ValueError as exc:
             message = str(exc)
@@ -174,24 +163,22 @@ class IntegrationDialog(Dialog):
 
     def _put_row(self, r, entry):
         i = entry["index"]
-        item = self.a.items[i]
-        role = "reference" if i in self.a.references else item.get("role", "sample")
-        times = self.a.trace(i)["time"]
+        item = self.regions[i]
 
         def display(pair):
-            return " – ".join(shown(times[j], 7) for j in pair) if pair else "—"
+            return " – ".join(shown(value, 7) for value in pair) if pair else "—"
 
         status = "Готово"
-        if item.get("unmarked"):
+        if not item["marked"]:
             status = "Без разметки"
         elif not item.get("included", True):
             status = "Отключено в серии"
         elif self.primary[item["trace"]] != i:
             status = "Доп. область"
-        elif item["bg"] == entry["bg"] and item["signal"] == entry["signal"]:
+        elif all(item["bounds"][key] == entry[key] for key in ("bg", "signal")):
             status = "Границы совпадают"
-        cells = ("", f"{i+1}  ·  {item['name']}", ROLES[role], KINDS[item["kind"]],
-                 display(entry["bg"]), display(entry["signal"]), entry["error"] or status)
+        cells = ("", f"{i+1}  ·  {item['name']}", ROLES[item["role"]], KINDS[item["kind"]],
+                 display(entry["times"]["bg"]), display(entry["times"]["signal"]), entry["error"] or status)
         for col, value in enumerate(cells):
             cell = QTableWidgetItem(value)
             flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
@@ -221,7 +208,7 @@ class IntegrationDialog(Dialog):
             return
         entry = self.rows[cell.row()]
         i = entry["index"]
-        trace = self.a.items[i]["trace"]
+        trace = self.regions[i]["trace"]
         if cell.checkState() == Qt.CheckState.Checked and not entry["error"]:
             self.chosen[trace] = i
         elif self.chosen.get(trace) == i:
@@ -232,7 +219,7 @@ class IntegrationDialog(Dialog):
         defaults = self._defaults()
         for entry in self.rows:
             i = entry["index"]
-            trace = self.a.items[i]["trace"]
+            trace = self.regions[i]["trace"]
             if primary and defaults.get(trace) == i and not entry["error"]:
                 self.chosen[trace] = i
             elif self.chosen.get(trace) == i:
@@ -244,7 +231,7 @@ class IntegrationDialog(Dialog):
         with QSignalBlocker(self.grid):
             for r, entry in enumerate(self.rows):
                 i = entry["index"]
-                select = not entry["error"] and self.chosen.get(self.a.items[i]["trace"]) == i
+                select = not entry["error"] and self.chosen.get(self.regions[i]["trace"]) == i
                 if select:
                     self.selection.append(i)
                 self.grid.item(r, 0).setCheckState(Qt.CheckState.Checked if select else Qt.CheckState.Unchecked)
@@ -258,12 +245,9 @@ class IntegrationDialog(Dialog):
             self.refresh()
         if not self.selection:
             return
-        if self.shell.session.analysis is not self.a:
-            self.summary.setText("Серия изменилась. Откройте диалог повторно.")
-            self.apply_button.setEnabled(False)
-            return
         try:
-            self.shell.integrate(self.groups, self.kind.currentData(), selection=self.selection, commit=True)
+            params = dict(groups=self.groups, kind=self.kind.currentData(), indices=self.selection)
+            self.contract.dispatch(ActionRequest("integrate_measurements", params, self.version))
         except ValueError as exc:
             self.summary.setText(str(exc))
             return

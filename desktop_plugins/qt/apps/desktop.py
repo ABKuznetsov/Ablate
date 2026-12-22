@@ -41,6 +41,11 @@ def launch(paths):
         window.load_paths(paths)
     from ..ui import startup_updates
     startup_updates.attach(window)
+    from laicp import components
+    if components.INSTALLED and app.platformName() not in {"offscreen", "minimal", "minimalegl"}:
+        from PySide6.QtCore import QTimer
+        from ..ui.update_notice import show_changes
+        QTimer.singleShot(1000, lambda: show_changes(window, automatic=True) if window.isVisible() else None)
     result = app.exec()
     if window.pending_installer is not None and os.name == "nt":
         from hashlib import file_digest

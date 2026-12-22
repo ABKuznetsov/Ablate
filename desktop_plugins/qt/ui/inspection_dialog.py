@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt
 from .dialogs import Dialog
 from .controls import button, combo, label, lay, row, table, shown, number
 from laicp import ui_inspection as spec
+from laicp.desktop_api import ActionRequest
 from laicp.ui_review import inspection_options
 from .style import isotope
 from laicp.language import tr
@@ -15,7 +16,11 @@ class MaskDialog(Dialog):
         super().__init__(owner)
         self.setWindowTitle("Исключённые участки")
         self.resize(490, 360)
-        self.masks = [dict(m) for m in owner.item.get("masks", ())]
+        self.index = owner.index
+        measurement = owner.contract.dispatch("measurement_info", index=self.index)
+        self.version = owner.contract.version
+        self.signal = measurement["signal"]
+        self.masks = measurement["exclusions"]
         self.times = owner.trace["time"]
         self.start, self.end = start, end
         self.channels = list(owner.trace["channels"])
@@ -107,7 +112,7 @@ class MaskDialog(Dialog):
         masks = [dict(m) for m in self.masks]
         if self.changes:
             from laicp.integration import _nearest
-            left, right = owner.item["signal"]
+            left, right = self.signal
             for pos in self.changes:
                 try:
                     self.listing.setCurrentRow(pos)
@@ -132,15 +137,9 @@ class MaskDialog(Dialog):
                 self.warning.setText("Выберите каналы для исключения.")
                 return
             masks.append(dict(start=self.start, end=self.end, channels=channels, note=self.note.text().strip()))
-        settings = owner.session.history.settings
-        item = settings["items"][owner.index]
-        if masks:
-            item["masks"] = masks
-        else:
-            item.pop("masks", None)
         try:
-            if settings != owner.a.settings:
-                owner.session.edit(settings)
+            params = dict(index=self.index, exclusions=masks)
+            owner.contract.dispatch(ActionRequest("set_exclusions", params, self.version))
         except ValueError as exc:
             self.warning.setText(str(exc))
             return

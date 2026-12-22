@@ -51,7 +51,7 @@ class _Draft:
         self.t = desktop.text
         self.session = desktop.session
         self.a = self.session.analysis
-        self.settings = self.session.history.settings
+        self.settings = desktop.contract.calibration_editor_state(self.a)
         self.items = self.settings["items"]
         cal = self.settings["cal"]
         self.refs = rules.references(cal)
@@ -184,8 +184,7 @@ class _Draft:
                 f"Изменятся ручные или поэлементные привязки в {len(lost)} измерениях. Продолжить?",
                 f"Manual or per-element links will change for {len(lost)} measurements. Continue?")):
             return False
-        if options != self.a.settings:
-            self.session.edit(options)
+        if self.d.contract.commit_calibration(self.a, options, bindings_only=links_only):
             self.d.refresh()
         return True
 
@@ -914,7 +913,7 @@ class _Bindings(_Dialog):
             self.error(self.t("Выберите пробы.", "Select samples."))
             return
         try:
-            self.draft.settings = self.draft.session.history.settings
+            self.draft.settings = self.draft.d.contract.calibration_editor_state(self.draft.a)
             self.draft.items = self.draft.settings["items"]
             for field, (box, table, choices) in self.pickers.items():
                 keys = _ids(table) if field == "reference_ids" else list(table.selection())

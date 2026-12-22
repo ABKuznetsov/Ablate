@@ -228,10 +228,10 @@ class Desktop(ChartTools):
                 options = import_options(self, len(request.paths), archive=request.kind == "iolite")
                 if options is None:
                     return False
-            incoming = request.load(**options)
+            incoming = self.contract.stage_project(request, **options)
         except (ValueError, OSError) as exc:
             return self.error(exc)
-        self.session, self.path = incoming, request.project_path
+        self.session, self.path = self.contract.use_project(incoming), request.project_path
         self.saved = incoming.history.revision if request.kind in ("project", "empty") else None
         self.index = 0
         self.rebuild()
@@ -280,7 +280,7 @@ class Desktop(ChartTools):
             path = self.target(".acf") if copy or not self.path else self.path
             if not path:
                 return False
-            self.session.save_project(path, _write)
+            self.contract.save_project(path, _write)
         except (ValueError, OSError) as exc:
             return self.error(exc)
         self.path, self.saved = path, self.session.history.revision
@@ -296,7 +296,7 @@ class Desktop(ChartTools):
         if not messagebox.askokcancel(title, prompt, parent=self.root) or not self.save():
             return
         try:
-            before, after = self.session.optimize_project()
+            before, after = self.contract.optimize_project()
         except (ValueError, OSError) as exc:
             return self.error(exc)
         unit = self.text("МиБ", "MiB")
@@ -359,7 +359,7 @@ class Desktop(ChartTools):
             return
         try:
             if operation == "remove_region":
-                checked = self.contract.shell.removal_changes_bindings(self.index)
+                checked = self.contract.dispatch("removal_changes_bindings", index=self.index)
                 if checked and not messagebox.askyesno(
                     self.text("Эталоны по элементам", "Per-element references"),
                     self.text("Удаление изменит поэлементные привязки эталонов. Продолжить?",
@@ -495,10 +495,10 @@ class Desktop(ChartTools):
 
     def review_spikes(self, indices):
         try:
-            count = self.session.review_spikes(indices, ask_spikes=self.ask_spikes)
+            result = self.contract.auto_intervals(indices, ask_spikes=self.ask_spikes, review=True)
         except (ValueError, OSError) as exc:
             return self.error(exc)
-        added = self.session.last_auto_exclusions
+        count, added = result["candidates"], result["exclusions"]
         if added:
             self.refresh()
         self.status.set(self.text("Подозрительные участки", "Suspect ranges") + f" · {count}   " +
@@ -507,18 +507,18 @@ class Desktop(ChartTools):
 
     def auto_batch(self, indices):
         try:
-            done, skipped = self.session.auto_many(indices, ask_spikes=self.ask_spikes)
+            result = self.contract.auto_intervals(indices, ask_spikes=self.ask_spikes)
         except (ValueError, OSError) as exc:
             return self.error(exc)
         self.refresh()
-        self.status.set(self.text("Предложены интервалы", "Suggested intervals") + f" · {len(done)}   " +
-                        self.text("Пропущено", "Skipped") + f" · {len(skipped)}")
-        self._show_auto_exclusions()
+        self.status.set(self.text("Предложены интервалы", "Suggested intervals") + f" · {len(result['applied'])}   " +
+                        self.text("Пропущено", "Skipped") + f" · {len(result['skipped'])}")
+        self._show_auto_exclusions(result["exclusions"])
 
-    def _show_auto_exclusions(self):
-        if self.session.last_auto_exclusions:
+    def _show_auto_exclusions(self, count):
+        if count:
             self.status.set(self.status.get() + "  ·  " + self.text("Исключено участков", "Ranges excluded")
-                            + f" · {self.session.last_auto_exclusions}  ·  Ctrl+Z")
+                            + f" · {count}  ·  Ctrl+Z")
 
     def edit(self, op, pair=None):
         items = self.session.analysis.items
@@ -531,7 +531,7 @@ class Desktop(ChartTools):
             return self.auto_batch(range(len(items)) if op == "all" else unmarked(items))
         try:
             if op == "auto":
-                self.session.auto(self.index, ask_spikes=self.ask_spikes)
+                result = self.contract.auto_intervals([self.index], ask_spikes=self.ask_spikes, current=True)
             elif op in ("undo", "redo"):
                 self.contract.dispatch(op)
             else:
@@ -545,7 +545,7 @@ class Desktop(ChartTools):
         self.refresh()
         self.bounds = bounds
         if op == "auto":
-            self._show_auto_exclusions()
+            self._show_auto_exclusions(result["exclusions"])
 
     def arm(self):
         self.canvas.focus_set()
@@ -720,6 +720,8 @@ def run(spec, paths, *, reset, lang):
         root.deiconify()
         if components.INSTALLED:
             from .tk_tools import check_updates
+            from .tk_updates import show_changes
+            root.after(1000, lambda: show_changes(root, lang, automatic=True))
             root.after(3500, lambda: check_updates(root, lang, automatic=True))
         root.mainloop()
     finally:

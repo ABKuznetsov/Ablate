@@ -26,15 +26,28 @@ class ActionError(ValueError):
         return dict(code=self.code, message=str(self), command=self.command, path=list(self.path))
 
 
+_INDEX = dict(type="integer", minimum=0)
+_TEXT = dict(type="string")
+_FLAG = dict(type="boolean")
+_SECONDS = dict(type="number", minimum=-float_info.max, maximum=float_info.max, unit="s")
+_EXCLUSION = dict(
+    type="object", required=["start", "end", "channels", "note"], additionalProperties=False,
+    properties=dict(start=_INDEX, end=_INDEX, channels=dict(type="array", items=_TEXT, uniqueItems=True), note=_TEXT),
+)
+_WINDOW_TIMES = dict(type="array", items=_SECONDS, minItems=2, maxItems=2)
+_INTEGRATION_BOUNDS = dict(type="object", minProperties=1, additionalProperties=False,
+                           properties=dict(bg=_WINDOW_TIMES, signal=_WINDOW_TIMES))
+
+
 PARAMETER_TYPES = {
     "id": dict(type="string", minLength=1, maxLength=128),
     "name": dict(type="string", minLength=1, maxLength=160),
     "channels": dict(type="array", items=dict(type="string", minLength=1), minItems=1, uniqueItems=True),
-    "index": dict(type="integer", minimum=0),
+    "index": _INDEX,
     "background": dict(type="string", enum=["mean", "median", "off"]),
     "periods": dict(type="integer", enum=[0, 1, 3, 5, 10]),
-    "boolean": dict(type="boolean"),
-    "seconds": dict(type="number", minimum=-float_info.max, maximum=float_info.max, unit="s"),
+    "boolean": _FLAG,
+    "seconds": _SECONDS,
     "window": dict(type="string", enum=["bg", "signal"]),
     "field": dict(type="string", enum=["start", "end", "duration"]),
     "bounds": dict(type="array", items=dict(type="integer", minimum=0), maxItems=2,
@@ -52,6 +65,30 @@ PARAMETER_TYPES = {
                         revision={"type": "string", "minLength": 1}),
         description="A source returned by explain_result for this project and revision.",
     ),
+    "measurement_indices": dict(type="array", items=_INDEX, minItems=1, uniqueItems=True),
+    "measurement_kind": dict(type="string", enum=["spot", "profile"]),
+    "measurement_role": dict(type="string", enum=["sample", "reference", "blank"]),
+    "measurement_group": dict(type="string", enum=["spot", "profile", "reference", "comparison", "blank"]),
+    "positive_or_null": dict(type=["number", "null"], exclusiveMinimum=0, maximum=1e15),
+    "gases": dict(type=["object", "null"], additionalProperties=False, properties=dict(plasma=_TEXT, carrier=_TEXT)),
+    "exclusions": dict(type="array", items=_EXCLUSION),
+    "exclusion_span": dict(type=["array", "null"], items=_INDEX, minItems=2, maxItems=2),
+    "integration_groups": dict(type="object", minProperties=1, additionalProperties=False,
+                               properties=dict(all=_INTEGRATION_BOUNDS, sample=_INTEGRATION_BOUNDS,
+                                               reference=_INTEGRATION_BOUNDS)),
+    "integration_kind": dict(type="string", enum=["all", "spot", "profile"]),
+    "drift_config": dict(
+        type="object", additionalProperties=False,
+        properties=dict(
+            spot=dict(type="string", maxLength=160), profile=dict(type="string", maxLength=160),
+            background=dict(type="string", enum=["local", "series", "linear", "robust", "poisson"]),
+            level_spots=_FLAG, downhole=_FLAG, pool=dict(type="integer", enum=[0, 3, 5, 11, 21]),
+        ),
+    ),
+    "revision_number": dict(type="integer", minimum=1),
+    "concentration_unit": dict(type="string", enum=["ppm", "ppb", "wt", "gt"]),
+    "required_channels": dict(type="array", items=dict(type="string", minLength=1), uniqueItems=True),
+    "laser_log": dict(type="string", minLength=1, maxLength=4 * 1024**2),
 }
 
 
@@ -135,6 +172,39 @@ def catalogue(actions):
         "set_intervals": command("windows", "editable", edit=True, bg="bounds", signal="bounds"),
         "create_interval": command("windows", "missing_interval", edit=True, key="window", begin="seconds", end="seconds"),
         "change_interval": command("windows", "editable", edit=True, key="window", field="field", value="seconds"),
+        "measurement_info": command("measurement", index="index"),
+        "list_regions": command("regions", "always"),
+        "removal_changes_bindings": command("boolean", "multiple", index="index"),
+        "configure_measurement": command("revision", edit=True, index="index", kind="measurement_kind",
+                                         role="measurement_role", laser="positive_or_null", speed="positive_or_null",
+                                         same_kind="boolean", gases="gases"),
+        "move_measurements": command("revision", edit=True, indices="measurement_indices", destination="measurement_group"),
+        "set_included": command("revision", edit=True, indices="measurement_indices", enabled="boolean"),
+        "confirm_intervals": command("revision", edit=True, indices="measurement_indices"),
+        "set_exclusions": command("revision", edit=True, index="index", exclusions="exclusions"),
+        "edit_exclusion": command("revision", edit=True, index="index", position="index", span="exclusion_span"),
+        "set_blank_window": command("revision", edit=True, index="index", begin="seconds", end="seconds",
+                                    anchor="boolean", clear_exclusions="boolean"),
+        "set_averaging": command("revision", edit=True, index="index", periods="periods"),
+        "create_measurement_window": command("windows", edit=True, index="index", key="window",
+                                             begin="seconds", end="seconds"),
+        "preview_integration": command("integration_preview", groups="integration_groups", kind="integration_kind"),
+        "integrate_measurements": command("revision", edit=True, groups="integration_groups",
+                                          kind="integration_kind", indices="measurement_indices"),
+        "preview_drift": command("drift_preview", config="drift_config"),
+        "drift_detail": command("drift_preview", config="drift_config", index="index", channel="id"),
+        "drift_configuration": command("drift_config", "always"),
+        "apply_drift": command("revision", edit=True, config="drift_config"),
+        "processing_history": command("history", "always"),
+        "compare_processing_revisions": command("history_comparison", previous="revision_number",
+                                                unit="concentration_unit"),
+        "name_revision": command("selection", edit=True, name="name"),
+        "restore_revision": command("revision", edit=True, number="revision_number"),
+        "set_required_analytes": command("revision", edit=True, channels="required_channels"),
+        "keep_standard_bindings": command("revision", edit=True, indices="measurement_indices"),
+        "set_interval_policy": command("interval_policy", "always", edit=True, protect="boolean", limit_spots="boolean"),
+        "preview_laser_log": command("laser_preview", log="laser_log"),
+        "apply_laser_log": command("revision", edit=True, log="laser_log"),
         "undo": command("revision", "undo", edit=True),
         "redo": command("revision", "redo", edit=True),
     }
@@ -146,6 +216,35 @@ def catalogue(actions):
             action["command"] = key
             action["when"] = result[key]["when"]
     return result
+
+
+def _structured_value(value, schema):
+    """Validate the nested record and list types used in application requests."""
+    kind = {type(None): "null", dict: "object", list: "array", str: "string", bool: "boolean",
+            int: "integer", float: "number"}.get(type(value))
+    allowed = schema["type"]
+    allowed = (allowed,) if isinstance(allowed, str) else allowed
+    if kind not in allowed and not (kind == "integer" and "number" in allowed):
+        return False
+    if "enum" in schema and value not in schema["enum"]:
+        return False
+    if kind == "object":
+        properties = schema["properties"]
+        return (len(value) >= schema.get("minProperties", 0)
+                and set(schema.get("required", ())) <= value.keys()
+                and all(key in properties and _structured_value(member, properties[key]) for key, member in value.items()))
+    if kind == "array":
+        if not schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", len(value)):
+            return False
+        if not all(_structured_value(member, schema["items"]) for member in value):
+            return False
+        return not schema.get("uniqueItems") or len(set(value)) == len(value)
+    if kind == "string":
+        return schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", len(value))
+    if kind in ("integer", "number"):
+        return (schema.get("minimum", -float_info.max) <= value <= schema.get("maximum", float_info.max)
+                and ("exclusiveMinimum" not in schema or value > schema["exclusiveMinimum"]))
+    return True
 
 
 def validate_parameters(spec, params, *, command=None):
@@ -177,7 +276,7 @@ def validate_parameters(spec, params, *, command=None):
             ok = (type(value) in (list, tuple) and (not value or
                   (len(value) == 2 and all(type(i) is int for i in value) and 0 <= value[0] < value[1])))
         else:
-            ok = False
+            ok = _structured_value(value, constraint)
         if not ok:
             raise ActionError("invalid_parameters", f"Недопустимое значение параметра «{key}».",
                               command=command, path=("params", key))

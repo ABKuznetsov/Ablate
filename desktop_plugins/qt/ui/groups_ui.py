@@ -231,7 +231,7 @@ class GroupActions:
 
     def move_group(self, ids, dest):
         try:
-            standards_workflow.move(self.session, ids, dest)
+            self.contract.dispatch("move_measurements", indices=list(ids), destination=dest)
             self.refresh()
             if dest in ("reference", "comparison"):
                 self.message(tr("Откройте «Стандарты» и назначьте материал."))

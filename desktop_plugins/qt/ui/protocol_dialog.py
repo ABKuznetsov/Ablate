@@ -478,7 +478,7 @@ class ProtocolDialog(Dialog):
         if self.result is None:
             return
         try:
-            protocol.apply(self.owner.session, self.result, self.manager)
+            self.owner.contract.apply_protocol(self.result, self.manager)
         except (ValueError, OSError) as exc:
             self.note.setText(tr(str(exc)))
             return

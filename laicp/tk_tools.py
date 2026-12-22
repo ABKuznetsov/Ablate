@@ -9,7 +9,7 @@ from tkinter import filedialog, messagebox, ttk
 from launcher import sci
 from launcher.fast_start import sci_root
 from . import components, extensions, plugin_catalogue, plugin_install, plugin_repositories as repos
-from . import plugin_ui, qt_plugin, sci_package, shell_plugins
+from . import plugin_storage, plugin_ui, qt_plugin, sci_package, shell_plugins
 from .tk_updates import check_updates
 
 _QT = qt_plugin.ID
@@ -57,6 +57,9 @@ class PluginCenter(tk.Toplevel):
         self.add.pack(side="right", padx=8)
         self.repositories = ttk.Button(top, text=t("Репозитории…", "Repositories…"), command=self.edit_repositories)
         self.repositories.pack(side="right")
+        self.restore = ttk.Menubutton(top, text=t("Вернуть из комплекта…", "Restore from included packages…"))
+        self.restore_menu = tk.Menu(self.restore, tearoff=False)
+        self.restore.configure(menu=self.restore_menu)
         self.generation = 0
         bottom = ttk.Frame(self, padding=(14, 10))
         bottom.pack(side="bottom", fill="x")
@@ -106,6 +109,14 @@ class PluginCenter(tk.Toplevel):
     def refresh(self):
         self.manager.reload()
         t = self.text
+        self.restore_menu.delete(0, "end")
+        removed = plugin_storage.removed_bundles()
+        if removed:
+            for key in removed:
+                self.restore_menu.add_command(label=key, command=lambda name=key: self.restore_bundle(name))
+            self.restore.pack(side="right", padx=8)
+        else:
+            self.restore.pack_forget()
         for widget in self.table.winfo_children():
             widget.destroy()
         self.rows.clear()
@@ -198,7 +209,7 @@ class PluginCenter(tk.Toplevel):
                     self.status.set(t("Сохранено", "Saved") + " · " + path)
                 return
             prompts = {
-                "remove": t("Удалить установленные версии плагина?", "Remove the installed plugin versions?"),
+                "remove": t(*plugin_ui.removal_prompt(key)),
                 "reset": t("Вернуть исходную версию интерфейса Qt?", "Restore the original Qt desktop?"),
                 "rollback": t("Вернуться к предыдущей версии?", "Roll back to the previous version?"),
             }
@@ -215,6 +226,14 @@ class PluginCenter(tk.Toplevel):
                             t("Изменение пакета…", "Changing package…"))
         except (ValueError, KeyError, OSError) as exc:
             self.status.set(str(exc))
+
+    def restore_bundle(self, key):
+        if not self.busy:
+            def finish(_):
+                self.refresh()
+                self.status.set(self.text("Комплектный плагин восстановлен.", "Included plugin restored."))
+            self.worker(lambda: extensions.controller().change(key, "restore_bundled"), finish,
+                        self.text("Восстановление…", "Restoring…"))
 
     def edit_repositories(self):
         if self.busy or self.review is not None:

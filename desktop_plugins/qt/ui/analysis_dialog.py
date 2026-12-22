@@ -311,8 +311,11 @@ class AnalysisDialog(Dialog):
         if not self.apply_button.isEnabled():
             return
         try:
-            self.owner.shell.processing(self.index, self.item.get("background", "mean"), self.item.get("despike", False),
-                                        self.periods.currentData(), commit=True)
+            contract = self.owner.contract
+            draft = contract.processing_draft(self.index, self.item.get("background", "mean"),
+                                               self.item.get("despike", False), self.periods.currentData())
+            draft.compute()
+            contract.commit_processing(draft)
         except ValueError as exc:
             self.note.setText(str(exc))
             return

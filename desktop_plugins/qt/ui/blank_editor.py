@@ -35,7 +35,9 @@ def qt_dialog(w):
         try:
             if w.a is not a:
                 raise ValueError("Проект изменился. Откройте настройки заново.")
-            blanks.apply(w.session, i, start.text(), end.text(), anchor.isChecked(), clear_masks=clear.isChecked())
+            begin, finish = blanks.seconds(start.text(), end.text())
+            w.contract.dispatch("set_blank_window", index=i, begin=begin, end=finish,
+                                anchor=anchor.isChecked(), clear_exclusions=clear.isChecked())
         except ValueError as exc:
             notice.setText(tr(str(exc)))
             return

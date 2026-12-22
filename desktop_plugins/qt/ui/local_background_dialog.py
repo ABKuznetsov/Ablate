@@ -229,7 +229,8 @@ class LocalBackgroundDialog(Dialog):
             return
         try:
             choice = self.method.currentData()
-            self.draft = self.shell.local_background_draft(self.i, self.selected(), None if choice == "reset" else choice)
+            self.draft = self.owner.contract.local_background_draft(
+                self.i, self.selected(), None if choice == "reset" else choice)
             self.future = _WORKER.submit(self.draft.preview_background, self.selected())
             self.poll.start()
         except ValueError as exc:
@@ -300,7 +301,7 @@ class LocalBackgroundDialog(Dialog):
         try:
             if self.owner.a is not self.snapshot:
                 raise ValueError("Данные изменились. Обновите предпросмотр.")
-            self.shell.commit_processing(self.draft)
+            self.owner.contract.commit_processing(self.draft)
         except ValueError as exc:
             self.note.setText(tr(str(exc)))
             self.apply.setEnabled(False)

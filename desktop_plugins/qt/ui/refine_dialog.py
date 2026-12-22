@@ -144,7 +144,7 @@ class _PreviewDialog(Dialog):
         if not self.preview or not self.apply_button.isEnabled():
             return
         try:
-            refinement.apply(self.owner.session, self.preview, self.selected())
+            self.owner.contract.apply_refinement(self.preview, self.selected())
         except (ValueError, OSError) as exc:
             self.note.setText(str(exc))
             return

@@ -21,7 +21,8 @@ def bundled():
     ids.discard(qt_plugin.ID)
     if qt_plugin.bundled_pin():
         ids.add(qt_plugin.ID)
-    return ids | plugin_storage.scientific_store().bundled_ids()
+    return {name for name in ids | plugin_storage.scientific_store().bundled_ids()
+            if not plugin_storage.removed_bundle(name)}
 
 
 def _seen():

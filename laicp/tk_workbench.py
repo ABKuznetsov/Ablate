@@ -72,7 +72,7 @@ def invoke(d, key):
         if key == "demo":
             if d.can_leave():
                 from .session import Session
-                d.session, d.path, d.index = Session.demo(), None, 0
+                d.session, d.path, d.index = d.contract.use_project(Session.demo()), None, 0
                 d.saved = d.session.history.revision
                 d.rebuild()
             return
@@ -134,6 +134,7 @@ def show_report(d, action):
 def attach(d):
     from . import tk_layout, tk_preferences, tk_science, tk_shortcuts
     from .tk_help import ContextHelp
+    from .tk_updates import show_changes
     root, t = d.root, d.text
     d.context_help = ContextHelp(d)
     menu = tk.Menu(root)
@@ -184,6 +185,8 @@ def attach(d):
                 root.bind(_shortcut(shortcut), run)
     d.plugins, d.help = d.menus["plugins"], d.menus["help"]
     d.context_help.attach(d.help)
+    d.help.add_command(label=ui_schema.label(d.ui["help"]["release_notes"], d.lang),
+                       command=lambda: show_changes(root, d.lang))
     from .plugin_authoring import TITLE
     d.plugins.add_command(label=d.text(*TITLE) + "…", command=d.context_help.intercept("plugins", lambda: d.open_tool("plugin_author")))
     d.menus["process"].add_command(label=t("Исключённые участки…", "Excluded ranges…"),

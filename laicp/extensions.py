@@ -55,7 +55,7 @@ class Host:
         self.details.clear()
         self.scientific.clear()
         ordinary = [key[7:] for key in plugin_storage.plugins()]
-        self.external_ids = set(self.store.ids()) - set(ordinary)
+        self.external_ids = {name for name in self.store.ids() if not plugin_storage.removed_bundle(name)} - set(ordinary)
         return ordinary + sorted(self.external_ids)
 
     def describe(self, identifier):
@@ -115,7 +115,9 @@ class Host:
 
     def change(self, identifier, action, path, digest):
         if action == "remove":
-            if identifier in self.external_ids:
+            if identifier in plugin_repositories.BUILTINS - plugin_repositories.RETIRED:
+                plugin_storage.hide_bundle(identifier)
+            elif identifier in self.external_ids:
                 self.store.remove(identifier)
             else:
                 plugin_storage.change("plugin:" + identifier, action)

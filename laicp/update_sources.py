@@ -35,7 +35,7 @@ def lookup(source, active=None, *, current_shell=None):
         # app.json belongs to the host. A newer shell can be running or awaiting a restart.
         if release is not None and components.INSTALLED:
             current = current_shell or shell_version()
-            if version_key(release.version) <= max(version_key(current), version_key(components.APP["version"])):
+            if version_key(release.version) < version_key(current):
                 release = None
     elif source == "plugins":
         from .plugin_catalogue import scan
@@ -74,15 +74,18 @@ def start(sources, results, active=None, *, fetch=lookup, current=shell_version)
         try:
             version = current()  # Verify local wheels only once for both catalogues.
         except Exception:
-            for source in sources & {"app", "shell"}:
-                results.put((source, None, "", False))
-            return
+            # The full installer can repair an unreadable local Shell wheel.
+            version = None
         if active is not None and not active():
             return
         if "app" in sources:
-            Thread(target=check, args=("app", version), name="ablate-update-app", daemon=True).start()
+            app_version = version or components.RUNNING.get("shell") or components.APP["version"]
+            Thread(target=check, args=("app", app_version), name="ablate-update-app", daemon=True).start()
         if "shell" in sources:
-            check("shell", version)
+            if version is None:
+                results.put(("shell", None, "", False))
+            else:
+                check("shell", version)
 
     if "core" in sources:
         Thread(target=check, args=("core",), name="ablate-update-core", daemon=True).start()
@@ -119,12 +122,12 @@ def recent(value, now):
 
 def preferred(shell, app, recent):
     if shell and app:
-        if version_key(app.version) > version_key(shell.version):
+        if version_key(app.version) >= version_key(shell.version):
             shell = None
         else:
             app = None
     if shell and recent.get("app") and version_key(shell.version) <= version_key(recent["app"]):
         shell = None
-    if app and recent.get("shell") and version_key(app.version) <= version_key(recent["shell"]):
+    if app and recent.get("shell") and version_key(app.version) < version_key(recent["shell"]):
         app = None
     return shell, app

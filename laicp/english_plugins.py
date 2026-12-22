@@ -1,6 +1,11 @@
 """Release selection and installation status."""
 EN = {
     "Создать свой плагин…": "Create your own plugin…",
+    "Вернуть из комплекта…": "Restore from included packages…",
+    "Комплектный плагин восстановлен.": "Included plugin restored.",
+    "Убрать плагин из профиля? Его можно восстановить из комплекта.":
+        "Remove this plugin from the profile? You can restore it from the included packages.",
+    "Удалить установленные версии плагина?": "Remove the installed plugin versions?",
     "Изменять расположение команд и панелей": "Customize commands and panels",
     "Перезапустите Ablate для смены макета.": "Restart Ablate to apply the layout.",
     "Сводка серии доступна в меню «Вид» Ablate.": "Series summary is available in Ablate’s View menu.",

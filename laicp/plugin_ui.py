@@ -17,7 +17,7 @@ def package_actions(manager, key):
     if key not in info and key not in manager.errors:
         return {}
     actions = {"export": key in info, "rollback": False, "reset": False, "diagnostics": True,
-               "remove": key not in plugin_repositories.BUILTINS}
+               "remove": key not in plugin_repositories.RETIRED}
     try:
         if key in manager.host.external_ids:
             actions["rollback"] = bool(manager.host.store._index(key).get("previous"))
@@ -42,4 +42,11 @@ def export_package(manager, key):
 
 def diagnostics(manager, key):
     return manager.errors.get(key) or "\n".join(manager.center.issues(key) + manager.center.diagnostics(key)[-15:])
+
+
+def removal_prompt(key):
+    if key in plugin_repositories.BUILTINS:
+        return ("Убрать плагин из профиля? Его можно восстановить из комплекта.",
+                "Remove this plugin from the profile? You can restore it from the included packages.")
+    return "Удалить установленные версии плагина?", "Remove the installed plugin versions?"
 

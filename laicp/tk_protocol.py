@@ -10,48 +10,53 @@ from .tk_results import table
 
 
 def history(d):
-    t, s, unit = d.text, d.session, d.unit.get()
-    h = s.history
-    ids = list(h.processing_points())
+    t, contract, unit = d.text, d.contract, d.unit.get()
+    project = contract.snapshot().changes["project"]
+    ids = []
     name = t("История обработки", "Processing history")
+    def current():
+        if contract.snapshot().changes["project"] != project:
+            raise ValueError(t("Проект изменился.", "Project changed."))
+        return contract.dispatch("processing_history")
+
     def compare(row):
         previous = ids[row]
         try:
-            data = inspection_data.run(h, "history", h.selected_settings, previous, unit=unit)[0]
+            selected = current()["selected"]
+            data = contract.dispatch("compare_processing_revisions", previous=previous, unit=unit)
             rows = [["№", "Измерение", "Канал", "До, " + units.title(unit),
                      "Сейчас, " + units.title(unit), "Δ", "Δ, %", "Проверка"], *data["rows"]]
-            return table(d, f"{name}   {previous} → {h.selected_settings}", rows)
+            return table(d, f"{name}   {previous} → {selected}", rows)
         except ValueError as exc:
             return d.error(exc)
 
     def update():
-        if s is not d.session:
-            raise ValueError(t("Проект изменился.", "Project changed."))
-        points = h.processing_points()
-        ids[:] = list(points)
+        data = current()
+        points, selected = data["points"], data["selected"]
+        ids[:] = [row["number"] for row in points]
         win.load([["№", t("Название", "Name"), t("Состояние", "State")],
-                  *[[k, name, t("Текущая", "Current") if k == h.selected_settings else ""]
-                    for k, name in points.items()]], t("Двойной щелчок сравнит версию с текущей.",
+                  *[[row["number"], row["name"], t("Текущая", "Current") if row["number"] == selected else ""]
+                    for row in points]], t("Двойной щелчок сравнит версию с текущей.",
                                                        "Double-click to compare with the current version."))
-        win.tree.selection_set(str(ids.index(h.selected_settings)))
+        win.tree.selection_set(str(ids.index(selected)))
+
     def change(save=False):
-        if s is not d.session:
-            return d.error(t("Сначала откройте историю текущего проекта.", "Open the current project history."))
         try:
+            selected = current()["selected"]
             if save:
                 text = simpledialog.askstring(name, t("Имя версии", "Snapshot name"), parent=win)
                 if text is None:
                     return
-                inspection_data.checkpoint(s, text)
+                current()
+                contract.dispatch("name_revision", name=text)
             elif win.tree.selection():
                 number = ids[int(win.tree.selection()[0])]
-                if number == h.selected_settings or not messagebox.askyesno(
+                if number == selected or not messagebox.askyesno(
                         name, t("Вернуть настройки версии ", "Restore settings from revision ") + str(number) + "?",
                         parent=win):
                     return
-                settings = h.settings_at(number)
-                settings.pop("inspection_checkpoint", None)
-                s.edit(settings)
+                current()
+                contract.dispatch("restore_revision", number=number)
             d.rebuild()
             update()
         except ValueError as exc:
@@ -177,7 +182,7 @@ def protocol(d):
                 try:
                     if d.session is not s:
                         raise ValueError(t("Проект изменился.", "Project changed."))
-                    rules.apply(s, result, controller())
+                    d.contract.apply_protocol(result, controller())
                     view.destroy()
                     win.destroy()
                     d.rebuild()

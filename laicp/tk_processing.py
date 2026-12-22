@@ -87,6 +87,7 @@ def _table(parent, headers, height=10):
 class _Dialog(tk.Toplevel):
     def __init__(self, desktop, title, *, single=False, parent=None, index=None):
         self.d, self.session, self.t = desktop, desktop.session, desktop.text
+        self.contract = desktop.contract
         self.i = desktop.index if index is None else index
         self.session.check_index(self.i)
         self.shell = Shell(self.session)
@@ -251,7 +252,8 @@ class _Parameters(_Dialog):
         self.speed_entry = speed.winfo_children()[-1]
         ttk.Label(self.body, text=t("Газы всей серии · поиск наложений",
                                     "Gases for the entire series · overlap screening")).pack(anchor="w", pady=(8, 0))
-        self.gas_boxes = _gas_fields(self.body, self.session.analysis.settings, t)
+        info = self.contract.dispatch("measurement_info", index=self.i)
+        self.gas_boxes = _gas_fields(self.body, {"gases": info["gases"]}, t)
         self.kind.bind("<<ComboboxSelected>>", self.sync)
         self.same = tk.BooleanVar(self)
         self.same_box = ttk.Checkbutton(self.body, variable=self.same)
@@ -271,8 +273,9 @@ class _Parameters(_Dialog):
 
     def apply(self):
         speed = _number(self.speed.get(), True) if self.kind.key() == "profile" else self.item["speed"]
-        self.shell.measurement(self.i, self.kind.key(), self.role.key(), _number(self.laser.get(), True),
-                               speed, self.same.get(), gases={k: box.key() for k, box in self.gas_boxes.items()})
+        self.contract.dispatch("configure_measurement", index=self.i, kind=self.kind.key(), role=self.role.key(),
+                               laser=_number(self.laser.get(), True), speed=speed, same_kind=self.same.get(),
+                               gases={key: box.key() for key, box in self.gas_boxes.items()})
         self.done()
 
 
@@ -337,19 +340,19 @@ class _Processing(_Dialog):
                    if item.get("role") != "blank" and (i == self.i or self.scope.key() == "all"
                       or self.scope.key() == "same" and item["kind"] == self.item["kind"])]
         if mode == "local":
-            draft = self.shell.local_background_draft(self.i, self.table.selection(), self.local.key())
+            draft = self.contract.local_background_draft(self.i, self.table.selection(), self.local.key())
         elif mode == "bg":
-            draft = self.shell.background_draft(self.i, self.bg.key(), self.model.key(), targets=targets,
-                                               **self.pool_args())
+            draft = self.contract.background_draft(self.i, self.bg.key(), self.model.key(), targets=targets,
+                                                   **self.pool_args())
         else:
             options = self.pool_args()
             if self.spikes.get():
                 options["despike_threshold"] = self.threshold.key()
-            draft = self.shell.processing_draft(self.i, self.bg.key(), self.spikes.get(), self.periods.key(),
-                                                model=self.model.key(), targets=targets, **options)
+            draft = self.contract.processing_draft(self.i, self.bg.key(), self.spikes.get(), self.periods.key(),
+                                                  model=self.model.key(), targets=targets, **options)
         rows = draft.compute()
         if commit:
-            self.shell.commit_processing(draft)
+            self.contract.commit_processing(draft)
             self.done()
         else:
             self.show(rows)
@@ -363,7 +366,7 @@ class _Drift(_Dialog):
         super().__init__(d, t("Коррекция дрейфа", "Drift correction"))
         self.models()
         config = self.session.analysis.settings.get("drift", {})
-        report = self.shell.drift(config)
+        report = self.contract.dispatch("preview_drift", config=config)
         row = _line(self.body)
         self.controls = {}
         for kind, title in self.kinds().items():
@@ -406,7 +409,7 @@ class _Drift(_Dialog):
         return config
 
     def preview(self):
-        self.show(self.shell.drift(self.config()))
+        self.show(self.contract.dispatch("preview_drift", config=self.config()))
 
     def show(self, report):
         self.table.delete(*self.table.get_children())
@@ -419,7 +422,7 @@ class _Drift(_Dialog):
                       else self.t("Время неизвестно. Использован порядок записей.", "Using measurement order."))
 
     def apply(self):
-        self.shell.drift(self.config(), commit=True)
+        self.contract.dispatch("apply_drift", config=self.config())
         self.done()
 
 
@@ -459,7 +462,8 @@ class _Regions(_Dialog):
         self.reload()
 
     def toggle(self):
-        self.session.lock_intervals = self.lock.get()
+        policy = self.contract.snapshot().changes["interval_policy"]
+        self.contract.dispatch("set_interval_policy", protect=self.lock.get(), limit_spots=policy["limit_spots"])
 
     def indices(self):
         indices = [int(i) for i in self.table.selection()]
@@ -477,7 +481,7 @@ class _Regions(_Dialog):
 
     def reload(self):
         keep = self.table.selection() or (str(self.i),)
-        self.rows = self.shell.regions()
+        self.rows = self.contract.dispatch("list_regions")
         self.table.delete(*self.table.get_children())
         for r in self.rows:
             i = r["index"]
@@ -501,16 +505,16 @@ class _Regions(_Dialog):
                 entry.set(str(value))
 
     def auto(self):
-        applied, skipped = self.session.auto_many(self.indices(), ask_spikes=lambda rows: self.d.ask_spikes(rows, self))
+        result = self.contract.auto_intervals(self.indices(), ask_spikes=lambda rows: self.d.ask_spikes(rows, self))
         self.update_table()
-        self.note.set(self.t("Размечено", "Marked") + f" · {len(applied)}    " +
-                      self.t("Пропущено", "Skipped") + f" · {len(skipped)}")
+        self.note.set(self.t("Размечено", "Marked") + f" · {len(result['applied'])}    " +
+                      self.t("Пропущено", "Skipped") + f" · {len(result['skipped'])}")
 
     def include(self, enabled):
         ids = self.indices()
-        require(not enabled or not any(self.session.analysis.items[i].get("unmarked") for i in ids),
+        require(not enabled or all(self.contract.dispatch("measurement_info", index=i)["marked"] for i in ids),
                 self.t("Сначала задайте фон и сигнал.", "Mark background and signal first."))
-        self.shell.include_regions(ids, enabled)
+        self.contract.dispatch("set_included", indices=list(ids), enabled=enabled)
         self.update_table()
 
     def apply(self):
@@ -522,9 +526,9 @@ class _Regions(_Dialog):
         if len(ids) == len(bounds) == 1:
             i = ids[0]
             key, (a, b) = next(iter(bounds.items()))
-            self.shell.create_interval(i, key, a, b)
+            self.contract.dispatch("create_measurement_window", index=i, key=key, begin=a, end=b)
         else:
-            self.shell.integrate({"all": bounds}, selection=ids, commit=True)
+            self.contract.dispatch("integrate_measurements", groups={"all": bounds}, kind="all", indices=list(ids))
         self.update_table()
 
     def update_table(self):
@@ -585,17 +589,19 @@ class _Exclusions(_Dialog):
 
     def reload(self):
         self.table.delete(*self.table.get_children())
-        for j, mask in enumerate(self.item.get("masks", [])):
+        measurement = self.contract.dispatch("measurement_info", index=self.i)
+        for j, mask in enumerate(measurement["exclusions"]):
             self.table.insert("", "end", iid=str(j), values=(
                 _fmt(self.times[mask["start"]]), _fmt(self.times[mask["end"]]),
                 ", ".join(map(isotope, mask["channels"])) or self.t("Все", "All"), mask["note"]))
-        lo, hi = self.item["signal"]
+        lo, hi = measurement["signal"]
         self.note.set(self.t("Сигнал, с", "Signal, s") + f"   {_fmt(self.times[lo])} – {_fmt(self.times[hi])}")
 
     def pick(self, *_):
         if not self.table.selection():
             return
-        mask = self.item["masks"][int(self.table.selection()[0])]
+        measurement = self.contract.dispatch("measurement_info", index=self.i)
+        mask = measurement["exclusions"][int(self.table.selection()[0])]
         self.set_pair(mask["start"], mask["end"])
         self.reason.set(mask["note"])
         self.channels.configure(state="normal")
@@ -606,19 +612,16 @@ class _Exclusions(_Dialog):
         self.sync()
 
     def save(self, op):
-        settings = self.session.history.settings
-        item = settings["items"][self.i]
-        masks = item.setdefault("masks", [])
+        measurement = self.contract.dispatch("measurement_info", index=self.i)
+        masks = measurement["exclusions"]
         if op != "add":
             require(self.table.selection(), self.t("Выберите исключение.", "Select a range."))
             index = int(self.table.selection()[0])
         if op == "delete":
             masks.pop(index)
-            if not masks:
-                del item["masks"]
         else:
             a, b = _number(self.start.get()), _number(self.end.get())
-            lo, hi = item["signal"]
+            lo, hi = measurement["signal"]
             require(self.times[lo] <= a <= b <= self.times[hi],
                     self.t("Выберите участок внутри сигнала.", "Choose a range inside the signal."))
             selected = [] if self.all.get() else [self.keys[j] for j in self.channels.curselection()]
@@ -629,7 +632,7 @@ class _Exclusions(_Dialog):
                 masks.append(mask)
             else:
                 masks[index] = mask
-        self.session.edit(settings)
+        self.contract.dispatch("set_exclusions", index=self.i, exclusions=masks)
         self.d.refresh()
         self.reload()
 

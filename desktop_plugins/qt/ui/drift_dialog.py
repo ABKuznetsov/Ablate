@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 
 from .dialogs import Dialog
 from laicp import folders
+from laicp.desktop_api import ActionRequest
 from .controls import button, combo, frame, label, lay, row, shown, table
 from .drift_plot import DriftPlot
 from .local_drift_plot import LocalDriftPlot
@@ -31,10 +32,9 @@ _HEADERS = ["Измерение", "Фон до\nCPS", "Фон после\nCPS", 
 
 
 class DriftDialog(Dialog):
-    def __init__(self, shell, i, channel, parent=None):
+    def __init__(self, contract, i, channel, parent=None):
         super().__init__(parent)
-        self.shell, self.index = shell, i
-        self.a = shell.session.analysis
+        self.contract, self.index = contract, i
         self.setWindowTitle("Коррекция дрейфа")
         self.setSizeGripEnabled(True)
         available = self.screen().availableGeometry()
@@ -43,8 +43,9 @@ class DriftDialog(Dialog):
         self.timer.timeout.connect(self.refresh)
 
         config = dict(background="local", level_spots=False, spot="", profile="")
-        config.update(self.a.settings.get("drift", {}))
-        self.report = shell.drift(config)
+        config.update(contract.dispatch("drift_configuration"))
+        self.version = contract.version
+        self.report = contract.dispatch("preview_drift", config=config)
         self.preview = config
         self._detail_key = None
         root = lay(self, 12, 8, True)
@@ -179,7 +180,7 @@ class DriftDialog(Dialog):
         if self.preview != config:
             self.setCursor(Qt.CursorShape.WaitCursor)
             try:
-                self.report = self.shell.drift(config)
+                self.report = self.contract.dispatch(ActionRequest("preview_drift", {"config": config}, self.version))
                 self.preview = config
                 self._detail_key = None
             except ValueError as exc:
@@ -253,7 +254,8 @@ class DriftDialog(Dialog):
         elif self._detail_key != (self.index, channel):
             self.setCursor(Qt.CursorShape.WaitCursor)
             try:
-                data = self.shell.drift_detail(self.preview, self.index, channel)
+                params = dict(config=self.preview, index=self.index, channel=channel)
+                data = self.contract.dispatch(ActionRequest("drift_detail", params, self.version))
                 self.local.set_data(data, channel, self.rows[self.grid.currentRow()]["name"])
                 self._detail_key = self.index, channel
             except ValueError as exc:
@@ -279,12 +281,8 @@ class DriftDialog(Dialog):
     def apply(self):
         if not self.apply_button.isEnabled() or self.preview != self.config():
             return
-        if self.shell.session.analysis is not self.a:
-            self.summary.setText("Серия изменилась. Откройте диалог повторно.")
-            self.apply_button.setEnabled(False)
-            return
         try:
-            self.shell.drift(self.preview, commit=True)
+            self.contract.dispatch(ActionRequest("apply_drift", {"config": self.preview}, self.version))
         except ValueError as exc:
             self.summary.setText(str(exc))
             return

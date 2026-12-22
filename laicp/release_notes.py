@@ -1,0 +1,36 @@
+"""Changes shipped with the installer and shown once per user profile."""
+
+from . import components, ui_preferences
+
+
+_KEY = "application/release-notes"
+_NOTES = {
+    "0.8.5": (
+        (
+            "Ablate использует совместимое окружение Sci и PySide6, если они уже установлены.",
+            "Сводка серии встроена в Tk и Qt. Она доступна в меню «Вид» и на панели инструментов.",
+            "Центр плагинов позволяет удалить комплектный плагин из профиля и вернуть его из поставки.",
+            "Параметры измерений, интегрирование, исключения и другие операции доступны через общий контракт.",
+        ),
+        (
+            "Ablate reuses compatible Sci and PySide6 installations.",
+            "Series summary is built into Tk and Qt, on the toolbar and in the View menu.",
+            "Plugin Center can remove included plugins from your profile and restore them from the installer.",
+            "Measurement settings, integration, exclusions and other operations use the shared application contract.",
+        ),
+    ),
+}
+
+
+def current(language, *, unseen=False):
+    version = components.APP["version"]
+    notes = _NOTES.get(version)
+    if notes is None or unseen and ui_preferences.read(_KEY).get("version") == version:
+        return None
+    title = f"Что нового в Ablate {version}" if language == "ru" else f"What’s new in Ablate {version}"
+    return title, notes[language != "ru"]
+
+
+def remember():
+    if components.INSTALLED:
+        ui_preferences.write(_KEY, {"version": components.APP["version"]})

@@ -64,7 +64,6 @@ class UncertaintyDialog(Dialog):
         layout.addWidget(row(None, self.cancel_button, self.apply_button))
 
     def accept(self):
-        from laicp.uncertainty import set_inputs
         dialog = self.analytics
         owner = dialog.owner
         try:
@@ -82,10 +81,7 @@ class UncertaintyDialog(Dialog):
                     field.selectAll()
                     raise ValueError(f"№ {key[0]+1} · {isotope(key[1])} · {exc}") from exc
                 values[key] = u
-            settings = set_inputs(self.snapshot, dialog.i, values)
-            changed = settings != self.snapshot.settings
-            if changed:
-                owner.session.edit(settings)
+            changed = owner.contract.commit_uncertainty(self.snapshot, dialog.i, values)
         except ValueError as exc:
             self.note.setText(str(exc))
             self.note.show()

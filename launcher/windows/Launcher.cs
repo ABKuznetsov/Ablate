@@ -7,8 +7,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Ablate")]
 [assembly: AssemblyProduct("Ablate")]
 [assembly: AssemblyDescription("Ablate · LA-ICP-MS")]
-[assembly: AssemblyVersion("0.8.4.0")]
-[assembly: AssemblyFileVersion("0.8.4.0")]
+[assembly: AssemblyVersion("0.8.5.0")]
+[assembly: AssemblyFileVersion("0.8.5.0")]
 
 internal static class Launcher
 {

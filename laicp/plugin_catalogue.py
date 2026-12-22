@@ -160,6 +160,8 @@ def pending(offers) -> tuple[Offer, ...]:
     for offer in offers:
         asset = offer.asset
         try:
+            if plugin_storage.removed_bundle(asset.id):
+                continue
             if not repos.allowed(asset, asset.id in wheels or asset.id in signed, configured):
                 continue
             if asset.id == qt_plugin.ID and not qt_plugin.compatible(asset):

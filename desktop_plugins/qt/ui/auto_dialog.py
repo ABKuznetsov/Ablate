@@ -11,7 +11,7 @@ class AutoDialog(Dialog):
     def __init__(self, owner, scope="current", operation=None):
         super().__init__(owner, layout_key="intervals.auto")
         self.language = 0 if owner.ui_language == "ru" else 1
-        self.plan = ui_auto.AutoIntervals(owner.session, owner.index, owner.selected_indices(),
+        self.plan = ui_auto.AutoIntervals(owner.contract, owner.index, owner.selected_indices(),
                                          plugin=bool(settings().value("commands/intervals", "", type=str)))
         self.request = None
         self.lock_changed = False
@@ -31,9 +31,10 @@ class AutoDialog(Dialog):
         boundaries = QGroupBox(self.field("windows"))
         boundary_fields = lay(boundaries, 9, 5, True)
         self.protect = QCheckBox(self.field("protect"))
-        self.protect.setChecked(owner.session.lock_intervals)
+        policy = owner.contract.snapshot().changes["interval_policy"]
+        self.protect.setChecked(policy["protect"])
         self.limit = QCheckBox(self.field("limit"))
-        self.limit.setChecked(owner.session.limit_spots)
+        self.limit.setChecked(policy["limit_spots"])
         boundary_fields.addWidget(self.protect)
         boundary_fields.addWidget(self.limit)
         options = auto_spikes.settings()

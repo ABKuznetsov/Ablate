@@ -209,7 +209,8 @@ class Inspector(ttk.Frame):
         self.d.rename()
 
     def _lock(self):
-        self.d.session.lock_intervals = self.lock.get()
+        policy = self.d.contract.snapshot().changes["interval_policy"]
+        self.d.contract.dispatch("set_interval_policy", protect=self.lock.get(), limit_spots=policy["limit_spots"])
         self.d.refresh()
 
     def update_units(self):
@@ -347,23 +348,23 @@ class Inspector(ttk.Frame):
 
     def compute(self, mode="preview"):
         require(self.snapshot is self.d.session.analysis and self.index == self.d.index)
-        shell = Shell(self.d.session)
+        contract = self.d.contract
         options = dict(model=self.model.key(), same_kind=self.same.get())
         if self.model.key() == "poisson":
             options["pool"] = self.pool.key()
         if mode == "bg":
-            draft = shell.background_draft(self.index, self.bg.key(), **options)
+            draft = contract.background_draft(self.index, self.bg.key(), **options)
         else:
             if self.spikes.get():
                 options["despike_threshold"] = self.threshold.key()
-            draft = shell.processing_draft(self.index, self.bg.key(), self.spikes.get(), self.periods.key(), **options)
+            draft = contract.processing_draft(self.index, self.bg.key(), self.spikes.get(), self.periods.key(), **options)
         rows = draft.compute()
         if mode == "preview":
             self.rows = (self.snapshot.results(self.index), rows)
             self._values()
         else:
             pending = self.spikes.get(), self.threshold.key(), self.periods.key(), self.same.get()
-            shell.commit_processing(draft)
+            contract.commit_processing(draft)
             self.d.refresh()
             if mode == "bg":
                 spikes, threshold, periods, same = pending

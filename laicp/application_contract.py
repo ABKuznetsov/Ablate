@@ -1,7 +1,7 @@
 """Portable JSON Schema generated from the active command catalogue."""
 from copy import deepcopy
 
-from .frontend import ACTION_ERRORS
+from .frontend import ACTION_ERRORS, PARAMETER_TYPES
 
 _DRAFT = "https://json-schema.org/draft/2020-12/schema"
 _STRING = {"type": "string"}
@@ -62,6 +62,22 @@ def _envelope(changes, actions):
     return _object({"version": _VERSION, "changes": changes, "actions": actions})
 
 
+def _interval_policy():
+    return _object({"protect": _BOOL, "limit_spots": _BOOL})
+
+
+def _measurement():
+    bounds = _array(_INDEX, maxItems=2)
+    return _object({
+        "index": _INDEX, "name": _STRING, "kind": _STRING, "role": _STRING, "group": _STRING,
+        "source": _STRING, "marked": _BOOL, "included": _BOOL, "automatic": _BOOL, "locked": _BOOL,
+        "instrument": _STRING, "acquired": _STRING,
+        "gases": _object({"plasma": _STRING, "carrier": _STRING}, required=()),
+        "periods": _INDEX, "laser": _NULL_NUMBER, "speed": _NULL_NUMBER, "blank_anchor": _BOOL,
+        "background": bounds, "signal": bounds, "exclusions": PARAMETER_TYPES["exclusions"],
+    })
+
+
 def _state_definitions(action_ids):
     fields = {
         "project": _VERSION,
@@ -72,6 +88,8 @@ def _state_definitions(action_ids):
         "copied": _BOOL,
         "channels": _array(_STRING, uniqueItems=True),
         "windows": _ref("windows"),
+        "measurement": {"anyOf": [_ref("measurement"), {"type": "null"}]},
+        "interval_policy": _ref("interval_policy"),
         "capabilities": _ref("capabilities"),
     }
     action_map = {**_mapping(_ref("action_availability")), "propertyNames": {"enum": sorted(action_ids)}}
@@ -86,6 +104,8 @@ def _state_definitions(action_ids):
         "capabilities": _object({"plots": _BOOL, "tables": _BOOL}),
         "windows": _windows(_ref("window")),
         "window": _window(),
+        "measurement": _measurement(),
+        "interval_policy": _interval_policy(),
     }
 
 
@@ -111,6 +131,8 @@ def _results():
                     "value": _NULL_NUMBER, "unit": _STRING, "status": _STRING, "inputs": _array(term),
                     "assigned_sources": _array(_STRING)})
     reading = _reading_descriptor()
+    timed_pair = {"type": ["array", "null"], "minItems": 2, "maxItems": 2, "items": _NUMBER}
+    index_pair = {**timed_pair, "items": _INDEX}
     return {
         "table": _object(table),
         "text": _object(text),
@@ -132,6 +154,30 @@ def _results():
         "revision": _REVISION,
         "intervals": _object(dict.fromkeys(("bg", "signal"), _array(_NUMBER, maxItems=2))),
         "windows": _windows(_window()),
+        "measurement": _measurement(),
+        "boolean": _BOOL,
+        "regions": _array(_object({
+            "index": _INDEX, "trace": _INDEX, "name": _STRING, "source": _STRING,
+            "external": _STRING, "internal": _STRING, "kind": _STRING, "role": _STRING, "standard": _BOOL,
+            "included": _BOOL, "auto": _BOOL, "bg": timed_pair, "signal": timed_pair,
+            "count": _INDEX, "duration": _NULL_NUMBER,
+            "marked": _BOOL, "bounds": _object({"bg": _array(_INDEX, maxItems=2), "signal": _array(_INDEX, maxItems=2)}),
+            "comparison": _BOOL, "blank_range": _BOOL,
+            "internal_values": _array(_object({"channel": _STRING, "ppm": _NULL_NUMBER})),
+        })),
+        "integration_preview": _array(_object({"index": _INDEX, "bg": index_pair,
+                                                "signal": index_pair, "error": _STRING,
+                                                "times": _object({"bg": timed_pair, "signal": timed_pair})})),
+        "drift_preview": _object({}, extra=True),
+        "drift_config": PARAMETER_TYPES["drift_config"],
+        "history": _object({"selected": _VERSION, "points": _array(_object({"number": _VERSION, "name": _STRING}))}),
+        "history_comparison": _object({"rows": _array(_array(_SCALAR))}, extra=True),
+        "interval_policy": _interval_policy(),
+        "laser_preview": _array(_object({
+            "record": _object({"name": _STRING, "start_s": _STRING, "end_s": _STRING,
+                               "laser_hz": _STRING, "speed_um_s": _STRING}, required=("name", "start_s", "end_s")),
+            "index": {"type": ["integer", "null"], "minimum": 0}, "old": _STRING, "new": _STRING, "error": _STRING,
+        })),
         "calculation_explanation": _object({
             "title": _STRING, "value": _NULL_NUMBER, "unit": _STRING, "formula": _STRING,
             "inputs": _array(term), "notes": _array(_STRING), "pairs": _array(pair),
