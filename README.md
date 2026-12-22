@@ -11,7 +11,7 @@
 
 **[Download Windows x64 Installer](https://github.com/ABKuznetsov/Ablate/releases/latest/download/Ablate_Setup_x64.exe)** · [Installer in this branch](installer/windows/Ablate_Setup_x64.exe)
 
-**[Download macOS 14+ Installer for Apple Silicon (.pkg)](https://github.com/ABKuznetsov/Ablate/releases/download/v0.7.13/Ablate-0.7.13-macOS-arm64.pkg)** · [SHA-256](https://github.com/ABKuznetsov/Ablate/releases/download/v0.7.13/Ablate-0.7.13-macOS-arm64.pkg.sha256)
+**[Download macOS 14+ Installer for Apple Silicon (.pkg)](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.5/Ablate-0.8.5-macOS-arm64.pkg)** · [SHA-256](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.5/Ablate-0.8.5-macOS-arm64.pkg.sha256)
 
 The macOS installer is unsigned and has not been notarized by Apple.
 
