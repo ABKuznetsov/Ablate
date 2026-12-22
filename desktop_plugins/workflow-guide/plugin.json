@@ -1,0 +1,210 @@
+{
+  "title": "Гид",
+  "description": "Подсказки по обработке точек и профилей, проверке стабильности и поиску включений.",
+  "guide": {
+    "steps": {
+      "import": {
+        "title": "Импорт данных",
+        "title_en": "Import data",
+        "why": "Запись хранит время и сигнал каждого изотопа в CPS.",
+        "why_en": "Each record contains time and count rates (CPS) for the measured isotopes.",
+        "how": "Загрузите файлы серии. Сверьте число записей, порядок измерений и список каналов с журналом прибора.",
+        "how_en": "Load the run files. Check the record count, acquisition order and channels against the instrument log.",
+        "button": "Импорт…",
+        "button_en": "Import…"
+      },
+      "roles": {
+        "title": "Роли и типы измерений",
+        "title_en": "Roles and acquisition types",
+        "why": "Для проб, эталонов и холостых измерений действуют разные правила расчёта.",
+        "why_en": "Samples, standards and blanks have different roles in the calculation.",
+        "how": "В «Областях» сверьте роль и тип каждой записи. Для исправления откройте «Параметры измерения» (Ctrl+M).",
+        "how_en": "Check each role and acquisition type in Regions. Open Measurement settings (Ctrl+M) to make changes.",
+        "button": "Области",
+        "button_en": "Regions"
+      },
+      "intervals": {
+        "title": "Фон и сигнал",
+        "title_en": "Background and signal",
+        "why": "Границы определяют, какие отсчёты войдут в расчёт.",
+        "why_en": "Interval boundaries determine which readings enter the calculation.",
+        "how": "Выберите фон до абляции и нужный участок сигнала. Исключите переходы и хвост предыдущей записи. Проверьте границы и нажмите «Принять».",
+        "how_en": "Select the pre-ablation background and the signal of interest. Avoid transitions and carryover. Check both intervals and click Accept.",
+        "button": "Интервалы",
+        "button_en": "Intervals"
+      },
+      "external": {
+        "title": "Внешние эталоны",
+        "title_en": "External standards",
+        "why": "Эталон с известным составом связывает отклик прибора с содержанием элемента.",
+        "why_en": "A standard of known composition relates instrument response to elemental concentration.",
+        "how": "Выберите измерения эталона и материал. Сверьте содержание аналита и внутреннего стандарта с сертификатом. Проверьте привязки к пробам.",
+        "how_en": "Select reference measurements and material. Check analyte and internal standard values against the certificate. Verify sample assignments.",
+        "button": "Внешние стандарты…",
+        "button_en": "External standards…"
+      },
+      "internal": {
+        "title": "Внутренние стандарты",
+        "title_en": "Internal standards",
+        "why": "Отношение к внутреннему стандарту (ВС) помогает учесть, сколько вещества поступило в прибор.",
+        "why_en": "The ratio to an internal standard (IS) helps account for changes in the amount of material reaching the instrument.",
+        "how": "Выберите изотоп, измеренный в пробе и эталоне. Введите содержание элемента в зоне абляции по EPMA или SEM-EDS. XRF подходит для однородной пробы, стехиометрия — для фазы известного состава. Пересчитайте оксиды на элементы.",
+        "how_en": "Choose an isotope measured in both sample and standard. Enter the local elemental concentration from EPMA or SEM-EDS. Use XRF for a homogeneous sample or stoichiometry for a phase of known composition. Convert oxide values to elements.",
+        "button": "Внутренние стандарты…",
+        "button_en": "Internal standards…"
+      },
+      "method": {
+        "title": "Методика обработки",
+        "title_en": "Processing method",
+        "why": "Настройки фона, фильтра и нормирования влияют на результат.",
+        "why_en": "Background, filtering and normalization settings affect the result.",
+        "how": "Сверьте параметры с методикой лаборатории. Проверьте, как обработаны эталоны и пробы. Перед применением просмотрите изменения.",
+        "how_en": "Check the settings against your laboratory procedure. Compare processing of standards and samples. Review changes before applying them.",
+        "button": "Методика…",
+        "button_en": "Method…"
+      },
+      "concentrations": {
+        "title": "Расчёт концентраций",
+        "title_en": "Concentrations",
+        "why": "Для каждого аналита нужны пригодные пары внешнего эталона и ВС.",
+        "why_en": "Each analyte needs a usable combination of external and internal standards.",
+        "how": "В результатах выберите канал. Внизу проверьте использованные пары и причины пропусков. Звёздочка отмечает заданное содержание.",
+        "how_en": "Select a channel in Results. Check the pairs used and reasons for missing values below the table. An asterisk marks a supplied value.",
+        "button": "Результаты…",
+        "button_en": "Results…"
+      },
+      "qa": {
+        "title": "Проверка качества",
+        "title_en": "Quality control",
+        "why": "Повторные измерения помогают заметить дрейф и оценить разброс.",
+        "why_en": "Replicate measurements help reveal drift and assess scatter.",
+        "how": "Сравните повторы одного материала. Для независимой проверки возьмите контрольный образец вне калибровки. Сверьте отклонения с допусками лаборатории.",
+        "how_en": "Compare replicates of one material. For an independent check, use a control excluded from calibration. Compare deviations with laboratory tolerances.",
+        "button": "Контрольные карты · QA/QC…",
+        "button_en": "Control charts · QA/QC…"
+      },
+      "results": {
+        "title": "Итоговая таблица",
+        "title_en": "Review results",
+        "why": "Пропуск в таблице означает, что для ячейки нет результата.",
+        "why_en": "A blank cell indicates an unavailable result.",
+        "how": "Выберите лист серии и единицы. Проверьте список проб, обязательные аналиты, предупреждения и статус результатов. Откройте расчёт спорной ячейки.",
+        "how_en": "Choose a results sheet and units. Review samples, required analytes, warnings and release status. Inspect the calculation for any questionable cell.",
+        "button": "Результаты…",
+        "button_en": "Results…"
+      },
+      "signals": {
+        "title": "Исходный сигнал",
+        "title_en": "Raw signal",
+        "why": "Исходные отсчёты позволяют отличить особенности записи от эффекта обработки.",
+        "why_en": "Raw readings help distinguish features of the acquisition from processing effects.",
+        "how": "Выберите каналы и исходный сигнал без усреднения. Увеличьте интересующий участок. Сравните с обработанным сигналом в том же масштабе.",
+        "how_en": "Choose channels and the raw signal without averaging. Zoom into the region of interest. Compare it with the processed signal at the same scale.",
+        "button": "Сигнал",
+        "button_en": "Signal"
+      },
+      "stability": {
+        "title": "Стабильность серии",
+        "title_en": "Run stability",
+        "why": "Изменения фона и отклика эталона помогают выявить дрейф во времени.",
+        "why_en": "Changes in background and standard response help reveal drift over time.",
+        "how": "Выберите канал и один тип измерений. Сравните фон и сигнал повторов одного эталона до и после поправки. У проб разного состава сигналы могут различаться.",
+        "how_en": "Choose a channel and one acquisition type. Compare background and signal for the same standard before and after correction. Different samples can vary in composition.",
+        "button": "Тренд",
+        "button_en": "Trend"
+      },
+      "profiles": {
+        "title": "Профиль вдоль линии",
+        "title_en": "Line profile",
+        "why": "При постоянной скорости время сканирования можно перевести в расстояние.",
+        "why_en": "A constant scan speed lets you convert elapsed time into distance.",
+        "how": "Откройте профиль в CPS. Для оси в мкм укажите известную скорость в мкм/с (Ctrl+M). Сравните исходный шаг и усреднение, чтобы не потерять узкие зоны.",
+        "how_en": "View the profile in CPS. For a distance axis, enter the known scan speed in µm/s (Ctrl+M). Compare native and averaged profiles to check for loss of narrow features.",
+        "button": "Профиль…",
+        "button_en": "Profile…"
+      },
+      "inclusions": {
+        "title": "Поиск включений",
+        "title_en": "Screen for inclusions",
+        "why": "Короткий пик может быть связан с включением, помехой или случайным выбросом.",
+        "why_en": "A short peak may reflect an inclusion, interference or a transient artifact.",
+        "how": "До фильтрации сопоставьте пики нескольких элементов и сигнал вмещающей фазы. Отметьте участок отдельным интервалом. Проверьте его по изображению пробы.",
+        "how_en": "Before filtering, compare peaks across elements with the host signal. Mark the event as a separate interval. Cross-check it against a sample image.",
+        "button": "Сигнал",
+        "button_en": "Signal"
+      },
+      "export": {
+        "title": "Экспорт",
+        "title_en": "Export",
+        "why": "Данные и настройки проекта нужны, чтобы воспроизвести рисунок или расчёт.",
+        "why_en": "Data and project settings are needed to reproduce a figure or calculation.",
+        "how": "Сохраните проект ACF. Выберите таблицу, график или комплект ZIP. Сверьте подписи осей, единицы и статус результатов перед передачей.",
+        "how_en": "Save the ACF project. Choose a table, figure or ZIP bundle. Review axis labels, units and result status before sharing.",
+        "button": "Экспорт…",
+        "button_en": "Export…"
+      }
+    },
+    "scenarios": [
+      {
+        "id": "spots",
+        "kind": "spot",
+        "title": "Количественный точечный анализ",
+        "title_en": "Quantitative spot analysis",
+        "steps": [
+          "import",
+          "roles",
+          "intervals",
+          "external",
+          "internal",
+          "method",
+          "concentrations",
+          "qa",
+          "results",
+          "export"
+        ]
+      },
+      {
+        "id": "profiles",
+        "kind": "profile",
+        "title": "Линейные профили",
+        "title_en": "Line profiles",
+        "steps": [
+          "import",
+          "roles",
+          "signals",
+          "intervals",
+          "profiles",
+          "export"
+        ]
+      },
+      {
+        "id": "stability",
+        "kind": "all",
+        "title": "Стабильность сигнала",
+        "title_en": "Signal stability",
+        "steps": [
+          "import",
+          "roles",
+          "intervals",
+          "signals",
+          "stability",
+          "export"
+        ]
+      },
+      {
+        "id": "inclusions",
+        "kind": "all",
+        "title": "Поиск включений",
+        "title_en": "Screen for inclusions",
+        "steps": [
+          "import",
+          "roles",
+          "signals",
+          "inclusions",
+          "intervals",
+          "export"
+        ]
+      }
+    ]
+  }
+}

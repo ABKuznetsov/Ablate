@@ -1,6 +1,5 @@
 """Use the existing shared Sci interpreter. No installs or repairs on launch."""
 import importlib
-from importlib import metadata
 import json
 import os
 from pathlib import Path
@@ -82,26 +81,26 @@ def _runtime(info=None, *, python_only=False):
 
 
 def _qt_runtime(info=None):
-    info = _configuration() if info is None else info
+    """Check the modules the desktop uses. Exact pins only apply to new installations."""
     _runtime(info, python_only=True)
-    qt = info["qt"]
-    help_text = f"Подготовьте окружение Sci для Ablate. Для плагина Qt нужен PySide6 {qt}."
+    help_text = "Для оболочки Qt нужны совместимые PySide6 и Qt версии 6.5 или новее в ветке 6.x."
     try:
-        pins = (ROOT / info.get("requirements", "requirements.txt")).read_text(encoding="utf-8-sig")
-        for name in ("shiboken6", "PySide6-Essentials", "PySide6-Pdf"):
-            versions = re.findall(rf"^{name}==([0-9.]+)(?=\s|$)", pins, re.I | re.M)
-            if len(versions) != 1:
-                raise SciUnavailable(f"Проверьте версию {name} в файле requirements.txt.\n{help_text}")
-            found = metadata.version(name)
-            if found != versions[0]:
-                raise SciUnavailable(f"Установлен {name} {found}, нужен {versions[0]}.\n{help_text}")
         pyside = importlib.import_module("PySide6").__version__
-        core = importlib.import_module("PySide6.QtCore")
-        if pyside != qt or core.qVersion() != qt:
-            raise SciUnavailable(f"Найдены PySide6 {pyside} и Qt {core.qVersion()}.\n{help_text}")
-        for module in ("QtGui", "QtWidgets", "QtPdf", "QtSvg", "QtNetwork"):
+        shiboken = importlib.import_module("shiboken6").__version__
+        qt = importlib.import_module("PySide6.QtCore").qVersion()
+
+        def series(value):
+            if not re.fullmatch(r"6\.[0-9]+\.[0-9]+(?:\.[0-9]+)?", value):
+                raise SciUnavailable(help_text)
+            return tuple(map(int, value.split(".")[:2]))
+
+        binding = series(pyside)
+        if binding < (6, 5) or binding != series(qt) or shiboken != pyside:
+            raise SciUnavailable(f"PySide6 {pyside}, shiboken6 {shiboken}, Qt {qt}.\n{help_text}")
+        # QtPdf is optional. Only the certificate reader imports it.
+        for module in ("QtGui", "QtWidgets", "QtSvg", "QtNetwork"):
             importlib.import_module("PySide6." + module)
-        return pyside, core.qVersion()
+        return pyside, qt
     except (ImportError, OSError, AttributeError) as exc:
         raise SciUnavailable(f"Не удалось загрузить компоненты Qt.\n{help_text}\n{exc}") from exc
 
@@ -120,6 +119,8 @@ def main():
     sys.path.insert(0, str(ROOT))
     if sys.argv[1:2] == ["--cli"]:
         from laicp.cli import main as command
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
         return command(sys.argv[2:])
     if sys.argv[1:2] == ["--plugins"]:
         from laicp.extensions import main as command

@@ -1,8 +1,7 @@
-"""Batch entry point for the same session and publication adapter as the Qt app."""
+"""Batch entry point for the same application contract as the desktop clients."""
 
 import argparse
 import json
-import re
 import sys
 from io import BytesIO
 from pathlib import Path
@@ -27,7 +26,7 @@ def _parser():
     p = argparse.ArgumentParser(
         prog="python -m laicp.cli", allow_abbrev=False,
         description="Обработка LA-ICP-MS без графического интерфейса. Без --out выводится только сводка JSON.")
-    p.add_argument("inputs", nargs="+", type=Path,
+    p.add_argument("inputs", nargs="*", type=Path,
                    help="Один проект .acf, эксперимент Iolite (.pxp, .rar, .zip), файлы CSV или каталог с CSV.")
     p.add_argument("--out", type=Path, help="Каталог для article.zip, файлов пакета и исходных таблиц iolite.xlsx при наличии.")
     p.add_argument("--force", action="store_true", help="Заменять одноимённые файлы результата.")
@@ -46,29 +45,30 @@ def _parser():
     p.add_argument("--background", choices=("mean", "median", "off"), help="Метод расчёта фона для серии.")
     p.add_argument("--despike", action=argparse.BooleanOptionalAction, help="Фильтр Хампеля для серии.")
     p.add_argument("--periods", type=int, choices=(0, 1, 3, 5, 10), help="Окно выбранного профиля в периодах лазера.")
+    p.add_argument("--describe", action="store_true", help="Описание команд приложения в JSON.")
+    p.add_argument("--check-examples", type=Path, metavar="SDK",
+                   help="Выполнить примеры команд из распакованного SDK на демосерии и сравнить ответы.")
+    p.add_argument("--example", metavar="COMMAND", help="С --check-examples выполнить сценарий до указанной команды.")
+    p.add_argument("--demo", action="store_true", help="Работать с синтетической серией.")
+    p.add_argument("--workflow", type=Path, help="Выполнить команды JSON по порядку. Дефис означает stdin.")
+    p.add_argument("--save-project", type=Path, help="Записать результат сценария в новый файл .acf.")
+    p.add_argument("--read-only", action="store_true", help="Запретить команды редактирования в сценарии.")
+    p.add_argument("--no-plots", action="store_true", help="Получать таблицы вместо графиков.")
     return p
 
 
 def _load(args):
-    paths = args.inputs
-    session = Session()
+    from .project_io import project_input
     view_only = args.view and not args.out
-    if len(paths) == 1 and paths[0].is_dir():
-        paths = [p for p in paths[0].iterdir() if p.is_file() and p.suffix.lower() == ".csv"]
-    if len(paths) == 1 and paths[0].suffix.lower() in (".acf", ".ablate"):
-        if args.kind != "auto":
-            raise ValueError("--kind задаёт тип при импорте. В проекте типы уже сохранены.")
-        session.load_path(paths[0])
-    elif len(paths) == 1 and paths[0].suffix.lower() in (".pxp", ".rar", ".zip"):
-        session.import_iolite(paths[0], args.kind, args.laser, args.speed, auto_mark=not view_only)
+    if args.demo:
+        if args.inputs:
+            raise ValueError("Выберите демосерию или входные файлы.")
+        session = Session.demo()
     else:
-        if not paths or any(p.suffix.lower() not in (".csv", ".tsv", ".txt") for p in paths):
-            raise ValueError("Укажите один проект .acf, эксперимент Iolite, файлы CSV или каталог с CSV.")
-        # Preserve acquisition order when e.g. run_10 follows run_9.
-        paths = sorted(paths, key=lambda p: [int(x) if x.isdigit() else x
-                                             for x in re.split(r"(\d+)", p.name.casefold())])
-        session.import_files([(p.name, p.read_bytes()) for p in paths], args.kind, args.laser, args.speed,
-                             auto_mark=not view_only)
+        command = project_input(args.inputs)
+        if command.kind == "project" and args.kind != "auto":
+            raise ValueError("--kind задаёт тип при импорте. В проекте типы уже сохранены.")
+        session = command.load(kind=args.kind, laser=args.laser, speed=args.speed, auto_mark=not view_only)
     a = session.analysis
     if not a.items:
         if any(value is not None for value in (args.out, args.view, args.channel, args.index, args.laser,
@@ -110,6 +110,8 @@ def _load(args):
 
 
 def _summary(session, index, channel):
+    from .application import Application
+    app = Application(session=session)
     a = session.analysis
     counts = dict(spot=0, profile=0, reference=0, blank=0)
     items = []
@@ -121,14 +123,17 @@ def _summary(session, index, channel):
         role = "reference" if j in a.references else s.get("role", "sample")
         counts[s["kind"] if role == "sample" else role] += 1
         items.append(dict(index=j + 1, name=s["name"], file=a.trace(j)["source"], role=role, kind=s["kind"]))
+    app.dispatch("select_measurement", index=index)
     item = a.items[index]
     fft = a.fft(index, channel)
     selected = dict(items[index], channel=channel, channels=list(a.trace(index)["channels"]),
                     laser_hz=item["laser"], speed_um_s=item["speed"] if item["kind"] == "profile" else None,
                     background=item.get("background", "mean") if item.get("role") != "blank" else None,
                     despike=item.get("despike", False), periods=item.get("periods", 0),
-                    results=a.results(index)[channel],
+                    results=app.dispatch("results").get(channel) if app.enabled("results") else None,
                     fft={k: fft.get(k) for k in ("fs", "nyquist", "peak", "alias", "error")})
+    if item.get("unmarked"):
+        selected["status"] = "unmarked"
     report["selected"] = selected
     if "iolite" in a.raw:
         report["iolite"] = {name: dict(rows=len(rows) - 1, columns=len(rows[0]))
@@ -166,8 +171,8 @@ def _write(directory, package, force, iolite=None):
 
 
 def _portable_view(session, index, args):
-    from scientific_web_adapter.svg import SvgRenderer
-    from scientific_web_adapter.view import HtmlView
+    from laicp.display.web.svg import SvgRenderer
+    from laicp.display.web.view import HtmlView
     from .presentation import raw_chart
 
     path = args.view
@@ -183,6 +188,68 @@ def _portable_view(session, index, args):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as file:
         file.write(body)
+
+
+def _workflow(args):
+    from dataclasses import asdict
+    from . import extensions, ui_schema
+    from .application import Application
+    from .frontend import ActionRequest, FrontendCapabilities
+    if args.view or args.out:
+        raise ValueError("Выполняйте экспорт публикации отдельной командой.")
+    if args.read_only and any(x is not None for x in (args.background, args.despike, args.periods, args.laser, args.speed)):
+        raise ValueError("Изменения обработки запрещены в режиме чтения.")
+    if args.describe and (args.workflow or args.save_project):
+        raise ValueError("Вызовите --describe отдельно от сценария.")
+    if args.save_project and (args.save_project.suffix.lower() != ".acf" or args.save_project.exists()):
+        raise ValueError("Укажите новый файл .acf. Исходный проект останется без изменений.")
+    session, index, _ = _load(args) if args.inputs or args.demo else (Session(), None, None)
+    with ui_schema.use_layouts(ui_schema.enabled_layouts(extensions.controller())):
+        app = Application(language=args.lang, session=session, read_only=args.read_only,
+                          capabilities=FrontendCapabilities(plots=not args.no_plots))
+    if index is not None:
+        app.dispatch("select_measurement", index=index)
+    if args.describe:
+        return app.describe()
+    initial = asdict(app.snapshot())
+    raw = sys.stdin.read() if str(args.workflow) == "-" else args.workflow.read_bytes()
+    steps = json.loads(raw)
+    if type(steps) is not list:
+        raise ValueError("Сценарий должен содержать список команд.")
+    events, responses = [], []
+    app.subscribe(lambda change: events.append(asdict(change)), initial=False)
+    for number, step in enumerate(steps, 1):
+        if (type(step) is not dict or "command" not in step or
+                set(step) - {"command", "params", "expected_version"}):
+            raise ValueError(f"Проверьте формат команды №{number}.")
+        try:
+            result = app.dispatch(ActionRequest(**step))
+        except ValueError as exc:
+            raise ValueError(f"Команда №{number} · {exc}") from exc
+        responses.append(dict(command=step["command"], version=app.version, result=result))
+    if args.save_project:
+        with args.save_project.open("xb") as stream:
+            session.write_project(stream)
+    return dict(api=app.api, initial=initial, events=events, responses=responses)
+
+
+def _check_examples(directory, command):
+    from .application_contract import documents
+    from .application_examples import MEMBER, replay
+    from .frontend import API_VERSION
+    from .sdk_check import _Check
+
+    kit = _Check(directory)
+    try:
+        ui = kit.json("interface.json")["children"][0]["ui"]
+        kit.registry(ui)
+        contract = kit.json("application-contract.json")
+        expected, _ = documents(ui, API_VERSION, contract["application_version"])
+        if contract != expected:
+            raise ValueError("Контракт команд в SDK не соответствует описанию интерфейса.")
+        return replay(ui, contract, kit.json(MEMBER), command=command)
+    except (KeyError, IndexError, TypeError) as exc:
+        raise ValueError(f"Повреждено описание примеров SDK · {exc}") from exc
 
 
 def main(argv=None):
@@ -204,7 +271,25 @@ def main(argv=None):
     parser = _parser()
     args = parser.parse_args(argv)
     try:
+        if args.check_examples:
+            if (args.inputs or args.demo or args.describe or args.workflow or args.save_project
+                    or args.out or args.view or args.read_only or args.no_plots):
+                raise ValueError("Запустите проверку примеров SDK отдельно от обработки проекта.")
+            result = _check_examples(args.check_examples, args.example)
+            print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+            return 0
+        if args.example:
+            raise ValueError("Для --example укажите --check-examples SDK.")
+        if args.workflow or args.describe:
+            print(json.dumps(_workflow(args), ensure_ascii=False, allow_nan=False))
+            return 0
+        if args.save_project or args.read_only or args.no_plots:
+            parser.error("Для этих параметров укажите --workflow.")
+        if not args.inputs and not args.demo:
+            parser.error("Укажите входные файлы или --demo.")
         session, index, channel = _load(args)
+        if args.out and session.analysis.items[index].get("unmarked"):
+            raise ValueError("Для экспорта результатов задайте интервалы фона и сигнала.")
         report = (dict(count=len(session.analysis.items), revision=session.history.revision)
                   if args.view and not args.out else _summary(session, index, channel))
         if args.view:
@@ -218,7 +303,7 @@ def main(argv=None):
             report["files"] = _write(args.out, package, args.force, iolite)
             report["out"] = str(args.out)
         print(json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2))
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RuntimeError) as error:
         parser.error(str(error))
     return 0
 

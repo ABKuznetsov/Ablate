@@ -167,7 +167,8 @@ def result_values(m, result, n):
     return result
 
 
-def _validate(files):
+def validate_files(files):
+    """Validate scientific sources and fixtures without loading their runtime."""
     require(set(FILES) <= files.keys(), "Неполный комплект файлов .sciplugin.")
     m = validate_manifest(decode(files["manifest.json"]))
     entry = ENTRY[m["execution"]]
@@ -256,7 +257,7 @@ def parse(blob):
     sig = files.pop("signature.sig", b"")
     require(0 < len(sig) <= 4096, "Отсутствует подпись автора.")
     public = trust.verify(signed_bytes(files), sig)
-    return Package(*_validate(files), public, digest(blob))
+    return Package(*validate_files(files), public, digest(blob))
 
 
 def read(path):
@@ -275,7 +276,7 @@ def build(folder, private_key, *, manifest=None):
         require(path.resolve() == path and path.is_file() and not path.samefile(private_key))
         files[name] = encode(m) if manifest is not None and name == "manifest.json" else read(path)
         require(sum(map(len, files.values())) <= MAX_PACKAGE)
-    _validate(files)
+    validate_files(files)
     files["signature.sig"] = trust.sign(signed_bytes(files), private_key)
     buffer = BytesIO()
     with ZipFile(buffer, "w") as archive:

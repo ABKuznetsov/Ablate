@@ -8,6 +8,7 @@ from .analysis import Analysis, sparkline
 from .adapter import (CoreAnalysis, automatic, automatic_many, export_options,
                       inspect_intervals, read_iolite, read_traces)
 from .archive import read_archive
+from .auto_intervals import NO_MARGINS
 from .history import History
 from .project_layers import ProjectLayers
 from .project_store import restore
@@ -185,11 +186,16 @@ class Session:
         settings = self.history.settings
         item = settings["items"][i]
         require(item.get("role") != "blank", "Для бланка выберите участок фона.")
+        options = auto_spikes.settings()
+        if not options.search_spikes:
+            ask_spikes = None
         report = automatic(self.analysis.trace(i), inspect_spikes=ask_spikes is not None,
                            limit_spot=self.limit_spots and item["kind"] == "spot",
-                           spike_level=auto_spikes.sensitivity() if ask_spikes else "normal")
+                           spike_level=options.level, margins=options.margins)
         proposal = report["intervals"] if ask_spikes is not None else report
-        require(proposal, "Устойчивого сигнала нет. Выберите фон и сигнал вручную. Границы сохранены.")
+        require(proposal, "Устойчивого сигнала нет. Выберите фон и сигнал вручную. Границы сохранены."
+                if options.margins == NO_MARGINS else
+                "С заданными отступами не удалось подобрать интервалы. Уменьшите отступы или задайте границы вручную.")
         set_intervals(item, *proposal, auto=True)
         if ask_spikes is not None:
             events = auto_spikes.candidates(item, report["hits"])
@@ -204,6 +210,9 @@ class Session:
     def auto_many(self, indices, *, ask_spikes=None) -> tuple[list[int], list[int]]:
         """Propose intervals once per trace and commit all eligible rows together."""
         self.last_auto_exclusions = 0
+        options = auto_spikes.settings()
+        if not options.search_spikes:
+            ask_spikes = None
         selected = {}
         for i in indices:
             self.check_index(i)
@@ -218,7 +227,7 @@ class Session:
         limits = [j for j, t in enumerate(traces) if self.limit_spots and t not in profiles]
         reports = automatic_many([self.raw["traces"][t] for t in traces],
                                  inspect_spikes=ask_spikes is not None, limit_spots=limits,
-                                 spike_level=auto_spikes.sensitivity() if ask_spikes else "normal") if targets else []
+                                 spike_level=options.level, margins=options.margins) if targets else []
         pairs = [p["intervals"] for p in reports] if ask_spikes is not None else reports
         hits = dict(zip(traces, reports, strict=True)) if ask_spikes is not None else {}
         found = {}
@@ -258,7 +267,7 @@ class Session:
         if background_ids:
             records = [(self.analysis.trace(i), [None, blanks.bounds(items[i], self.analysis.trace(i))])
                        for i in background_ids]
-            reports = inspect_intervals(records, auto_spikes.sensitivity())
+            reports = inspect_intervals(records, options.level)
             for i, report in zip(background_ids, reports, strict=True):
                 events = auto_spikes.candidates(blanks.selection(items[i], self.analysis.trace(i)), report)
                 if events:

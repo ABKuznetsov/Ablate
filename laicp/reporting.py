@@ -162,6 +162,10 @@ def _method_rows(a, result_label, unit):
         yield from overrides
         if config.get("level_spots") and len(signals) > len(profiles):
             yield "Точки", "Из чистого сигнала вычитали линейный тренд относительно начала окна."
+        if config.get("downhole") and len(signals) > len(profiles):
+            yield "Downhole", ("Для точек отношение аналита и ВС корректировали по линейной модели "
+                              "назначенного эталона. Делитель D(t) = 1 + β(t − t₀)/Q₀. "
+                              "Бюджет неопределённости этой модели недоступен.")
         for kind, name in _KINDS.items():
             if config.get(kind):
                 yield "Чувствительность · " + name, (

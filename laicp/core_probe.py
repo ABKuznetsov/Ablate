@@ -19,23 +19,22 @@ def main():
         key, candidate, digest = sys.argv[3:]
         path = Path(candidate)
         components.mount(key, (path, components.inspect(key, path, digest)))
-    from app import application
-    from laicp.composition import layout_plan
+    from laicp.application import Application
     from laicp.history import History
     from laicp.session import Session
-    from laicp.tk_shell import Desktop  # Base installation has no Qt dependency.
-    if not application or not Desktop or not layout_plan():
-        raise ValueError("Не удалось собрать интерфейс.")
     session = Session()
     session.load(sys.stdin.buffer.read())
+    client = Application(session=session)
+    client.dispatch("select_measurement", index=1)
+    client.dispatch("results")
     before = session.history.settings
     changed = session.history.settings
     changed["name"] = "Проверка Scientific Core"
     session.edit(changed)
-    session.undo()
+    client.dispatch("undo")
     if session.history.settings != before:
         raise ValueError("Не удалось отменить изменение.")
-    session.redo()
+    client.dispatch("redo")
     saved = session.history.dump()
     restored = History.load(saved)
     if restored.settings != changed or restored.raw != session.raw:

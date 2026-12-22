@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import ttk, simpledialog, messagebox
 
 from . import inspection_data, qa_overview, review, series_results, units, result_columns
+from . import help_model, result_help_cells, ui_tables
 from .export import csv_bytes
 from .language import tr
 from .notation import isotope, channels, shown
@@ -25,7 +26,7 @@ def table(d, title, rows, note="", *, export=True, details=None, activate=None):
     find.pack(side="left", padx=6)
     count = ttk.Label(bar)
     count.pack(side="left", padx=4)
-    ttk.Button(bar, text=t("Закрыть", "Close"), command=win.destroy).pack(side="right")
+    ttk.Button(bar, text=t(*ui_tables.ACTIONS["close"]), command=win.destroy).pack(side="right")
     pane = ttk.Panedwindow(win, orient="vertical")
     pane.pack(fill="both", expand=True, padx=8, pady=(0, 8))
     box = ttk.Frame(pane)
@@ -63,12 +64,10 @@ def table(d, title, rows, note="", *, export=True, details=None, activate=None):
     win.row_filter = None
     def refresh(*_):
         tree.delete(*tree.get_children())
-        term = find.get().strip().casefold()
-        for i, values in enumerate(win.display):
+        for i in ui_tables.matching_rows(win.display, find.get()):
             if win.row_filter and not win.row_filter(i):
                 continue
-            if not term or term in "  ".join(values).casefold():
-                tree.insert("", "end", iid=str(i), values=values)
+            tree.insert("", "end", iid=str(i), values=win.display[i])
         visible = tree.get_children()
         count.configure(text=f"{len(visible)} / {len(win.display)}")
         if visible:
@@ -109,24 +108,26 @@ def table(d, title, rows, note="", *, export=True, details=None, activate=None):
     def output(copy=False):
         selected = tree.selection() if copy else ()
         ids = selected or tree.get_children()
-        raw = [win.rows[0], *(win.rows[int(k)+1] for k in ids)]
+        payload = ui_tables.output(win.rows, map(int, ids), copy=copy)
         if copy:
             win.clipboard_clear()
-            win.clipboard_append("\n".join("\t".join("" if v is None else str(v) for v in row)
-                                          for row in raw))
+            win.clipboard_append(payload)
         else:
-            from .tk_shell import _write
+            from .file_io import write_file
             try:
                 path = d.target(".csv")
                 if path:
-                    _write(path, csv_bytes(raw))
+                    write_file(path, payload)
                     d.status.set(str(path))
             except (OSError, ValueError) as exc:
                 d.error(exc)
 
     if export:
-        ttk.Button(bar, text="CSV…", command=output).pack(side="right", padx=5)
-        ttk.Button(bar, text=t("Копировать", "Copy"), command=lambda: output(True)).pack(side="right")
+        # Match the order of the Qt report controls.
+        export_button = ttk.Button(bar, text=t(*ui_tables.ACTIONS["export"]), command=output)
+        export_button.pack(side="right", padx=5)
+        copy_button = ttk.Button(bar, text=t(*ui_tables.ACTIONS["copy"]), command=lambda: output(True))
+        copy_button.pack(side="right")
         tree.bind("<Control-c>", lambda e: output(True))
     load(rows, note, details)
     return win
@@ -141,14 +142,13 @@ def _chooser(win, options, current, on_change, *, parent=None):
     return box
 
 
-def measurement(a, i, unit):
+def measurement(a, i, unit, rows):
     if a.items[i].get("role") == "blank":
         from .blanks import inspect
         _, rows = inspect(a, i)
         data = [["Канал", "N", "Среднее, CPS", "SD, CPS", "2SE, CPS", "RSD, %"]]
         data.extend([isotope(c), *values] for c, *values in rows)
         return data, [tr("Холостая проба")] * len(rows), [r[0] for r in rows]
-    rows = a.results(i)
     from .calibration import primary
     ic = primary(a, i)
     ratio_title = tr("Среднее Aᵢ / Iᵢ") + (" · " + isotope(ic) if ic else "")
@@ -169,10 +169,12 @@ def measurement(a, i, unit):
     return data, notes, list(rows)
 
 
-def series_sheet(a, key, unit, **options):
+def series_sheet(a, key, unit, *, on_complete=None, **options):
     if key == "pairs":
         key, options = "details", dict(pairs=True)
     data = json.loads(a.batch("series_sheet", 0, None, 0, view=key, options=options)[0])
+    if on_complete:
+        on_complete(data)
     rows = units.headers_and_rows(series_results.display_rows(data), unit)
     notes = [[] for _ in data["ids"]]
     for group in ("missing", "cell_notes"):
@@ -296,7 +298,7 @@ def _choose_standards(win, d, title, labels, field, refresh):
     popup.grab_set()
 
 
-def _result_tabs(d, a, i, h, revision, unit, go, key):
+def _result_tabs(d, a, i, unit, go, key):
     t = d.text
     views = {k: tr(v).replace("ppm", tr(units.title(unit))) for k, v in series_results.PRIMARY_VIEWS.items()}
     views["measurement"] = tr("Выбранное измерение")
@@ -366,23 +368,37 @@ def _result_tabs(d, a, i, h, revision, unit, go, key):
             btn.state(["disabled"])
         selectors[field] = btn, names, title
 
-    def explain():
-        from .tk_workbench import _help
-        chosen = win.tree.selection() or win.tree.get_children()
-        if chosen:
-            try:
-                data = inspection_data.run(h, "explanation", revision, index=i, channel=win.keys[int(chosen[0])],
-                                           unit=unit, lang=d.lang)[0]
-                _help(d, data)
-            except ValueError as exc:
-                d.error(exc)
+    def target(row, column):
+        if a is not d.session.analysis:
+            return dict(topic="results", target=None, note=t("Данные изменились. Откройте результаты повторно.",
+                                                            "The project changed. Reopen the results."))
+        if win.view == "measurement":
+            return result_help_cells.measurement(a, i, win.keys[row], column, unit, compact=True)
+        if win.report is not None:
+            return result_help_cells.series(a, win.report, row, column, win.report_options, unit)
+        return dict(topic="results", target=None)
 
-    formula = ttk.Button(controls, text=t("Как рассчитано", "How calculated"), command=explain)
+    def explain(row=None):
+        chosen = win.tree.selection()
+        if row is None and chosen:
+            row = int(chosen[0])
+        selected = target(row, win.clicked_column) if row is not None else dict(topic="results", target=None)
+        d.context_help.explain(selected, win, anchor=win.tree)
+
+    def select_column(event):
+        if win.tree.identify_region(event.x, event.y) == "cell":
+            win.clicked_column = int(win.tree.identify_column(event.x)[1:])-1
+
+    win.tree.bind("<Button-1>", select_column)
+    win.tree._help_cell = target
+    formula = ttk.Button(controls, text=help_model.label(d.ui["help"]["calculation"], d.lang), command=explain)
     name = ttk.Label(controls)
     def show(view):
         if a is not d.session.analysis:
             return d.error(t("Данные изменились. Обновите отчёт.", "Reopen the report on the current data."))
         opts = {"extras": win.extras.get(view, [])} if view in result_columns.FIELDS else {}
+        win.report, win.report_options = None, opts
+        win.clicked_column = (2 if a.items[i].get("role") == "blank" else 8) if view == "measurement" else 4
         if view == "ppm":
             opts.update(win.filters)
         if view == "normalized" and "internal_ids" in win.filters:
@@ -392,9 +408,10 @@ def _result_tabs(d, a, i, h, revision, unit, go, key):
             del win.quality_controls
         try:
             if view == "measurement":
-                rows, notes, win.keys = measurement(a, i, unit)
+                current = d.rows if i == d.index else a.results(i)
+                rows, notes, win.keys = measurement(a, i, unit, current)
                 win.load(rows, t("Двойной щелчок открывает ход расчёта.", "Double-click for calculation details."), notes.__getitem__)
-                win.activate = lambda j: explain()
+                win.activate = explain
                 if d.channels.selection() and d.channels.selection()[0] in win.keys:
                     idx = str(win.keys.index(d.channels.selection()[0]))
                     win.tree.selection_set(idx)
@@ -402,9 +419,19 @@ def _result_tabs(d, a, i, h, revision, unit, go, key):
             elif view == "quality":
                 _quality(d, win)
             else:
-                data, ids, message, info = series_sheet(a, view, unit, **opts)
+                def complete(report):
+                    win.report = report
+                    if report["view"] == "ppm" and d.session.analysis is a:
+                        from .tk_layout import samples
+                        d.review.complete(report["calculated"], report.get("coverage"))
+                        samples(d, True)
+                data, ids, message, info = series_sheet(a, view, unit, on_complete=complete, **opts)
                 win.load(data, message, info.__getitem__)
                 win.activate = lambda j: go(ids[j][0]) if ids[j] else None
+                if "Внешний эталон" in win.rows[0]:
+                    win.clicked_column = 6
+                elif view == "normalized":
+                    win.clicked_column = 5
         except ValueError as exc:
             d.error(exc)
             tabs.select(list(views).index(win.view if win.view in views else "details"))
@@ -428,7 +455,7 @@ def _result_tabs(d, a, i, h, revision, unit, go, key):
         if view == "measurement" or view in extras:
             name.configure(text=extras.get(view, a.items[i]["name"]))
             name.pack(side="left", padx=4)
-        if view == "measurement":
+        if view != "quality":
             formula.pack(side="left", padx=5)
         for field, (btn, names, title) in selectors.items():
             if view == "ppm" or (view == "normalized" and field == "internal_ids"):
@@ -463,7 +490,7 @@ def report(d, key):
         d.root.lift()
 
     if key in ("results", "series"):
-        return _result_tabs(d, a, i, h, revision, unit, go, key)
+        return _result_tabs(d, a, i, unit, go, key)
     if key == "overview":
         data = inspection_data.run(h, "overview", revision, unit=unit)[0]
         rows = [["№", "Измерение", *map(isotope, data["channels"])]]

@@ -1,11 +1,13 @@
 """Review transient positive excursions on native signal readings before masking."""
+from dataclasses import asdict, dataclass
+import json
 import os
 from math import expm1
 from pathlib import Path
 from statistics import median
-from tempfile import NamedTemporaryFile
 
 from . import masks, blanks
+from .auto_intervals import NO_MARGINS, validate_margins
 from .notation import isotope
 
 CHOICES = {
@@ -15,36 +17,6 @@ CHOICES = {
     "keep": ("Оставить без исключений", "Keep readings"),
 }
 
-
-def _path():
-    from launcher.fast_start import sci_root
-    local = os.environ.get("ABLATE_LOCAL_DATA_DIR")
-    return (Path(local) if local else sci_root() / "apps" / "ablate") / "auto-spikes.txt"
-
-
-def preference():
-    try:
-        mode = _path().read_text(encoding="utf-8").strip()
-        if mode in CHOICES:
-            return mode
-    except (OSError, UnicodeError):
-        pass
-    return "ask"
-
-
-def remember(mode):
-    if mode not in CHOICES:
-        raise ValueError("Unknown spike policy")
-    _save(_path(), mode)
-
-
-def _save(path, mode):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, delete=False) as out:
-        out.write(mode.encode("ascii"))
-    os.replace(out.name, path)
-
-
 # (robust noise multiplier, minimum relative height). The two tests
 # are complementary: stable high-count traces and sparse channels differ.
 LEVELS = {"strict": ("Только явные", "Strong only", 8., .5),
@@ -52,20 +24,83 @@ LEVELS = {"strict": ("Только явные", "Strong only", 8., .5),
           "sensitive": ("Повышенная", "High", 4.5, .15)}
 
 
-def sensitivity():
+@dataclass(frozen=True)
+class AutoSettings:
+    level: str
+    policy: str
+    search_spikes: bool = True
+    margins: tuple = NO_MARGINS
+
+
+def _path():
+    from launcher.fast_start import sci_root
+    local = os.environ.get("ABLATE_LOCAL_DATA_DIR")
+    return (Path(local) if local else sci_root() / "apps" / "ablate") / "auto-spikes.txt"
+
+
+def _legacy(path, choices, default):
     try:
-        mode = _path().with_name("spike-level.txt").read_text(encoding="utf-8").strip()
-        if mode in LEVELS:
-            return mode
+        value = path.read_text(encoding="utf-8").strip()
+        if value in choices:
+            return value
     except (OSError, UnicodeError):
         pass
-    return "normal"
+    return default
+
+
+def settings():
+    legacy = _path()
+    try:
+        state = json.loads(legacy.with_name("auto-options.json").read_bytes())
+        level, policy = state["level"], state["policy"]
+        if level in LEVELS and policy in CHOICES:
+            search = state.get("search_spikes", True)
+            try:
+                margins = validate_margins(state.get("margins", NO_MARGINS))
+            except ValueError:
+                margins = NO_MARGINS
+            return AutoSettings(level, policy, search if type(search) is bool else True, margins)
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return AutoSettings(_legacy(legacy.with_name("spike-level.txt"), LEVELS, "normal"),
+                        _legacy(legacy, CHOICES, "ask"))
+
+
+def options():
+    state = settings()
+    return state.level, state.policy
+
+
+def configure(level, policy, *, search_spikes=None, margins=None):
+    """Commit the auto settings together while retaining older profile defaults."""
+    from .sci_store import _write
+    if level not in LEVELS:
+        raise ValueError("Unknown spike sensitivity")
+    if policy not in CHOICES:
+        raise ValueError("Unknown spike policy")
+    if search_spikes is not None and type(search_spikes) is not bool:
+        raise ValueError("Укажите, нужно ли искать выбросы.")
+    current = settings()
+    update = AutoSettings(level, policy, current.search_spikes if search_spikes is None else search_spikes,
+                          current.margins if margins is None else validate_margins(margins))
+    if current != update:
+        _write(_path().with_name("auto-options.json"), json.dumps(asdict(update), allow_nan=False).encode("ascii"))
+
+
+def preference():
+    return options()[1]
+
+
+def remember(mode):
+    configure(sensitivity(), mode)
+
+
+def sensitivity():
+    return options()[0]
 
 
 def set_sensitivity(mode):
-    if mode not in LEVELS:
-        raise ValueError("Unknown spike sensitivity")
-    _save(_path().with_name("spike-level.txt"), mode)
+    configure(mode, preference())
 
 
 def _quantum(values, dwell):

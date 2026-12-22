@@ -46,12 +46,12 @@ class _Appearance(ttk.Frame):
     def __init__(self, panes, dialog):
         super().__init__(panes, width=285, padding=(7,2))
         self.dialog = dialog
-        self.fields, self.values = {}, fmt.DEFAULTS.copy()
+        self.fields, self.values = {}, fmt.defaults()
         self.custom = fmt.load()
         t = dialog.t
         heading = _line(self)
         ttk.Label(heading,text=t("Оформление", "Appearance"),style="Head.TLabel").pack(side="left")
-        _button(heading,t("Сбросить","Reset"),lambda: self.apply(fmt.DEFAULTS),"right")
+        _button(heading,t("Сбросить","Reset"),lambda: self.apply(fmt.defaults()),"right")
         self.preset = _Choice(_line(self),fmt.preset_names(t,self.custom),"paper",27)
         self.preset.bind("<<ComboboxSelected>>", self.select)
         _button(_line(self), t("Сохранить как мой формат","Save as my preset"), self.remember)
@@ -76,7 +76,7 @@ class _Appearance(ttk.Frame):
                 for k,text in items:
                     if k == "dpi":
                         continue
-                    val = fmt.DEFAULTS[k]
+                    val = self.values[k]
                     parent = ttk.Frame(stack)
                     parent.pack(fill="x",pady=2)
                     wide = k in ("x_label","y_label","title")
@@ -181,6 +181,7 @@ class PatternDialog(tk.Toplevel):
         footer.pack(side="bottom", fill="x")
         _button(footer, t("Закрыть", "Close"), self.destroy, "right")
         self.downloads = [_button(footer, "SVG…", lambda: self.save("svg"), "right"),
+                          _button(footer, "OriginPro…", lambda: self.save("origin"), "right"),
                           _button(footer, t("Данные CSV…", "Data CSV…"), lambda: self.save("csv"), "right")]
         self.status = tk.StringVar(self)
         ttk.Label(footer, textvariable=self.status).pack(side="left", fill="x", expand=True)
@@ -193,7 +194,7 @@ class PatternDialog(tk.Toplevel):
         self.appearance = _Appearance(panes, self)
         panes.add(self.appearance, weight=0)
         fields = self.appearance.fields
-        self.log, self.iso = fields["log"], fields["iso"]
+        self.log = fields["log"]
         self.title_text = fields["title"]
         self.legend, self.legend_size = fields["legend"], fields["legend_size"]
         self.legend_position = (.97, .04)
@@ -372,7 +373,7 @@ class PatternDialog(tk.Toplevel):
 
     def spec(self):
         return self.book.spec(sorted(self.book.selected), [k for k in self.order if k in self.enabled],
-                              self.mode.key(), self.norm.key(), self.pair.key(), self.log.get(), self.iso.get(),
+                              self.mode.key(), self.norm.key(), self.pair.key(), self.log.get(), False,
                               self.legend.key(), self.title_text.get(), self.appearance.values["width"], self.legend_size.key(),
                               self.legend_position, fmt.style(self.appearance.values))
 
@@ -435,6 +436,9 @@ class PatternDialog(tk.Toplevel):
     def save(self, kind):
         if self.d.session.analysis is not self.book.a or not self.fig:
             return
+        if kind == "origin":
+            from .tk_publish import graph
+            return graph(self.d, self.fig.origin(), self)
         from .tk_shell import _write
         stem = "elements-" + (self.spec().denominator or self.mode.key()) + ("-log" if self.log.get() else "")
         path = filedialog.asksaveasfilename(parent=self, initialdir=str(folders.last("figures")),

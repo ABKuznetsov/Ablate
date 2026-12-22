@@ -1,8 +1,16 @@
 """Migrate revision-bound preferences only after a verified Ablate install."""
-from pcc import _serialized
-from pcc.controller import Controller as PackageController
+from .plugin_host import _serialized
+from .plugin_host.controller import Controller as PackageController
 
-from . import components, sci_package
+from . import components, plugin_storage, qt_plugin, sci_package
+
+
+_PREVIOUS_QT_PINS = {
+    "1.0.0": "7a3a00a76d4591fc3fa5fb82b68f00881ecff86538857da9a24d14c9d262044a",
+    "1.2.3": "ceb9f53e69ff5cbef3b4068756ba0896057759af407130a54be7ac4cde350462",
+}
+_LAYOUT_100 = "8e946140ad6b54d8bbeb7a434535956828679fac0a4d7fc5deb3a37329cea5fb"
+_LAYOUT_101 = "1e55f9b2ce08b35fcee6a1d2e510be00c2d58eac9d7530d7a7b7ee97e2bc245a"
 
 
 def _same_method(old, new):
@@ -45,7 +53,7 @@ def _copy_parameters(store, old, new):
 
 
 @_serialized
-def _transfer(center, previous, initial, name, old, new, store):
+def _transfer(center, previous, initial, name, old, new, store, backend_changed=False):
     """Read the latest decisions under PCC's write lock, outside the installer."""
     state = center._load()
     written = state["policies"].get(name)
@@ -59,6 +67,8 @@ def _transfer(center, previous, initial, name, old, new, store):
         allowed.clear()
     else:
         allowed.intersection_update(previous.inventory()[name]["features"])
+        if backend_changed:
+            allowed.discard("ui.shell")
         if isinstance(old, sci_package.Package):
             if not _same_method(old, new):
                 allowed.clear()
@@ -75,10 +85,10 @@ def _transfer(center, previous, initial, name, old, new, store):
 
 
 @_serialized
-def _carry_bundled_language(center, prior, pin):
+def _carry_builtin(center, name, prior, pin, feature):
     state = center._load()
-    old = state["policies"].get("lang-ru")
-    if old == prior and set(old["grants"]) <= {"ui.language"}:
+    old = state["policies"].get(name)
+    if old and old == prior and set(old["grants"]) <= {feature}:
         old.update(version=pin.version, fingerprint=pin.sha256)
         center._save(state)
 
@@ -88,6 +98,32 @@ class Controller(PackageController):
 
     def __init__(self, schema, path, host):
         super().__init__(schema, path, host)
+        # An installer can replace Qt before the normal update flow sees its old archive.
+        pin = host.pins.get(qt_plugin.ID)
+        if pin and pin == qt_plugin.bundled_pin():
+            prior = self.center._load()["policies"].get(qt_plugin.ID)
+            if prior and prior["version"] != pin.version:
+                try:
+                    digest = _PREVIOUS_QT_PINS.get(prior["version"])
+                    if digest == prior["fingerprint"]:
+                        qt_plugin.verified_path(pin)
+                    else:
+                        digest = qt_plugin.bundled_approval_history(pin).get(prior["version"])
+                    if digest is not None and digest == prior["fingerprint"]:
+                        _carry_builtin(self.center, qt_plugin.ID, prior, pin, "ui.shell")
+                except (OSError, ValueError):
+                    pass
+        # Keep the previous decision for the bundled toolbar-only layout update.
+        name = "layout-series"
+        pin = host.pins.get(name)
+        if pin and (pin.version, pin.sha256) == ("1.0.1", _LAYOUT_101):
+            prior = self.center._load()["policies"].get(name)
+            if prior and (prior["version"], prior["fingerprint"]) == ("1.0.0", _LAYOUT_100):
+                try:
+                    if host.verify(name) == pin:
+                        _carry_builtin(self.center, name, prior, pin, "ui.layout")
+                except (OSError, ValueError):
+                    pass
         # Windows Setup can replace the bundled Russian pack without using PCC.
         # Only bridge two verified, data-only revisions of the built-in translation.
         name = "lang-ru"
@@ -109,7 +145,7 @@ class Controller(PackageController):
                 if components.recipe(key, old, prior["fingerprint"]).get("language") != "ru":
                     return
             if host.verify(name) == pin:
-                _carry_bundled_language(self.center, prior, pin)
+                _carry_builtin(self.center, name, prior, pin, "ui.language")
         except (KeyError, ValueError, OSError):
             # A missing or unverified previous wheel cannot establish continuity.
             return
@@ -117,6 +153,7 @@ class Controller(PackageController):
     def _replace(self, name, digest, apply):
         previous = self.center
         old = self.host.verify(name) if name in previous.inventory() else None
+        previous_backend = self.host.details.get(name, {}).get("shell", {}).get("backend")
         initial = previous._load()["policies"].get(name)
         apply()
         self.reload()
@@ -129,7 +166,8 @@ class Controller(PackageController):
             raise ValueError("Установленный пакет не совпадает с выбранным.")
         if old is not None and old.sha256 == new.sha256:
             return  # Resetting a broken active pin can restore the same bundled fallback.
-        _transfer(self.center, previous, initial, name, old, new, self.host.store)
+        backend = self.host.details.get(name, {}).get("shell", {}).get("backend")
+        _transfer(self.center, previous, initial, name, old, new, self.host.store, previous_backend != backend)
         self.center.record(name, "Пакет установлен. Проверьте разрешения.")
 
     def change(self, identifier, action, path=None, digest=None):
@@ -140,7 +178,7 @@ class Controller(PackageController):
             if identifier in self.host.external_ids:
                 target = self.host.store._index(identifier).get("previous")
             else:
-                state = components.state("plugin:" + identifier)
+                state = plugin_storage.state("plugin:" + identifier)
                 pin = state.previous if action == "rollback" else state.bundled
                 target = pin.sha256 if pin else None
         self._replace(identifier, target, lambda: self.host.change(identifier, action, path, digest))

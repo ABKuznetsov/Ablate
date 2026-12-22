@@ -4,7 +4,6 @@ from functools import partial
 import json
 from pathlib import Path
 import re
-import sys
 import tkinter as tk
 from tkinter import filedialog, ttk
 
@@ -18,19 +17,8 @@ from .tk_chart import display_unit
 
 
 def _available():
-    """Probe registration without creating a COM instance or loading a vendor DLL."""
-    result = ["ascii"]
-    if sys.platform == "win32":
-        import winreg
-        from .origin_bridge import legacy_available
-        try:
-            if winreg.QueryValue(winreg.HKEY_CLASSES_ROOT, r"Origin.Application\CLSID"):
-                result.append("opju")
-        except OSError:
-            pass
-        if legacy_available():
-            result.extend(("opj", "book"))
-    return result
+    supported = origin_export.available()
+    return [k for k in ("ascii", "opju", "opj", "book") if k in supported]
 
 
 def _origin_file(a, index, options, kind, formats):
@@ -342,3 +330,30 @@ def publication(desktop):
 
 def origin(desktop):
     return _open(desktop, _Origin)
+
+
+class _GraphOrigin(_Export):
+    def __init__(self, desktop, snapshot, parent=None):
+        t = desktop.text
+        super().__init__(desktop, t("График и данные · OriginPro", "Graph and data · OriginPro"), 535, 260)
+        if parent is not None:
+            self.transient(parent)
+        self.snapshot = snapshot
+        kinds = origin_export.available()
+        names = {"opju": "OPJU · OriginPro", "ascii": t("ZIP · TXT и SVG", "ZIP · TXT and SVG")}
+        choices = {k: label for k, label in names.items() if k in kinds}
+        self.kind = _choice(self.wrapper, t("Формат", "Format"), choices, next(iter(choices)))
+        self.kinds = list(choices)
+        ttk.Label(self.wrapper, text=t("OPJU содержит редактируемый график и листы данных. ZIP содержит "
+                                      "рисунок SVG, таблицы TXT и назначения столбцов.",
+                                      "OPJU contains an editable graph and worksheets. ZIP contains "
+                                      "the SVG figure, data tables and column designations."), wraplength=485).pack(anchor="w", pady=6)
+        _button(self.actions, t("Экспорт…", "Export…"), self.save)
+
+    def save(self):
+        kind = self.kinds[self.kind.current()]
+        self.start(origin_export.suffix(kind, ()), partial(origin_export.graph, self.snapshot, kind))
+
+
+def graph(desktop, snapshot, parent=None):
+    return _GraphOrigin(desktop, snapshot, parent)

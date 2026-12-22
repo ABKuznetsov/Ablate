@@ -1,35 +1,21 @@
 """Default Ablate desktop and Tk interpreter for declarative shell packages."""
 from itertools import chain
 from pathlib import Path
-import re
-from tempfile import NamedTemporaryFile
 import tkinter as tk
-from tkinter import filedialog, font, messagebox, ttk
+from tkinter import filedialog, font, messagebox, simpledialog, ttk
 
-from scientific_web_adapter.svg import SvgRenderer, _ticks
+from .display.web.svg import SvgRenderer
+from .display.axis import ticks
+from . import graph_options
+from .file_io import write_file as _write
+from .project_io import project_input
 from .export import csv_bytes
 from .notation import isotope
 from .presentation import PALETTE
 from .tk_chart import ChartTools, crop, LEFT as _LEFT, TOP as _TOP
 from .session import Session
+from .application import Application
 from .shell import Shell
-
-
-
-
-def _write(path, data):
-    # A failed write must never truncate the user's previous checkpoint.
-    file = NamedTemporaryFile(dir=path.parent, delete=False)
-    temp = Path(file.name)
-    try:
-        with file:
-            if callable(data):
-                data(file)
-            else:
-                file.write(data)
-        temp.replace(path)
-    finally:
-        temp.unlink(missing_ok=True)
 
 
 class Desktop(ChartTools):
@@ -37,7 +23,8 @@ class Desktop(ChartTools):
         self.root, self.spec, self.reset, self.lang = root, spec, reset, lang
         self.brand = spec["title"] if spec["title"].startswith("Ablate") else "Ablate · " + spec["title"]
         t = self.text
-        self.session = Session()
+        self.contract = Application(language=lang)
+        self.session = self.contract.shell.session
         self.path = self.chart = self.plan = self.pending = self.drag = None
         self.saved = self.session.history.revision
         self.index = 0
@@ -45,6 +32,7 @@ class Desktop(ChartTools):
         self.log = tk.BooleanVar(root, spec["log_y"])
         self.status = tk.StringVar(root)
         self.tool = tk.StringVar(root, "")
+        self.review_raw = self.initial_view = None
         self.startup = spec["id"]
         self.choice = tk.StringVar(root, self.startup)
         self.tool_names = {"plugins": t("Центр плагинов", "Plugin Center"),
@@ -53,8 +41,11 @@ class Desktop(ChartTools):
         root.protocol("WM_DELETE_WINDOW", self.close)
         from . import tk_preferences
         self.palette = tk_preferences.configure(self)
+        self.graph_options = graph_options.load()
         from . import tk_layout
         tk_layout.create(self)
+        from . import tk_shortcuts
+        tk_shortcuts.attach(self)
         self.canvas.bind("<Configure>", self.redraw)
         self.canvas.bind("<Button-1>", self.press)
         self.canvas.bind("<Button-3>", self.mask_menu)
@@ -69,6 +60,8 @@ class Desktop(ChartTools):
     def unit_changed(self, *_):
         self.update_stages()
         self.inspector.update_units()
+        from .tk_layout import samples
+        samples(self)
         self.redraw()
 
     def text(self, ru, en):
@@ -120,11 +113,20 @@ class Desktop(ChartTools):
         try:
             from .tk_tools import show_plugins, check_updates
             if key == "plugins":
-                show_plugins(self.root, self.lang)
+                return show_plugins(self.root, self.lang, self.authoring_context)
+            if key == "plugin_author":
+                from .tk_plugin_author import show
+                return show(self.root, self.lang, self.authoring_context)
             else:
                 check_updates(self.root, self.lang)
         except (ValueError, OSError, RuntimeError, ImportError, tk.TclError) as exc:
             return self.error(exc)
+
+    def authoring_context(self):
+        from .plugin_authoring import capture
+        frontend = dict(id=self.spec["id"], version=self.spec["version"], language=self.lang, toolkit="Tk",
+                        toolkit_version=self.root.tk.call("package", "provide", "Tk"))
+        return capture(self.contract.layout, frontend=frontend)
 
     def about(self):
         from platform import python_version
@@ -218,34 +220,19 @@ class Desktop(ChartTools):
     def open_paths(self, paths, *, prompt=False):
         if not self.can_leave():
             return False
-        incoming, project = Session(), None
         try:
-            if len(paths) == 1 and paths[0].is_dir():
-                paths = list(paths[0].glob("*.csv"))
-                if not paths:
-                    raise ValueError(self.text("Нет файлов CSV.", "No CSV files."))
-            gases = None
-            if prompt and paths and not any(p.suffix.lower() == ".acf" for p in paths):
-                from .tk_processing import import_gases
-                gases = import_gases(self)
-                if gases is None:
+            request = project_input(paths)
+            options = {}
+            if prompt and request.kind in ("iolite", "tables"):
+                from .tk_processing import import_options
+                options = import_options(self, len(request.paths), archive=request.kind == "iolite")
+                if options is None:
                     return False
-            if len(paths) == 1 and paths[0].suffix.lower() == ".acf":
-                project = paths[0]
-                incoming.load_path(project)
-            elif len(paths) == 1 and paths[0].suffix.lower() in (".pxp", ".rar", ".zip"):
-                incoming.import_iolite(paths[0], auto_mark=False, gases=gases)
-            elif paths:
-                if len(paths) > 500 or any(p.suffix.lower() not in (".csv", ".tsv", ".txt") for p in paths):
-                    raise ValueError(self.text("Выберите один проект, архив или до 500 таблиц.",
-                                               "Select one project, one archive or up to 500 tables."))
-                ordered = sorted(paths, key=lambda p: [int(x) if x.isdigit() else x
-                                                       for x in re.split(r"(\d+)", p.name.casefold())])
-                incoming.import_files([(p.name, p.read_bytes()) for p in ordered], "auto", auto_mark=False, gases=gases)
+            incoming = request.load(**options)
         except (ValueError, OSError) as exc:
             return self.error(exc)
-        self.session, self.path = incoming, project
-        self.saved = incoming.history.revision if project or not paths else None
+        self.session, self.path = incoming, request.project_path
+        self.saved = incoming.history.revision if request.kind in ("project", "empty") else None
         self.index = 0
         self.rebuild()
         return True
@@ -253,10 +240,28 @@ class Desktop(ChartTools):
     def rebuild(self):
         items = self.session.analysis.items
         self.index = max(0, min(self.index, len(items)-1))
-        if self.raw is not self.session.plots:
-            self.filter_type.current(0)
-            self.filter.set("")
-            self.channel_filter.set("")
+        if self.review_raw is not self.session.analysis.raw:
+            from .ui_chart import initial_view
+            from . import tk_preferences, tk_navigation
+            scale = tk_preferences._read()["log"]
+            if self.spec["log_y"] is not None:
+                scale = "log" if self.spec["log_y"] else "linear"
+            initial = self.initial_view = initial_view(self.session.analysis, self.ui["defaults"], scale, self.spec["start"])
+            self.index = initial.index
+            self.mode.set(initial.mode)
+            self.log.set(initial.log)
+            self.heat.set(False)
+            self.gallery.set(False)
+            self.separate.set(False)
+            self.resetting = True
+            try:
+                tk_navigation.reset(self)
+                self.grouping.current(list(self.navigation["groups"]).index(self.navigation["group"]))
+                self.channel_filter.set("")
+                self.stage.set("")
+                self.average.set("")
+            finally:
+                self.resetting = False
         self.last_nav = None
         self.refresh()
 
@@ -304,7 +309,8 @@ class Desktop(ChartTools):
             if not path:
                 return False
             if op == "svg":
-                data = SvgRenderer().render(chart.plan(1160, 520, full=True), chart, lang=self.lang).encode()
+                data = SvgRenderer().render(chart.plan(1160, 520, full=True), chart, lang=self.lang,
+                                            axes=self.graph_options).encode()
             elif op == "raw":
                 rows = zip(chart.x, *chart.series.values())
                 if self.mode.get() == "trend":
@@ -331,40 +337,74 @@ class Desktop(ChartTools):
     def select(self, event):
         current = self.samples.selection()
         if current and current[0].isdigit() and int(current[0]) != self.index:
-            self.index = int(current[0])
+            self.index = self.contract.dispatch("select_measurement", index=int(current[0]))
             self.refresh()
+
+    def rename(self, *, series=False):
+        a = self.session.analysis
+        if not a.items:
+            return
+        title = self.text("Название серии", "Series name") if series else self.text("Имя измерения", "Measurement name")
+        previous = a.settings["name"] if series else a.items[self.index]["name"]
+        value = simpledialog.askstring("Ablate", title, initialvalue=previous, parent=self.root)
+        if value is not None and a is self.session.analysis:
+            try:
+                self.contract.dispatch("rename_series" if series else "rename_measurement", name=value)
+            except ValueError as exc:
+                return self.error(exc)
+            self.rebuild()
+
+    def edit_region(self, operation):
+        if not self.contract.enabled(operation):
+            return
+        try:
+            if operation == "remove_region":
+                checked = self.contract.shell.removal_changes_bindings(self.index)
+                if checked and not messagebox.askyesno(
+                    self.text("Эталоны по элементам", "Per-element references"),
+                    self.text("Удаление изменит поэлементные привязки эталонов. Продолжить?",
+                              "Removing this measurement changes per-element reference assignments. Continue?"),
+                    parent=self.root, default="no",
+                ):
+                    return
+                self.index = self.contract.dispatch(operation, confirm_links=checked)
+            elif operation == "duplicate_region":
+                self.index = self.contract.dispatch(operation)
+        except ValueError as exc:
+            return self.error(exc)
+        self.rebuild()
+        if operation == "duplicate_region":
+            self.status.set(self.text("Добавлен участок той же записи. Задайте его границы сигнала.",
+                                      "Added a region from the same recording. Set its signal bounds."))
 
     def refresh(self):
         from .tk_layout import samples, chips
         self.title()
         self.cancel()
-        samples(self)
         a = self.session.analysis
+        from . import tk_navigation
+        tk_navigation.bind(self, a)
+        samples(self)
+        if a.items and a.raw.get("demo"):
+            self.demo_label.pack(side="bottom", fill="x", padx=5, pady=4, before=self.count)
+        else:
+            self.demo_label.pack_forget()
         item = a.items[self.index] if a.items else {}
-        editable = bool(item) and item.get("role") != "blank"
         self.setup_chart(item)
         manual = self.manual
-        new = any(x.get("unmarked") and not x["bg"] and not x["signal"] for x in a.items)
-        from .tk_workbench import sync
-        sync(self)
         locked = bool(item) and self.session.intervals_locked(self.index)
-        available = any(x.get("role") == "blank" or not self.session.intervals_locked(i)
-                        for i, x in enumerate(a.items))
-        blank = item.get("role") == "blank"
-        self.auto_menu.entryconfigure(0, state="normal" if blank or (editable and not locked) else "disabled",
-                                      label=self.text("Проверить выбросы фона", "Review background spikes") if blank
-                                      else self.text("Текущее измерение", "Current measurement"))
-        self.auto_menu.entryconfigure(2, state="normal" if new else "disabled")
-        states = (manual and not locked, manual and not locked, available, new,
-                  self.session.history.can_undo, self.session.history.can_redo)
+        states = (manual and not locked, manual and not locked, bool(item))
         for widget, enabled in zip(self.controls, states):
             widget.configure(state="normal" if enabled else "disabled")
-        previous = self.channels.selection()
-        focus = self.channels.focus()
+        previous = self.initial_view.channels if self.initial_view else self.channels.selection()
+        focus = self.initial_view.active if self.initial_view else self.channels.focus()
+        self.initial_view = None
         self.channels.delete(*self.channels.get_children())
         self.chart = None
         if item:
-            self.colors = {k: PALETTE[i % len(PALETTE)] for i,k in enumerate(a.trace(self.index)["channels"])}
+            keys = dict.fromkeys(c for trace in a.raw["traces"] for c in trace["channels"])
+            colors = graph_options.palette(keys, PALETTE, self.graph_options["colors"])
+            self.colors = {k: colors[k] for k in a.trace(self.index)["channels"]}
             for key, color in self.colors.items():
                 if color not in self.swatches:
                     dot = tk.PhotoImage(master=self.root, width=11, height=11)
@@ -448,12 +488,14 @@ class Desktop(ChartTools):
         dlg.wait_window()
         return result
 
-    def review_spikes(self, scope):
-        ids = ([self.index] if scope == "current" else
-               [int(x) for x in self.samples.selection() if x.isdigit()] if scope == "selected"
-               else range(len(self.session.analysis.items)))
+    def open_auto(self, scope="current", operation=None):
+        if self.session.analysis.items:
+            from .tk_auto import AutoDialog
+            return AutoDialog(self, scope, operation)
+
+    def review_spikes(self, indices):
         try:
-            count = self.session.review_spikes(ids, ask_spikes=self.ask_spikes)
+            count = self.session.review_spikes(indices, ask_spikes=self.ask_spikes)
         except (ValueError, OSError) as exc:
             return self.error(exc)
         added = self.session.last_auto_exclusions
@@ -463,38 +505,50 @@ class Desktop(ChartTools):
                         self.text("Исключено участков", "Ranges excluded") + f" · {added}" +
                         ("   ·   Ctrl+Z" if added else ""))
 
-    def edit(self, op, pair=None):
-        if op == "auto" and self.session.analysis.items[self.index].get("role") == "blank":
-            return self.review_spikes("current")
+    def auto_batch(self, indices):
         try:
-            if op in ("batch", "selected", "all"):
-                ids = ([int(x) for x in self.samples.selection() if x.isdigit()] if op == "selected" else
-                       [i for i, x in enumerate(self.session.analysis.items)
-                        if op == "all" or x.get("unmarked") and not x["bg"] and not x["signal"]])
-                done, skipped = self.session.auto_many(ids, ask_spikes=self.ask_spikes)
-            elif op == "auto":
+            done, skipped = self.session.auto_many(indices, ask_spikes=self.ask_spikes)
+        except (ValueError, OSError) as exc:
+            return self.error(exc)
+        self.refresh()
+        self.status.set(self.text("Предложены интервалы", "Suggested intervals") + f" · {len(done)}   " +
+                        self.text("Пропущено", "Skipped") + f" · {len(skipped)}")
+        self._show_auto_exclusions()
+
+    def _show_auto_exclusions(self):
+        if self.session.last_auto_exclusions:
+            self.status.set(self.status.get() + "  ·  " + self.text("Исключено участков", "Ranges excluded")
+                            + f" · {self.session.last_auto_exclusions}  ·  Ctrl+Z")
+
+    def edit(self, op, pair=None):
+        items = self.session.analysis.items
+        if op == "auto" and items[self.index].get("role") == "blank":
+            return self.review_spikes([self.index])
+        if op in ("batch", "selected", "all"):
+            from .ui_auto import unmarked
+            if op == "selected":
+                return self.auto_batch([int(x) for x in self.samples.selection() if x.isdigit()])
+            return self.auto_batch(range(len(items)) if op == "all" else unmarked(items))
+        try:
+            if op == "auto":
                 self.session.auto(self.index, ask_spikes=self.ask_spikes)
             elif op in ("undo", "redo"):
-                getattr(self.session, op)()
+                self.contract.dispatch(op)
             else:
                 item = self.session.analysis.items[self.index]
                 bounds = {k: item[k] for k in ("bg", "signal")}
                 bounds[op] = pair
-                Shell(self.session).intervals(self.index, **bounds)
+                self.contract.dispatch("set_intervals", **bounds)
         except (ValueError, OSError) as exc:
             return self.error(exc)
         bounds = self.bounds if op in ("bg", "signal") else None
         self.refresh()
         self.bounds = bounds
-        if op in ("batch", "selected", "all"):
-            self.status.set(self.text("Размечено", "Marked") + f"  {len(done)}   ·   " +
-                            self.text("Пропущено", "Skipped") + f"  {len(skipped)}")
-
-        if op in ("batch", "selected", "all", "auto") and self.session.last_auto_exclusions:
-            self.status.set(self.status.get() + "  ·  " + self.text("Исключено участков", "Ranges excluded")
-                            + f" · {self.session.last_auto_exclusions}  ·  Ctrl+Z")
+        if op == "auto":
+            self._show_auto_exclusions()
 
     def arm(self):
+        self.canvas.focus_set()
         self.canvas.configure(cursor="crosshair")
         self.status.set(self.text("Протяните мышью по графику. Esc отменяет выбор.",
                                   "Drag across the plot. Press Esc to cancel."))
@@ -565,12 +619,16 @@ class Desktop(ChartTools):
             if point:
                 node = c.create_oval(*path, fill=color, outline="", tags="curves")
             else:
-                node = c.create_line(path, fill=color, width=1.3, tags="curves")
+                node = c.create_line(path, fill=color, width=1.6, tags="curves")
         self._paths[key] = (node, point, color)
 
     def _paint_chart(self):
         c, t = self.canvas, self.text
         w, h = c.winfo_width(), c.winfo_height()
+        if self.gallery.get():
+            self.gallery_view.place(x=0, y=0, relwidth=1, relheight=1)
+            self.gallery_view.refresh()
+            return
         if w < 200 or h < 150:
             return
         try:
@@ -592,9 +650,10 @@ class Desktop(ChartTools):
         x0, y0 = _LEFT, _TOP
         x1, y1 = x0+plan.width, y0+plan.height
         ink = "#49405e"
-        c.create_text(x0, 20, anchor="w", text=chart.title, fill=self.spec["accent"], font=("TkDefaultFont", 12, "bold"))
+        if self.mode.get() != "series":
+            c.create_text(x0, 20, anchor="w", text=chart.title, fill=self.spec["accent"], font=("TkDefaultFont", 12, "bold"))
         self.regions(plan)
-        for v, label in _ticks(plan.xlim, plan.width//85):
+        for v, label in ticks(plan.xlim, plan.width//85, step=self.graph_options["x_step"], ordinary=True):
             x = x0 + plan.x(v)
             c.create_line(x, y0, x, y1, fill="#e2deec", dash=(2, 4))
             c.create_text(x, y1+14, text=label, fill=ink)
@@ -602,13 +661,37 @@ class Desktop(ChartTools):
             self.heatmap(plan, chart)
             c.create_text((x0+x1)/2, h-15, text=chart.xlabel+"   ·   "+chart.ylabel)
             return
-        for v, label in _ticks(plan.ylim, plan.height//52, chart.log):
+        if self.separate.get() and len(plan.curves) > 1:
+            self._lanes(chart, plan)
+            c.create_text((x0+x1)/2, h-15, text=chart.xlabel, fill=ink)
+            return
+        for v, label in ticks(plan.ylim, plan.height//52, chart.log, notation=self.graph_options["y_notation"]):
             y = y0 + plan.y(v)
             c.create_line(x0, y, x1, y, fill="#e2deec", dash=(2, 4))
             c.create_text(x0-8, y, text=label, anchor="e", fill=ink)
         c.create_line(x0, y0, x0, y1, x1, y1, fill="#9e94b4")
         c.create_text((x0+x1)/2, h-15, text=chart.xlabel, fill=ink)
         c.create_text(15, (y0+y1)/2, angle=90, text=chart.ylabel, fill=ink)
+        self._curves(plan, y0)
+
+    def _lanes(self, chart, plan):
+        from dataclasses import replace
+        from .display.series import auto_y, curve_range
+        step = plan.height / len(plan.curves)
+        for i, (key, points) in enumerate(plan.curves.items()):
+            top = _TOP + step*i
+            color = plan.colors[key]
+            self.canvas.create_line(_LEFT, top+step, _LEFT+plan.width, top+step, fill="#d5dbe7")
+            if step >= 16:
+                self.canvas.create_text(_LEFT-9, top+step/2, text=chart.labels.get(key, key), anchor="e", fill=color)
+            bounds = curve_range(points)
+            if not bounds:
+                continue
+            lane = replace(plan, curves={key: points}, height=step, ylim=auto_y(bounds, chart.log, lanes=True))
+            self._curves(lane, top)
+
+    def _curves(self, plan, y0):
+        x0 = _LEFT
         for key, points in plan.curves.items():
             color = plan.colors[key]
             path = []

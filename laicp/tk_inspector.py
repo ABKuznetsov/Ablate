@@ -1,8 +1,8 @@
 """Right-side Tk inspector. Only explicit commands calculate or change a revision."""
 import tkinter as tk
-from tkinter import simpledialog, ttk
+from tkinter import ttk
 
-from . import calibration, units
+from . import ui_review
 from .integration import edit_interval
 from .notation import isotope
 from .series import DEFAULT_COUNT_POOL, DEFAULT_DESPIKE_THRESHOLD, require
@@ -139,7 +139,7 @@ class Inspector(ttk.Frame):
         self.title = _caption(row, style="Head.TLabel")
         self.source = _caption(page)
         self.calibration = _caption(page)
-        from .blank_editor import tk_dialog
+        from .tk_blank_editor import tk_dialog
         self.blank_buttons = [ttk.Button(box, text=self.t("Обработка бланка…", "Edit blank…"),
                                         command=lambda: tk_dialog(self.d, self.index))
                               for box in (page, self.processing)]
@@ -206,17 +206,7 @@ class Inspector(ttk.Frame):
             self.state.configure(text=self.t("Изменено", "Modified"))
 
     def _rename(self):
-        a, i = self.snapshot, self.index
-        value = simpledialog.askstring("Ablate", self.t("Измерение", "Measurement"),
-                                       initialvalue=a.items[i]["name"], parent=self.d.root)
-        if value is None or self.d.session.analysis is not a:
-            return
-        value = value.strip()
-        require(0 < len(value) <= 160 and value.isprintable(), self.t("Проверьте название.", "Check the name."))
-        settings = self.d.session.history.settings
-        settings["items"][i]["name"] = value
-        self.d.session.edit(settings)
-        self.d.rebuild()
+        self.d.rename()
 
     def _lock(self):
         self.d.session.lock_intervals = self.lock.get()
@@ -227,24 +217,8 @@ class Inspector(ttk.Frame):
             self.calibration.configure(text=self._scope())
 
     def _scope(self):
-        a, i, t = self.snapshot, self.index, self.t
-        if i in a.references or a.items[i].get("role") == "reference":
-            role = t("Образец сравнения", "Comparison sample") if a.items[i].get("comparison") else t("Эталон", "Standard")
-            material = a.materials.get(i) or a.items[i].get("pending_standard", {}).get("material")
-            return role + "   ·   " + (material or a.items[i]["name"])
-        refs = calibration.assigned(a, i)
-        lines = []
-        if refs:
-            names = [f"№{j+1} {a.materials.get(j) or a.items[j]['name']}" for j in refs[:5]]
-            if len(refs) > 5:
-                names.append(f"+{len(refs)-5}")
-            lines.append(", ".join(names))
-        unit = self.d.concentration_unit()
-        internal = [isotope(k)+" "+_fmt(units.convert(calibration.internal_value(a, i, k), unit))
-                    for k in calibration.selected_internals(a, i)]
-        if internal:
-            lines.append(t("ВС", "IS")+"  ·  "+", ".join(internal)+" "+self.d.unit_name())
-        return "\n".join(lines) or t("Без калибровки", "Not calibrated")
+        from .language import tr
+        return tr(ui_review.binding_text(self.snapshot, self.index, self.d.unit.get()))
 
     def _pair(self, key, times):
         values = {k: v.get().strip() for k, v in self.fields[key].items()}
@@ -270,21 +244,20 @@ class Inspector(ttk.Frame):
         item = self.snapshot.items[self.index]
         require(not item.get("unmarked") or bg != item["bg"] or signal != item["signal"],
                 self.t("Задайте также второй интервал.", "Set the other interval as well."))
-        if not item["auto"] and bg == item["bg"] and signal == item["signal"]:
-            if not advance:
-                return
-            for i in range(self.index+1, len(self.snapshot.items)):
-                if self.snapshot.items[i].get("role") != "blank" and self.d.samples.exists(str(i)):
-                    self.d.samples.selection_set(str(i))
-                    self.d.samples.see(str(i))
-                    self.d.index = i
-                    break
+        order = self.d.visible_ids[:]
+        index = self.index
+        changed = bg != item["bg"] or signal != item["signal"]
+        if item["auto"] or changed:
+            if not self.d.session.intervals_locked(index):
+                self.d.contract.dispatch("set_intervals", bg=bg, signal=signal)
+            self.d.refresh()
+        if advance:
+            nxt = ui_review.next_measurement(self.d.session.analysis.items, index, order, set(self.d.visible_ids))
+            if nxt is not None:
+                from .tk_navigation import focus
+                focus(self.d, nxt)
             else:
-                self.state.configure(text=self.t("Конец списка", "End of list"))
-                return
-        else:
-            Shell(self.d.session).intervals(self.index, bg, signal)
-        self.d.refresh()
+                self.d.status.set(self.t("Проверка видимых измерений завершена.", "Visible measurements reviewed."))
 
     def _processing(self):
         page, t = self.processing, self.t
@@ -474,7 +447,8 @@ class Inspector(ttk.Frame):
             self._tab()
         scenario.bind("<<ComboboxSelected>>", switch)
         selected = scenarios[self.task]
-        report = workflow_inspector.inspect(self.snapshot, None, selected["kind"], index=self.index)
+        report = workflow_inspector.inspect(self.snapshot, self.d.review, selected["kind"], index=self.index,
+                                            accepted_auto=self.d.decisions.accepted_auto)
         def jump(key):
             from .tk_science import open_plugin
             win = open_plugin(self.d, manager, name, "guide")
@@ -530,7 +504,7 @@ class Inspector(ttk.Frame):
         self.accept_button.configure(text=self.captions["accept" if pending else "next"])
         for widget in self.entries:
             widget.configure(state="normal" if editable and not locked else "disabled")
-        for widget, enabled in ((self.rename, item), (self.bindings, editable), (self.accept_button, editable),
+        for widget, enabled in ((self.rename, item), (self.bindings, editable), (self.accept_button, editable and (item.get("included", True) or item.get("unmarked"))),
                                 (self.batch, item), (self.mask, active), (self.stability, active)):
             widget.configure(state="normal" if enabled else "disabled")
         self._tab()

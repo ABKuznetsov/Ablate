@@ -6,11 +6,12 @@ import tkinter as tk
 from tkinter import font, ttk
 
 from . import units
+from .display.series import crop_chart as crop
 from .integration import _nearest
 from .notation import isotope
 from .presentation import PALETTE, compose_chart
 from .shell import SIGNAL_STAGES, Shell, View, period_options
-from .ui_chart import CHART_TABS, caption, ordered, ordered_ids
+from .ui_chart import caption, ordered, ordered_ids
 
 
 LEFT, TOP = 100, 54
@@ -71,16 +72,6 @@ def display_unit(unit, lang):
     return units.title(unit)
 
 
-def crop(chart, bounds):
-    """Keep the original sampling grid and at least two adjacent readings."""
-    if bounds is None:
-        return chart
-    x = chart.x
-    start = min(len(x)-2, max(0, bisect_right(x, bounds[0])-1))
-    stop = min(len(x), max(start+2, bisect_left(x, bounds[1])+1))
-    return replace(chart, x=x[start:stop], series={k: y[start:stop] for k, y in chart.series.items()})
-
-
 class ChartTools:
     def chart_controls(self):
         t = self.text
@@ -88,27 +79,47 @@ class ChartTools:
         self.data, self.handles = {}, []
         self.heat = tk.BooleanVar(self.root)
         self.baseline = tk.BooleanVar(self.root)
+        self.separate = tk.BooleanVar(self.root)
+        self.gallery = tk.BooleanVar(self.root)
+        from .tk_gallery import GalleryView
+        self.gallery_view = GalleryView(self)
         self.cursor_font = font.nametofont("TkDefaultFont", root=self.root).copy()
         self.cursor_font.configure(size=9)
+        self.canvas._help_topic = "plot"
         self.canvas.bind("<Motion>", self.inspect_point, add="+")
         self.canvas.bind("<Leave>", lambda _: self.canvas.delete("cursor_values"), add="+")
         tabs, row = self.chart_bar, self.chart_options
         self.chart_tabs = {}
-        for tab in CHART_TABS:
-            button = ttk.Radiobutton(tabs, text=t(tab.ru, tab.en), style="Toolbutton", value=tab.id,
+        from .tk_icons import set_icon
+        for tab in self.chart_spec["tabs"]:
+            button = ttk.Radiobutton(tabs, text=" "+t(tab["ru"], tab["en"]), style="Tab.Toolbutton", value=tab["id"],
                                      variable=self.mode, command=self.refresh)
             button.pack(side="left", padx=1)
-            self.chart_tabs[tab.id] = button
+            set_icon(self, button, tab["icon"])
+            self.chart_tabs[tab["id"]] = button
+        def toggle_gallery():
+            self.mode.set("series")
+            self.refresh()
+        self.gallery_button = ttk.Checkbutton(tabs, text=t("Галерея", "Gallery"), style="Toolbutton",
+                                              variable=self.gallery, command=toggle_gallery)
+        set_icon(self, self.gallery_button, "panels")
+        self.gallery_button.pack(side="left", padx=3)
         compact = ttk.Menubutton(tabs, text=t("График", "Plot"))
         menu = self.chart_menu = tk.Menu(compact, tearoff=False)
         compact.configure(menu=menu)
         checks, buttons = [], []
-        flags = {"log_y": self.log, "heatmap": self.heat, "all_backgrounds": self.baseline}
+        def toggle(key):
+            if key == "separate" and self.separate.get():
+                self.heat.set(False)
+            if key == "heatmap" and self.heat.get():
+                self.separate.set(False)
+            self.redraw()
+        flags = {"log_y": self.log, "heatmap": self.heat, "all_backgrounds": self.baseline, "separate": self.separate}
         for key in ordered_ids("tools", flags):
             widget = ttk.Checkbutton(tabs, text=caption(key, self.lang, compact=True),
-                                     variable=flags[key], command=self.redraw)
+                                     variable=flags[key], command=lambda k=key: toggle(k))
             checks.insert(0, widget)
-            menu.add_checkbutton(label=caption(key, self.lang), variable=flags[key], command=self.redraw)
+            menu.add_checkbutton(label=caption(key, self.lang), variable=flags[key], command=lambda k=key: toggle(k))
             if key == "all_backgrounds":
                 self.baseline_btn = widget
                 self.background_menu_index = menu.index("end")
@@ -118,9 +129,12 @@ class ChartTools:
             label = caption(key, self.lang, compact=True)
             buttons.insert(0, ttk.Button(tabs, text=label, width=len(label)+1, command=zoom[key]))
             menu.add_command(label=caption(key, self.lang), command=zoom[key])
+        menu.add_separator()
+        menu.add_command(label=t("Видимые ряды · OriginPro…", "Visible series · OriginPro…"),
+                         command=self.context_help.intercept("export", self.graph_origin))
 
         def resize(event):
-            space = event.width - sum(w.winfo_reqwidth()+2 for w in self.chart_tabs.values())
+            space = event.width - sum(w.winfo_reqwidth()+2 for w in self.chart_tabs.values()) - self.gallery_button.winfo_reqwidth()-6
             zoom = sum(w.winfo_reqwidth()+2 for w in buttons)
             full = space >= zoom + sum(w.winfo_reqwidth()+8 for w in checks)
             visible = buttons if full or space >= zoom+compact.winfo_reqwidth()+6 else []
@@ -135,7 +149,8 @@ class ChartTools:
         tabs.bind("<Configure>", resize, add="+")
         self.stage = ttk.Combobox(row, state="readonly", width=25)
         self.average = ttk.Combobox(row, state="readonly", width=16)
-        for box in ordered("options", {"mode": self.stage, "signal_average": self.average}):
+        average = ttk.Label(row, text=caption("averaging", self.lang), style="Muted.TLabel")
+        for box in ordered("options", {"mode": self.stage, "averaging": average, "signal_average": self.average}):
             box.pack(side="left", padx=2)
         self.stage.bind("<<ComboboxSelected>>", lambda _: self.refresh())
         self.average.bind("<<ComboboxSelected>>", lambda _: self.redraw())
@@ -144,14 +159,31 @@ class ChartTools:
 
         def resize_options(event):
             digits = font.nametofont("TkDefaultFont", root=self.root).measure("0")
-            space = max(14, (event.width-compare.winfo_reqwidth()-62)//max(1, digits))
+            space = max(14, (event.width-compare.winfo_reqwidth()-average.winfo_reqwidth()-62)//max(1, digits))
             self.stage.configure(width=min(25, int(space*.61)))
             self.average.configure(width=min(16, int(space*.39)))
 
         row.bind("<Configure>", resize_options, add="+")
 
+    def graph_origin(self):
+        from . import origin_data, tk_publish
+        try:
+            snapshot = origin_data.chart_snapshot(crop(self.visible(), self.bounds), self.graph_options, self.lang)
+            return tk_publish.graph(self, snapshot)
+        except (ValueError, OSError) as exc:
+            return self.error(exc)
+
+    def split_channels(self):
+        self.separate.set(not self.separate.get())
+        self.heat.set(False)
+        if self.gallery.get():
+            self.show_mode("series")
+        else:
+            self.redraw()
+
     def show_mode(self, mode):
-        self.mode.set(mode)
+        self.gallery.set(mode == "gallery")
+        self.mode.set("series" if mode == "gallery" else mode)
         self.refresh()
 
     def inspect_point(self, event):
@@ -223,11 +255,19 @@ class ChartTools:
         self.bounds = self.cache_key = self.chart = None
         self.data = {}
         t, mode = self.text, self.mode.get()
+        if mode != "series" or not item:
+            self.gallery.set(False)
+        self.gallery_button.configure(text=t("Временная шкала", "Timeline") if self.gallery.get() else t("Галерея", "Gallery"),
+                                      state="normal" if item else "disabled")
+        if not self.gallery.get():
+            self.gallery_view.place_forget()
+            self.gallery_view.key = self.gallery_view.data = None
         self.update_stages()
         has_background = mode in ("signal", "series") and self.stage_key in ("raw", "filtered")
         self.baseline_btn.configure(state="normal" if has_background else "disabled")
         self.chart_menu.entryconfigure(self.background_menu_index, state="normal" if has_background else "disabled")
-        self.manual = bool(item) and mode in ("signal", "series") and self.stage_key != "ppm" and item["role"] != "blank"
+        self.manual = (bool(item) and mode in ("signal", "series") and self.stage_key != "ppm"
+                       and item["role"] != "blank" and not self.gallery.get())
         averages = {0: t("Без усреднения", "No averaging")}
         if item and mode not in ("fft", "trend") and (self.stage_key != "ppm" or mode == "profile"):
             if mode != "profile":
@@ -318,6 +358,14 @@ class ChartTools:
         p = self.plan
         if not p:
             return
+        if event.y < TOP and self.mode.get() == "series":
+            for center, index in getattr(self, "series_labels", ()):
+                if abs(event.x-center) <= 8:
+                    from .tk_processing import select_measurement
+                    bounds = self.bounds
+                    select_measurement(self, index)
+                    self.bounds = bounds
+                    return
         if event.x < 30 and TOP < event.y < TOP+p.height:
             self.log.set(not self.log.get())
             self.redraw()
@@ -460,19 +508,34 @@ class ChartTools:
                 x = LEFT+plan.x(value)
                 c.create_line(x, TOP, x, TOP+plan.height, fill="#9150bb", dash=(3, 4))
                 c.create_text(x, TOP-12, text=label)
-        rightmost = 0
-        for s in self.data.get("segments", []):
+        from .display.axis import timeline_labels
+        self.series_labels = []
+        segments = self.data.get("segments", ())
+        px = lambda t: LEFT + plan.x(t)
+        labels = timeline_labels(segments, self.index, px, LEFT, LEFT+plan.width, 16)
+        stamps = self.data.get("x", ())
+        for s in segments:
             if "origin" in s:
-                self.region_offset = self.data["x"][s["offset"]] - s["origin"]
-                if self.manual:
-                    continue
-            if plan.xlim[0] <= s["start"] <= plan.xlim[1]:
-                x = LEFT+plan.x(s["start"])
-                c.create_line(x, TOP, x, TOP+plan.height, fill="#bbb2d1")
-                if x > rightmost:
-                    c.create_text(x+3, TOP-12, anchor="w", text=s["name"][:12], fill="#534862")
-                    rightmost = x+95
-        if not self.heat.get():
+                self.region_offset = stamps[s["offset"]] - s["origin"]
+        for s, left, right, center, label, active, ink in labels:
+            c.create_rectangle(left, TOP-5, right, TOP-2, fill=ink, outline="")
+            if active:
+                c.create_rectangle(left, TOP, right, TOP+plan.height, fill="#f3e8fc", outline="")
+            elif s.get("windows"):
+                for key, color in (("bg", "#eef0f6"), ("signal", "#e2f1ef")):
+                    if s["windows"].get(key):
+                        x1, x2 = [px(stamps[s["offset"]+j]) for j in s["windows"][key]]
+                        if x2 > left and x1 < right:
+                            c.create_rectangle(max(left, x1), TOP, min(right, x2), TOP+plan.height,
+                                               fill=color, outline="", tags="passive")
+            if abs(center-label) > 1:
+                c.create_line(center, TOP-5, label, TOP-11, fill=ink)
+            if not self.series_labels or label-self.series_labels[-1][0] >= 12:
+                self.series_labels.append((label, s["index"]))
+                name = s["name"]
+                c.create_text(label, TOP-10, angle=90, anchor="w", text=name if len(name)<=6 else name[:5]+"…",
+                              fill=ink, font=("Segoe UI", 8))
+        if not self.heat.get() and not self.separate.get():
             self.draw_background(plan)
         if not self.manual and not (self.mode.get() in ("signal", "series") and self.data.get("windows")):
             return
@@ -491,16 +554,20 @@ class ChartTools:
             left, right = max(LEFT, x1), min(LEFT+plan.width, x2)
             if left >= right:
                 continue
+            if segments:
+                color = "#d7d1ec" if key == "bg" else "#c1d5e0"
             region = c.create_rectangle(left, TOP, right, TOP+plan.height, fill=color, outline="")
-            c.tag_lower(region)
+            if not segments:
+                c.tag_lower(region)
             for x in (x1, x2):
                 if left <= x <= right:
                     c.create_line(x, TOP, x, TOP+plan.height, fill="#8e7bb3", dash=(3, 4))
             ink = "#6856aa" if key == "bg" else "#007869"
             width = min(right-left, 9*len(label)+30)
             middle = (left+right)/2
-            c.create_rectangle(middle-width/2, TOP-23, middle+width/2, TOP-1, fill=color, outline=ink)
-            c.create_text(middle, TOP-12, text="↔ "+label if width > 8*len(label)+14 else "↔", fill=ink)
+            y = TOP+12 if segments else TOP-12
+            c.create_rectangle(middle-width/2, y-10, middle+width/2, y+10, fill="#f6fcfd", outline=ink)
+            c.create_text(middle, y, text="↔ "+label if width > 8*len(label)+14 else "↔", fill=ink)
             self.handles.append((key, x1, x2, windows[key]))
         visible = set(self.channels.selection())
         for index, mask in enumerate(item.get("masks", ())):
@@ -574,32 +641,78 @@ class Compare(tk.Toplevel):
     """A comparison always uses the same acquisition units and channel."""
     def __init__(self, desktop):
         super().__init__(desktop.root)
+        self.d = desktop
         self.session = desktop.session
-        self.title(desktop.text("Сравнение сигналов", "Compare signals"))
+        t = desktop.text
+        self.title(t("Сравнение измерений", "Compare measurements"))
         self.geometry("900x540")
+        self.bind("<Escape>", lambda _: self.destroy())
         self.log = tk.BooleanVar(self, desktop.log.get())
+        footer = ttk.Frame(self, padding=8)
+        footer.pack(side="bottom", fill="x")
+        ttk.Button(footer, text=t("Закрыть", "Close"), command=self.destroy).pack(side="right")
         left = ttk.Frame(self, padding=8)
         left.pack(side="left", fill="y")
         self.channel = ttk.Combobox(left, state="readonly", values=list(desktop.colors))
         self.channel.set(next(iter(desktop.channels.selection()), next(iter(desktop.colors))))
         self.channel.pack(fill="x")
         self.channel.bind("<<ComboboxSelected>>", self.paint)
-        ttk.Checkbutton(left, text=desktop.text("Лог Y", "Log Y"), variable=self.log, command=self.paint).pack()
+        ttk.Checkbutton(left, text=t("Лог Y", "Log Y"), variable=self.log, command=self.paint).pack()
+        ttk.Label(left, text=t("Найти измерение", "Find measurement")).pack(anchor="w")
+        self.search = tk.StringVar(self)
+        ttk.Entry(left, textvariable=self.search).pack(fill="x")
+        toolbar = ttk.Frame(left)
+        toolbar.pack(fill="x", pady=4)
+        ttk.Button(toolbar, text=t("Все", "All"), width=4, command=lambda: self.bulk(True)).pack(side="left")
+        ttk.Button(toolbar, text=t("Снять", "Clear"), width=5, command=lambda: self.bulk(False)).pack(side="left")
+        ttk.Button(toolbar, text=t("Из выделения", "From selection"), command=self.add_selection).pack(side="right")
         self.list = tk.Listbox(left, selectmode="extended", exportselection=False)
         self.list.pack(fill="both", expand=True)
-        for i, item in enumerate(self.session.analysis.items):
-            self.list.insert("end", f"{i+1}   {item['name']}")
-            self.list.itemconfigure(i, foreground=PALETTE[i % len(PALETTE)])
-        self.list.select_set(desktop.index)
-        self.list.see(desktop.index)
-        self.list.bind("<<ListboxSelect>>", self.paint)
+        self.ids = []
+        self.selected = {desktop.index}
+        self.list.bind("<<ListboxSelect>>", self.selection_changed)
         self.canvas = tk.Canvas(self, bg="white", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", self.paint)
+        self.search.trace_add("write", self.filter)
+        self.filter()
+
+    def filter(self, *_):
+        self.list.delete(0, "end")
+        query = self.search.get().strip().casefold()
+        self.ids = []
+        for i, item in enumerate(self.session.analysis.items):
+            caption = f"{i+1}   {item['name']}"
+            if query not in caption.casefold():
+                continue
+            row = len(self.ids)
+            self.ids.append(i)
+            self.list.insert("end", caption)
+            self.list.itemconfigure(row, foreground=PALETTE[i % len(PALETTE)])
+            if i in self.selected:
+                self.list.select_set(row)
+        self.paint()
+
+    def selection_changed(self, *_):
+        self.selected.difference_update(self.ids)
+        self.selected.update(self.ids[row] for row in self.list.curselection())
+        self.paint()
+
+    def bulk(self, enabled):
+        if enabled:
+            self.selected.update(self.ids)
+        else:
+            self.selected.difference_update(self.ids)
+        self.filter()
+
+    def add_selection(self):
+        if self.session is self.d.session:
+            self.selected.update(int(key) for key in self.d.samples.selection() if key.isdigit())
+            self.filter()
 
     def paint(self, *_):
         from .presentation import raw_chart
-        from scientific_web_adapter.svg import _ticks
+        from .display.axis import ticks
         c = self.canvas
         c.delete("all")
         w, h = c.winfo_width()-110, c.winfo_height()-75
@@ -607,7 +720,7 @@ class Compare(tk.Toplevel):
             return
         channel = self.channel.get()
         series = []
-        for i in self.list.curselection():
+        for i in sorted(self.selected):
             if channel not in self.session.analysis.trace(i)["channels"]:
                 continue
             chart = raw_chart(self.session, i, channel=channel, log=self.log.get())
@@ -636,8 +749,9 @@ class Compare(tk.Toplevel):
                     line.clear()
         c.create_text(80, 14, anchor="w", text=isotope(channel)+" · CPS")
         c.create_line(80,30,80,30+h,80+w,30+h)
-        for x, label in _ticks(xlim,w//90):
+        options = self.d.graph_options
+        for x, label in ticks(xlim, w//90, step=options["x_step"], ordinary=True):
             c.create_text(80+p.x(x), 45+h, text=label)
-        for y, label in _ticks(ylim,h//55,self.log.get()):
+        for y, label in ticks(ylim, h//55, self.log.get(), notation=options["y_notation"]):
             c.create_text(72, 30+p.y(y), anchor="e", text=label)
         c.create_text(80+w/2,h+64,text="t, s")

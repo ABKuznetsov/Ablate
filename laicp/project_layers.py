@@ -12,8 +12,8 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from shutil import copyfileobj
 from weakref import WeakValueDictionary, finalize
 
-from scientific_display.motion import MappedSeries
-from scientific_display.pyramid import levels, strides
+from laicp.display.motion import MappedSeries
+from laicp.display.pyramid import levels, strides
 
 from .public import API_VERSION, encode
 from .project_store import StoredProject, database

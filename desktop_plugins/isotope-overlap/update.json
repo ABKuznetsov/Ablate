@@ -1,0 +1,8 @@
+{
+  "id": "isotope-overlap",
+  "version": "1.0.0",
+  "name": "Наложения изотопов",
+  "summary": "Проверка возможных спектральных наложений. Требуется подтверждение подписи.",
+  "host": "0.7.2",
+  "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Ablate/main/desktop_plugins/catalog.json"
+}

@@ -3,6 +3,24 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
+class InitialView:
+    index: int
+    mode: str
+    log: bool
+    channels: tuple
+    active: str
+
+
+def initial_view(a, defaults, scale="auto", start="signal"):
+    index = next((i for i, item in enumerate(a.items) if item.get("role", "sample") == "sample"), 0)
+    channels = tuple(a.trace(index)["channels"]) if a.items else ()
+    scale = defaults.get("scale", scale)
+    log = scale == "log" or (scale == "auto" and len(channels) > 8)
+    active = "Cr52" if "Cr52" in channels[:8] else next(iter(channels), "")
+    return InitialView(index, defaults.get("start", start), log, channels[:8], active)
+
+
+@dataclass(frozen=True)
 class Tab:
     id: str
     ru: str
@@ -64,7 +82,7 @@ _ROWS = {
         _control("series_bg", "check", "Устойчивый фон", "Robust background"),
     ],
 }
-CHART = {"order": list(_ROWS), "rows": _ROWS}
+CHART = {"order": list(_ROWS), "rows": _ROWS, "tabs": [vars(tab).copy() for tab in CHART_TABS]}
 _CONTROLS = {item["id"]: item for row in _ROWS.values() for item in row}
 
 

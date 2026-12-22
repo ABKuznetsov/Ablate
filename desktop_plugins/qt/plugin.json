@@ -1,0 +1,7 @@
+{
+  "id": "shell-qt",
+  "slot": "ui.shell",
+  "api": 1,
+  "host": "0.8.4",
+  "entry": "apps.desktop"
+}

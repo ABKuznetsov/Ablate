@@ -27,12 +27,12 @@ def _fmt(value):
 
 def select_measurement(d, index):
     """Reveal a result, region or guide target, preserving filters when possible."""
-    d.session.check_index(index)
+    d.contract.dispatch("select_measurement", index=index)
     key = str(index)
     d.index = index
     if not d.samples.exists(key):
-        d.filter_type.current(0)
-        d.filter.set("")
+        from .tk_navigation import reset
+        reset(d)
     d.refresh()
     d.samples.selection_set(key)
     d.samples.focus(key)
@@ -104,14 +104,14 @@ class _Dialog(tk.Toplevel):
     def item(self):
         return self.session.analysis.items[self.i]
 
-    def build(self, width):
+    def build(self, width, *, dismiss=("Закрыть", "Close")):
         # Reserve space for the actions before giving the table any remaining height.
         first = self.body.winfo_children()[0]
         actions = ttk.Frame(self.body)
         actions.pack(fill="x", side="bottom", before=first, pady=4)
         ttk.Label(self.body, textvariable=self.note, wraplength=width-45).pack(
             anchor="w", side="bottom", before=first, pady=4)
-        ttk.Button(actions, text=self.t("Закрыть", "Close"), command=self.destroy).pack(side="right")
+        ttk.Button(actions, text=self.t(*dismiss), command=self.destroy).pack(side="right")
         self.bind("<Escape>", lambda _: self.destroy())
         self.update_idletasks()
         self.geometry(f"{min(max(width, self.winfo_reqwidth()), self.winfo_screenwidth()-40)}x"
@@ -177,25 +177,52 @@ def _gas_fields(body, settings, t):
     return boxes
 
 
-def import_gases(d):
+def import_options(d, count, *, archive=False):
+    from . import ui_import
     t = d.text
     win = tk.Toplevel(d.root)
-    win.title(t("Импорт измерений", "Import measurements"))
+    win.title(t(*ui_import.TEXT["title"]))
     if d.root.winfo_viewable():
         win.transient(d.root)
     body = ttk.Frame(win, padding=16)
     body.pack(fill="both", expand=True)
-    ttk.Label(body, text=t("Газы серии можно указать позже в параметрах измерения. Они нужны для поиска возможных наложений.",
-                           "You can specify gases later in measurement settings to screen for possible overlaps."),
+    ttk.Label(body, text=t(*ui_import.TEXT["count"]) + f" · {count}", style="Head.TLabel").pack(anchor="w")
+    ttk.Label(body, text=t(*ui_import.TEXT["iolite" if archive else "tables"]),
               wraplength=410).pack(anchor="w", pady=6)
+
+    def field(key):
+        row = _line(body)
+        ttk.Label(row, text=t(*ui_import.TEXT[key]), width=24).pack(side="left")
+        return row
+
+    kind = _Choice(field("kind"), {key: t(*label) for key, label in ui_import.KINDS.items()}, "auto", width=23)
+    background = None if archive else _Choice(
+        field("background"), {key: t(*label) for key, label in ui_import.BACKGROUND_MODELS.items()}, "local", width=23)
+    laser = _field(field("laser"), width=25)
+    speed_row = field("speed")
+    speed = _field(speed_row, width=25)
+    speed_entry = speed_row.winfo_children()[-1]
+    kind.bind("<<ComboboxSelected>>", lambda _: speed_entry.configure(state="disabled" if kind.key() == "spot" else "normal"))
     boxes = _gas_fields(body, {}, t)
+    ttk.Label(body, text=t(*ui_import.TEXT["gases"]),
+              wraplength=410).pack(anchor="w", pady=6)
     result = {}
+    error = tk.StringVar(win)
+    ttk.Label(body, textvariable=error, wraplength=410).pack(anchor="w")
+
     def submit(*_):
-        result.update({k: box.key() for k, box in boxes.items()})
-        win.destroy()
+        try:
+            result.update(ui_import.options(kind.key(), laser.get(), speed.get(),
+                                           {key: box.key() for key, box in boxes.items()},
+                                           background=background.key() if background else None))
+        except ValueError as exc:
+            error.set(str(exc))
+        else:
+            win.destroy()
+
     buttons = _line(body)
-    ttk.Button(buttons, text=t("Импортировать", "Import"), command=submit).pack(side="right")
-    ttk.Button(buttons, text=t("Отмена", "Cancel"), command=win.destroy).pack(side="right", padx=8)
+    ttk.Button(buttons, text=t(*ui_import.TEXT["submit"]), command=submit, style="Open.TButton").pack(side="right")
+    ttk.Button(buttons, text=t(*ui_import.TEXT["cancel"]), command=win.destroy).pack(side="right", padx=8)
     win.bind("<Escape>", lambda _: win.destroy())
     win.bind("<Return>", submit)
     win.grab_set()
@@ -226,14 +253,21 @@ class _Parameters(_Dialog):
                                     "Gases for the entire series · overlap screening")).pack(anchor="w", pady=(8, 0))
         self.gas_boxes = _gas_fields(self.body, self.session.analysis.settings, t)
         self.kind.bind("<<ComboboxSelected>>", self.sync)
-        self.sync()
         self.same = tk.BooleanVar(self)
-        ttk.Checkbutton(self.body, variable=self.same, text=t("Частота и скорость для всех записей этого типа",
-                        "Set frequency and speed for all measurements of this type")).pack(anchor="w")
-        self.button(self.build(500), t("Применить", "Apply"), self.apply, True)
+        self.same_box = ttk.Checkbutton(self.body, variable=self.same)
+        self.same_box.pack(anchor="w")
+        ttk.Label(self.body, text=t("Включая стандарты, кроме холостых проб.",
+                                     "Includes reference materials and excludes blanks.")).pack(anchor="w")
+        self.sync()
+        self.button(self.build(500, dismiss=("Отмена", "Cancel")), t("Применить", "Apply"), self.apply, True)
+        self.bind("<Return>", lambda _: self.run(self.apply))
 
     def sync(self, *_):
-        self.speed_entry.configure(state="normal" if self.kind.key() == "profile" else "disabled")
+        profile = self.kind.key() == "profile"
+        self.speed_entry.configure(state="normal" if profile else "disabled")
+        self.same_box.configure(text=self.t("Применить частоту и скорость ко всем профилям",
+                                               "Apply frequency and speed to all profiles") if profile else
+                                      self.t("Применить частоту ко всем точкам", "Apply frequency to all spots"))
 
     def apply(self):
         speed = _number(self.speed.get(), True) if self.kind.key() == "profile" else self.item["speed"]
@@ -324,6 +358,7 @@ class _Processing(_Dialog):
 
 class _Drift(_Dialog):
     def __init__(self, d):
+        from . import downhole
         t = d.text
         super().__init__(d, t("Коррекция дрейфа", "Drift correction"))
         self.models()
@@ -342,12 +377,19 @@ class _Drift(_Dialog):
                                      "Sensitivity correction requires repeats of the same standard.")).pack(anchor="w")
         row = _line(self.body)
         self.level = tk.BooleanVar(self, config.get("level_spots", False))
-        ttk.Checkbutton(row, variable=self.level, text=t("Выровнять наклон для точек", "Level spot signals")).pack(side="left")
+        self.downhole = tk.BooleanVar(self, config.get("downhole", False))
+        ttk.Checkbutton(row, variable=self.level, text=t("Выровнять наклон для точек", "Level spot signals"),
+                        command=lambda: self.downhole.set(False) if self.level.get() else None).pack(side="left")
+        df = ttk.Checkbutton(row, variable=self.downhole, text=t(*downhole.TITLE),
+                             command=lambda: self.level.set(False) if self.downhole.get() else None)
+        df._help_topic = "downhole"
+        df.pack(side="left", padx=6)
         channels = {c: isotope(c) for c in report["rows"]}
         key = next((k for k in d.channels.selection() if k in channels), next(iter(channels), ""))
         self.channel = _Choice(row, channels or {"": "—"}, key, 10)
         self.channel.bind("<<ComboboxSelected>>", lambda _: self.run(self.preview))
         self.button(row, t("Предпросмотр", "Preview"), self.preview)
+        ttk.Label(self.body, text=t(*downhole.TIP), wraplength=830).pack(anchor="w")
         self.table = _table(self.body, [(t("Измерение", "Measurement"), 150), (t("Фон до", "BG before"), 95),
             (t("Фон после", "BG after"), 95), (t("Чистый до", "Net before"), 100),
             (t("После", "Net after"), 95), (t("Коэф.", "Gain"), 78),
@@ -357,8 +399,11 @@ class _Drift(_Dialog):
         self.show(report)
 
     def config(self):
-        return dict(background=self.model.key(), level_spots=self.level.get(), **self.pool_args(),
-                    **{k: box.key() for k, box in self.controls.items()})
+        config = dict(background=self.model.key(), level_spots=self.level.get(), **self.pool_args(),
+                      **{k: box.key() for k, box in self.controls.items()})
+        if self.downhole.get():
+            config["downhole"] = True
+        return config
 
     def preview(self):
         self.show(self.shell.drift(self.config()))

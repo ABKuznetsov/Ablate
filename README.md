@@ -1,17 +1,15 @@
 # Ablate — LA-ICP-MS Data Analysis
 
-![Python](https://img.shields.io/badge/Python-3.15-blue.svg)
+![Python](https://img.shields.io/badge/Python-3.11–3.15-blue.svg)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)
 ![License](https://img.shields.io/badge/License-MPL%202.0-green.svg)
 ![Release](https://img.shields.io/github/v/release/ABKuznetsov/Ablate)
 
-**Ablate** is an open-source scientific software application for processing, quantitative analysis, and visualization of laser ablation inductively coupled plasma mass spectrometry (LA-ICP-MS) data.
-
-Ablate is designed for routine laboratory workflows, advanced scientific research, and the development of new analytical methods within a unified, extensible environment.
+**Ablate** is an open-source application for processing and quantifying laser ablation inductively coupled plasma mass spectrometry (LA-ICP-MS) data. It supports interactive data review, reproducible batch workflows, and scientific plugins.
 
 ## Download
 
-**[Download Windows x64 Installer](https://github.com/ABKuznetsov/Ablate/releases/latest/download/Ablate_Setup_x64.exe)**
+**[Download Windows x64 Installer](https://github.com/ABKuznetsov/Ablate/releases/latest/download/Ablate_Setup_x64.exe)** · [Installer in this branch](installer/windows/Ablate_Setup_x64.exe)
 
 **[Download macOS 14+ Installer for Apple Silicon (.pkg)](https://github.com/ABKuznetsov/Ablate/releases/download/v0.7.13/Ablate-0.7.13-macOS-arm64.pkg)** · [SHA-256](https://github.com/ABKuznetsov/Ablate/releases/download/v0.7.13/Ablate-0.7.13-macOS-arm64.pkg.sha256)
 
@@ -31,6 +29,62 @@ The macOS installer is unsigned and has not been notarized by Apple.
 - SDK for developing, testing, and integrating custom analytical algorithms.
 
 Ablate is built on the modular **Scientific Core** architecture, providing a flexible and reproducible environment for scientific data analysis while allowing researchers to develop and integrate independent computational methods.
+
+## Running from source
+
+Use a 64-bit CPython 3.11–3.15. The built-in desktop needs Tk. Batch processing works without a GUI toolkit. Run these commands in the checkout. Replace `python` with the path to a compatible interpreter if needed.
+
+```sh
+python -IBS prepare.py
+python -IB launcher/sci.py --probe
+python -IB launcher/sci.py
+```
+
+The launcher searches Sci for an existing compatible Python and, for the Qt desktop, PySide6 6.5–6.x. Tk works offline. QtPdf is only needed to read PDF certificates. The exact versions in `app.json` and `requirements.txt` describe the recovery downloads. Selecting Qt reuses a working installation first. If a download is needed, Ablate installs the pinned Qt packages into its own environment.
+
+## Batch processing
+
+Inspect the [application contract](docs/application.md) and run a [sample workflow](docs/workflow.json) locally. The batch launcher uses the invoking Python without setting up Tk or Qt.
+
+```sh
+python -IB launcher/sci.py --cli --describe
+python -IB launcher/sci.py --cli --demo --workflow docs/workflow.json
+```
+
+Replace `--demo` with a project or measurement files. Add `--save-project processed.acf` to save a new project. A workflow can call registered actions and permitted scientific methods. Input paths, output paths and permission grants stay outside the workflow.
+
+## Plugins
+
+In **Plugin Center → Repositories**, add up to eight public GitHub repositories. The [Ablate catalog](desktop_plugins/catalog.json) is always available as a source. Open **Check for updates** to review versions, publishers and checksums. Daily checks only announce updates to installed plugins. Downloads and permission changes require your action.
+
+Choose **Plugins → Create your own plugin** to save an SDK or instructions for selected features. The SDK includes a snapshot of the active interface, plugin permissions and runtime versions. See the [authoring guide](docs/plugins.md).
+
+The [Qt desktop](desktop_plugins/qt) ships as the `shell-qt` plugin. Plugin Center can update its windows, plots and tools independently of Ablate and PySide6. Restart Ablate after an update. To recover using the built-in Tk interface, run `python -IB launcher/sci.py --safe-tk`.
+
+Tk and Qt read the same [workbench description](laicp/composition.py). Enable the optional [Series workspace](desktop_plugins/layout-series/plugin.json) in Plugin Center and restart normally to see its measurement groups, toolbar order and **View → Series summary** table in either desktop. Run `python -B -m laicp.jsonui --layout` for the base tree or `--active-layout` for the tree with permitted plugins. An independently installed Python renderer can register an `ablate.desktop.v1` entry point and use the [desktop API](laicp/desktop_api.py).
+
+See the [plugin publishing guide](docs/plugins.md) for an example repository, the offline catalog builder and storage locations.
+
+## Repository guide
+
+| Directory | Contents |
+| --- | --- |
+| [laicp](laicp) | Processing, project formats, CLI and built-in Tk desktop |
+| [laicp/plugin_host](laicp/plugin_host) | Plugin inventory and permissions |
+| [laicp/display](laicp/display) | Shared display models and SVG output |
+| [desktop_plugins](desktop_plugins) | Plugin sources, scientific packages and release catalog |
+| [desktop_plugins/qt](desktop_plugins/qt) | Qt entry point, windows, rendering and the distributable `plugin.zip` |
+| [launcher](launcher) | Sci discovery, Windows launcher sources and update manifests |
+| [installer/windows](installer/windows) | Windows x64 installer |
+| [scripts](scripts) | Plugin publication and maintenance tools |
+| [vendor](vendor) | Core version pin and local, untracked SDK wheels |
+
+After editing the Qt plugin, build its next release and verify the catalog. Use the next plugin version in the first command.
+
+```sh
+python -IBS scripts/build_plugin_catalog.py --qt-version 1.2.11
+python -IBS scripts/build_plugin_catalog.py --check
+```
 
 ## License
 

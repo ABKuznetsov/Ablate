@@ -20,7 +20,7 @@ class JsonInterpreter:
         if children:
             value["children"] = children
         if node["type"] == "commands":
-            value["state"] = availability(self.shell.session)
+            value["state"] = availability(self.shell.session, spec=node["ui"], index=i or 0)
         if node["type"] == "tree":
             value.update(selected=i, rows=[dict(index=j, name=s["name"], role="reference" if j in a.references else s.get("role","sample"),
                                                 kind=s["kind"], comparison=bool(s.get("comparison")), source=a.trace(j)["source"])
@@ -52,10 +52,18 @@ def main():
     parser.add_argument("--separate", action="store_true", help="Показать каждый изотоп отдельно")
     parser.add_argument("--channel")
     source.add_argument("--layout", action="store_true", help="Разметка оболочки без данных и состояний проекта")
+    source.add_argument("--active-layout", action="store_true", help="Разметка с разрешёнными плагинами профиля")
     args = parser.parse_args()
-    if args.layout:
+    if args.layout or args.active_layout:
+        from . import ui_schema
         from .composition import layout_plan
-        sys.stdout.buffer.write(json.dumps(layout_plan(), ensure_ascii=False, indent=2).encode("utf-8"))
+        layouts = ()
+        if args.active_layout:
+            from . import extensions
+            layouts = ui_schema.enabled_layouts(extensions.controller())
+        with ui_schema.use_layouts(layouts):
+            tree = layout_plan()
+        sys.stdout.buffer.write(json.dumps(tree, ensure_ascii=False, indent=2).encode("utf-8"))
         return
     client = Shell(Session.demo()) if args.demo else Shell()
     try:

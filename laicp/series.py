@@ -143,11 +143,13 @@ def validate(raw, settings):
         from .method import validate as validate_method
         validate_method({k: settings[k] for k in method_fields if k in settings})
     drift = settings.get("drift", {})
-    require(type(drift) is dict and drift.keys() <= {"spot", "profile", "background", "level_spots", "pool"}
+    require(type(drift) is dict and drift.keys() <= {"spot", "profile", "background", "level_spots", "pool", "downhole"}
             and drift.get("background", "local") in ("local", "series", "linear", "robust", "poisson")
             and ("pool" not in drift or (drift.get("background") == "poisson"
                  and type(drift["pool"]) is int and drift["pool"] in COUNT_POOLS))
             and type(drift.get("level_spots", False)) is bool
+            and type(drift.get("downhole", False)) is bool
+            and not (drift.get("level_spots") and drift.get("downhole"))
             and all(type(drift.get(k, "")) is str and len(drift.get(k, "")) <= 160
                     for k in ("spot", "profile")), "Некорректные параметры дрейфа.")
     require(type(items) is list and len(items) <= 2000, "Допускается до 2000 интервалов.")

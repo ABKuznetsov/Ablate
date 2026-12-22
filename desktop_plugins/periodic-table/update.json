@@ -1,0 +1,8 @@
+{
+  "id": "periodic-table",
+  "version": "1.0.0",
+  "name": "Таблица Менделеева",
+  "summary": "Таблица Менделеева и изотопы CIAAW 2024.",
+  "host": "0.7.0",
+  "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Ablate/main/desktop_plugins/catalog.json"
+}

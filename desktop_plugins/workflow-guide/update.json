@@ -1,0 +1,8 @@
+{
+  "id": "workflow-guide",
+  "version": "1.0.0",
+  "name": "Гид по обработке",
+  "summary": "Гид по обработке. Требуется оболочка 0.7.1 или новее.",
+  "host": "0.7.1",
+  "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Ablate/main/desktop_plugins/catalog.json"
+}

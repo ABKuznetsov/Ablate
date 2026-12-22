@@ -5,6 +5,7 @@ No Qt, event loop, widget, clipboard, path dialog or display is required.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Protocol
 
 from .adapter import CoreAnalysis, article_package
@@ -73,13 +74,13 @@ class Interpreter(Protocol):
     def component(self, node: dict, children: list): ...
 
 
-def compose(interpreter: Interpreter):
+def compose(interpreter: Interpreter, *, plan=None):
     """Render a fresh, SDK-checked layout into an interpreter's own objects."""
     from .composition import layout_plan
 
     def build(node):
         return interpreter.component(node, [build(child) for child in node.get("children", [])])
-    return build(layout_plan())
+    return build(layout_plan() if plan is None else plan)
 
 
 @dataclass(frozen=True)
@@ -402,6 +403,47 @@ class Shell:
         if draft.preview.settings != self.session.analysis.settings:
             self.session.edit(draft.preview.settings)
             self.session.adopt_revision(draft.preview)
+
+    def rename(self, name, *, index=None):
+        require(type(name) is str and 0 < len(name.strip()) <= 160 and name.strip().isprintable(),
+                "Укажите название до 160 символов.")
+        settings = self.session.history.settings
+        if index is None:
+            target = settings
+        else:
+            self.session.check_index(index)
+            target = settings["items"][index]
+        target["name"] = name.strip()
+        self.session.edit(settings)
+        return target["name"]
+
+    def duplicate_region(self, index):
+        self.session.check_index(index)
+        settings = self.session.history.settings
+        item = settings["items"][index]
+        require(not item.get("unmarked") and item.get("role") != "blank", "Сначала задайте фон и сигнал.")
+        names = {entry["name"] for entry in settings["items"] if entry["trace"] == item["trace"]}
+        stem = re.sub(r" · (?:окно|участок) \d+$", "", item["name"])[:142]
+        number = 2
+        while f"{stem} · участок {number}" in names:
+            number += 1
+        settings["items"].append({**item, "name": f"{stem} · участок {number}",
+                                  "auto": item["auto"] or self.session.lock_intervals})
+        self.session.edit(settings)
+        return len(settings["items"]) - 1
+
+    def removal_changes_bindings(self, index):
+        self.session.check_index(index)
+        return any(index in ids for item in self.session.analysis.items
+                   for ids in item.get("element_references", {}).values())
+
+    def remove_region(self, index):
+        self.session.check_index(index)
+        settings = self.session.history.settings
+        require(len(settings["items"]) > 1, "Для пустого проекта используйте команду «Новый проект».")
+        cal.remove_item(settings, index)
+        self.session.edit(settings, removed=index)
+        return min(index, len(settings["items"])-1)
 
     def processing(self, i, background, despike, periods, same_kind=False, commit=False, model=None,
                    despike_threshold=_UNCHANGED, pool=_UNCHANGED):

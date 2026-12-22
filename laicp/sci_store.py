@@ -34,8 +34,12 @@ def _write(path, data):
 class Store:
     def __init__(self, path, *, bundled_root=None):
         self.root = Path(path)
-        self.bundled = (Path(bundled_root).resolve() / "Plugins/scientific/isotope-overlap-1.0.0.sciplugin"
-                        if bundled_root is not None else None)
+        self.bundled = None
+        if bundled_root is not None:
+            root = Path(bundled_root).resolve()
+            source = root / "desktop_plugins/isotope-overlap"
+            base = source if source.is_dir() else root / "Plugins/scientific"
+            self.bundled = base / "isotope-overlap-1.0.0.sciplugin"
 
     def _reserved(self, name):
         return self.bundled is not None and name == _OVERLAP

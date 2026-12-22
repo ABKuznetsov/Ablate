@@ -88,7 +88,7 @@ class _PassiveDocument(dict):
         # ",".join(document["methods"]). Never add a methods key to the JSON,
         # .get(), or membership checks used for calculation authorization.
         if key == "methods":
-            return ("shell",) if "shell" in self else ("guide",)
+            return ("shell",) if "shell" in self else ("layout",) if "layout" in self else ("guide",)
         raise KeyError(key)
 
 
@@ -144,7 +144,7 @@ def _shell(recipe):
     _fields(recipe, "title", "description", "shell")
     _validate_title(recipe)
     spec = recipe["shell"]
-    if any(spec == {"backend": k} for k in FIXED_SHELLS):
+    if spec == {"backend": "plugin"} or any(spec == {"backend": k} for k in FIXED_SHELLS):
         # A fixed capability of the host, with no executable or configurable fields.
         return _PassiveDocument(recipe)
     _fields(spec, "backend", "layout", "start", "log_y", "accent")
@@ -252,6 +252,15 @@ def parse(raw_bytes: bytes) -> dict:
         raise ValueError("Рецепт превышает допустимый размер 16 КиБ.")
     if type(data) is dict and "shell" in data:
         return _shell(data)
+    if type(data) is dict and "layout" in data:
+        _fields(data, "title", "description", "layout")
+        _validate_title(data)
+        if __package__:
+            from .ui_schema import validate_layout
+        else:
+            from ui_schema import validate_layout
+        validate_layout(data["layout"])
+        return _PassiveDocument(data)
     return _validate(data)
 
 

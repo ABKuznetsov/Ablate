@@ -1,9 +1,29 @@
 """Release selection and installation status."""
 EN = {
+    "Создать свой плагин…": "Create your own plugin…",
+    "Изменять расположение команд и панелей": "Customize commands and panels",
+    "Перезапустите Ablate для смены макета.": "Restart Ablate to apply the layout.",
+    "Рабочее место серии": "Series workspace",
+    "Описание интерфейса изменилось. Перезапустите Ablate.": "The interface has changed. Restart Ablate.",
+    # Keep the original key for the bundled 1.5.13 language pack.
     "Раз в сутки при запуске Ablate проверяет обновления программы и ядра. "
     "Плагины проверяются при открытии центра плагинов.":
         "Ablate checks for application and core updates once a day on startup. "
         "Plugins are checked when you open Plugin Center.",
+    "Пакет Qt содержит код интерфейса. Изменения вступят в силу после перезапуска Ablate.":
+        "The Qt package contains desktop code. Changes take effect after restarting Ablate.",
+    "Перезапустите Ablate для смены версии интерфейса Qt.": "Restart Ablate to switch to the selected Qt desktop.",
+    "Репозитории…": "Repositories…",
+    "Репозитории плагинов": "Plugin repositories",
+    "Репозиторий": "Repository",
+    "Официальный каталог подключён всегда.": "The official catalog is always connected.",
+    "До восьми ссылок, по одной на строку. Чтобы отключить источник, удалите строку.":
+        "Enter up to eight URLs, one per line. Delete a line to disconnect a repository.",
+    "Часть каталогов недоступна": "Some catalogs are unavailable",
+    "Раз в сутки при запуске Ablate проверяет обновления программы, ядра и установленных плагинов.":
+        "Once a day at startup, Ablate checks for updates to the application, core and installed plugins.",
+    "Обновления плагинов": "Plugin updates",
+    "Выберите обновления в центре плагинов.": "Choose updates in Plugin Center.",
     "При первой установке выберите разрешения. При обновлении действующие права сохраняются, новые остаются выключенными.":
         "Choose permissions when installing a plugin. Updates keep existing permissions and leave new ones off.",
     "Разрешения нового плагина": "New plugin permissions",

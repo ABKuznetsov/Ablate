@@ -45,6 +45,46 @@ def table_sheet(rows, label, name="Results"):
     return dict(name=name, columns=columns, plot=False)
 
 
+def element_plot(spec, keys, values, errors, deviations):
+    """Column designations follow the actual order and units of the displayed figure."""
+    from .element_patterns import labels, y_title
+
+    caption = labels(keys, spec.isotopes, spec.style.x_format)
+    unit = units.title(spec.unit) if spec.mode == "ppm" else "CPS" if spec.mode == "net" else ""
+    x_label = spec.style.x_label or ("Mass number" if spec.style.x_format == "mass" else "Channel")
+    y_label = spec.style.y_label or y_title(spec)
+    columns = [_column("Position", "", x_label, list(range(1, len(keys)+1)), "X"),
+               _column("X label", "", x_label, caption), _column("Channel", "", "", list(keys))]
+    for j, (line, series) in enumerate(zip(spec.lines, values, strict=True)):
+        if not any(v is not None for v in series):
+            continue
+        context = _comment(f"#{line.index+1}", line.color, spec.denominator, spec.title, y_label)
+        name = line.name
+        columns.append(_column(name, unit, context, series, "Y"))
+        if spec.style.error_bars:
+            error = "2u" if spec.mode == "ppm" else "2SE"
+            columns.append(_column(f"{name} · {error}", unit, context, errors[j], "ED"))
+        if spec.style.show_rsd:
+            columns.append(_column(f"{name} · RSD", "%", context, deviations[j]))
+    return dict(name="Elements", columns=columns, plot=True, log=spec.log, x_tick_labels=1,
+                x_stride=spec.style.x_stride)
+
+
+def chart_snapshot(chart, axes, lang):
+    """Export the visible series and exact numeric coordinates of a standard graph."""
+    from .display.web.svg import SvgRenderer
+
+    columns = [_column(chart.xlabel, "", "", chart.x, "X")]
+    for key, values in chart.series.items():
+        if any(v is not None for v in values):
+            columns.append(_column(chart.labels.get(key, key), chart.ylabel, chart.colors.get(key, ""), values, "Y"))
+    require(len(columns) > 1, "Нет видимых рядов для Origin.")
+    sheet = dict(name="VisibleGraph", columns=columns, plot=True, log=chart.log, x_step=axes.get("x_step"))
+    plan = chart.plan(1160, 520, full=True)
+    svg = SvgRenderer().render(plan, chart, axes=axes, lang=lang).encode("utf-8")
+    return dict(sheets=[sheet], svg=svg)
+
+
 def _results(a, channels, unit, context):
     # Reuse the same integrated results as the workbench, including assigned-value flags.
     result = []

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -74,6 +75,8 @@ def host_check(*, qt=False):
 
 
 def python_in(folder):
+    if folder.name == "python" or folder.parent.name == "runtimes":
+        return folder / ("python.exe" if os.name == "nt" else "bin/python3")
     return folder / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
@@ -83,15 +86,41 @@ def slots(root):
 
 
 def all_slots(root):
-    """Reuse a compatible environment first, never populate an unrelated one."""
-    names = ["env%d%d" % pair for pair in fast_start.SUPPORTED_PYTHON]
+    """Public Sci environments, then Ablate's own slots. Ignore interrupted setups."""
+    names = ["env"]
+    if sys.platform == "darwin":
+        names.append("env-" + platform.machine().lower())
+    for major, minor in fast_start.SUPPORTED_PYTHON:
+        for separator in ("", "-", "_"):
+            names.extend((f"env{separator}{major}{minor}", f"env{separator}{major}.{minor}"))
     local = root / "apps" / APP["id"]
-    return (*(root / name for name in names), root / "env", *(local / name for name in names))
+    paths = [root / name for name in names] + [local / ("env%d%d" % pair) for pair in fast_start.SUPPORTED_PYTHON]
+    return tuple(p for p in paths if p.is_dir() and not p.is_symlink()
+                 and not any(os.path.lexists(p / tag) for tag in (MARKER, ".installing")))
+
+
+def managed_pythons(root):
+    standalone = root / "python"
+    if (not standalone.is_symlink() and not any(os.path.lexists(standalone / tag)
+                                                for tag in (MARKER, ".installing"))):
+        yield python_in(standalone)
+    for folder in sorted((root / "runtimes").glob("python-3.*"), reverse=True):
+        if (re.fullmatch(r"python-3\.\d+\.\d+(?:-[a-zA-Z0-9_]+)?", folder.name)
+                and not folder.is_symlink() and not any(os.path.lexists(folder / tag)
+                                                        for tag in (MARKER, ".installing"))):
+            yield python_in(folder)
+
+
+def candidates(root):
+    yield from all_slots(root)
+    for executable in managed_pythons(root):
+        if executable.is_file():
+            yield executable.parent if os.name == "nt" else executable.parents[1]
 
 
 def ready(folder):
     python = python_in(folder)
-    if not (folder / "pyvenv.cfg").is_file() or not python.is_file():
+    if not python.is_file() or (folder.name.startswith("env") and not (folder / "pyvenv.cfg").is_file()):
         return False
     if os.name == "nt" and not python.with_name("pythonw.exe").is_file():
         return False
@@ -109,24 +138,21 @@ def ready(folder):
 
 
 def existing(root):
-    return next((folder for folder in all_slots(root)
-                 if not os.path.lexists(folder / MARKER) and ready(folder)), None)
+    return next((folder for folder in candidates(root) if ready(folder)), None)
 
 
 def base_python(root):
-    if os.name == "nt":
-        candidates = [root / "runtimes" / ("python-" + VERSION + "-amd64") / "python.exe"]
-    else:
-        candidates = [shutil.which("python" + MINOR),
-                      "/Library/Frameworks/Python.framework/Versions/" + MINOR + "/bin/python3",
-                      "/opt/homebrew/bin/python" + MINOR, "/usr/local/bin/python" + MINOR]
-    candidates.append(getattr(sys, "_base_executable", sys.executable))
+    seeds = [getattr(sys, "_base_executable", sys.executable), *managed_pythons(root)]
+    if os.name != "nt":
+        seeds.extend([shutil.which("python" + MINOR),
+                           "/Library/Frameworks/Python.framework/Versions/" + MINOR + "/bin/python3",
+                           "/opt/homebrew/bin/python" + MINOR, "/usr/local/bin/python" + MINOR])
     check = ("import sys,sysconfig,venv,ensurepip,tkinter; tkinter.Tcl(); assert sys.implementation.name=='cpython' "
              f"and sys.version_info[:2]=={tuple(map(int, MINOR.split('.')))!r} "
              "and sys.version_info.releaselevel=='final' and sys.maxsize==2**63-1 "
              "and not sysconfig.get_config_var('Py_GIL_DISABLED') "
              "and (sys.platform!='win32' or sysconfig.get_platform()=='win-amd64')")
-    for candidate in candidates:
+    for candidate in seeds:
         if candidate and Path(candidate).is_file():
             try:
                 if subprocess.run([str(candidate), "-I", "-B", "-c", check],
@@ -225,56 +251,39 @@ def _qt_check(python):
         return False
 
 
-def qt_ready():
-    """Local probe of the running interpreter, without installing packages."""
-    return _qt_check(_console_python())
-
-
-def _qt_conflict(folder):
-    # A shared Sci can belong to another application that relies on an older Qt.
-    sites = [folder / "Lib/site-packages"] if os.name == "nt" else (folder / "lib").glob("python*/site-packages")
-    return any((base / name).exists() for base in sites for name in ("PySide6", "shiboken6"))
-
-
-def _private_qt(root):
-    for folder in all_slots(root):
-        if (folder.parent == root / "apps" / APP["id"] and not os.path.lexists(folder / MARKER)
-                and (folder / ".ablate-qt").is_file() and ready(folder) and _qt_check(python_in(folder))):
+def existing_qt(root, *, current=False):
+    """Probe outside Tk. Never import Qt or run pip in a candidate during discovery."""
+    here = Path(sys.prefix).resolve()
+    if current and _qt_check(_console_python()):
+        return here
+    for folder in candidates(root):
+        if current and folder.resolve() == here:
+            continue
+        if ready(folder) and _qt_check(python_in(folder)):
             return folder
     return None
 
 
+def qt_ready():
+    return existing_qt(fast_start.sci_root(), current=True) is not None
+
+
 def install_qt():
-    """Explicit activation only. Return the usable environment without modifying a system Python."""
-    folder = Path(sys.prefix).resolve()
-    if qt_ready():
-        return folder
-    host_check(qt=True)
+    """Only explicit activation can install Qt, always in Ablate's private environment."""
     root = fast_start.sci_root().resolve()
+    found = existing_qt(root, current=True)
+    if found:
+        return found
+    host_check(qt=True)
     try:
         with _setup_lock(root):
-            # A source checkout may have been started with an ordinary system
-            # interpreter. Install into Sci instead, never its global or user site.
-            if (folder.is_relative_to(root) and (
-                    (folder in all_slots(root) and (folder / "pyvenv.cfg").is_file())
-                    or (sys.prefix == sys.base_prefix and folder.parent == root / "runtimes"))):
-                python = _console_python()
-            else:
-                folder = existing(root) or prepare(root)
-                python = python_in(folder)
-            if _qt_check(python):
-                return folder
-            if folder.parent == root and _qt_conflict(folder):
-                cached = _private_qt(root)
-                if cached:
-                    return cached
-                folder = slots(root)[2]
-                if not ready(folder) or os.path.lexists(folder / MARKER):
-                    folder = prepare(root, private=True)
-                python = python_in(folder)
-                if _qt_check(python):
-                    (folder / ".ablate-qt").touch()
-                    return folder
+            found = existing_qt(root)
+            if found:
+                return found
+            folder = slots(root)[2]
+            if folder not in all_slots(root) or not ready(folder):
+                folder = prepare(root, private=True)
+            python = python_in(folder)
             packages = folder / ("Lib/site-packages" if os.name == "nt" else f"lib/python{MINOR}/site-packages")
             if not (packages / "pip/__main__.py").is_file():
                 run(python, ["-m", "ensurepip", "--upgrade"], 9, "Для загрузки Qt нужен pip в Sci.")
@@ -285,8 +294,7 @@ def install_qt():
             run(python, [*pip, "check"], 10, "Проверьте зависимости Sci.")
             if not _qt_check(python):
                 raise SetupError(10, "Не удалось загрузить компоненты Qt после установки.")
-            if folder.parent == root / "apps" / APP["id"]:
-                (folder / ".ablate-qt").touch()
+            (folder / ".ablate-qt").touch()
             return folder
     except OSError as exc:
         raise SetupError(11, f"Не удалось подготовить Qt в Sci. {exc}") from exc
@@ -306,6 +314,10 @@ def launch(folder, args):
 
 def main():
     args = sys.argv[1:]
+    if args[:1] in (["--cli"], ["--plugins"]):
+        # Batch clients use the invoking interpreter. Never probe GUI packages or run setup.
+        fast_start._runtime(python_only=True)
+        return fast_start.main()
     check = args == ["--check"]
     install = args == ["--setup"]
     try:
@@ -344,8 +356,8 @@ def main():
             qt = json.loads((profile / "shell.json").read_text(encoding="utf-8"))["id"] == "shell-qt"
         except (OSError, KeyError, TypeError, ValueError):
             qt = False
-        if "--safe-qt" in args or (qt and "--safe-tk" not in args):
-            folder = _private_qt(root) or folder
+        if args in (["--safe-qt"], ["--setup-qt"]) or (qt and "--safe-tk" not in args):
+            folder = existing_qt(root) or folder
         return launch(folder, args)
     except (SetupError, OSError) as exc:
         if sys.stderr and not check:

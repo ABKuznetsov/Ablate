@@ -1,5 +1,5 @@
 """Ablate chart composition shared by the desktop and portable viewer."""
-from scientific_display.series import Chart
+from laicp.display.series import Chart
 from .notation import isotope
 
 

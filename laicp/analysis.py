@@ -1,7 +1,7 @@
 """Numerics shared by the workbench, figures and tabular export."""
 
 from collections import defaultdict
-from functools import cached_property, lru_cache
+from functools import cached_property, lru_cache, partial
 from itertools import pairwise
 from math import isfinite
 from statistics import fmean, median, stdev
@@ -251,10 +251,15 @@ class Analysis:
         self.reduction = settings.get("reduction", reduction.DEFAULT)
         require(isinstance(self.reduction, str) and self.reduction in reduction.MODES,
                 "Неизвестный способ расчёта отношения к ВС.")
+        from .drift import enabled
+        drift = settings.get("drift", {})
+        self._signal_drift = bool(drift and (not drift.get("downhole") or enabled(dict(drift, downhole=False))))
         self.local_stats = lru_cache(maxsize=2048)(self._local_stats)
         self.stats = lru_cache(maxsize=2048)(self._stats)
         self._paired_window = lru_cache(maxsize=4096)(self._paired_stats)
         self._reduce = lru_cache(maxsize=4096)(self._reduced_pair)
+        from .downhole import fit
+        self.downhole_fit = lru_cache(maxsize=4096)(partial(fit, self))
         self.fft = lru_cache(maxsize=4)(self._fft)
 
     def trace(self, i):
@@ -274,7 +279,7 @@ class Analysis:
     def _stats(self, i):
         if self.items[i].get("unmarked"):
             return {}
-        if not self.settings.get("drift"):
+        if not self._signal_drift:
             return self.local_stats(i)
         return {c: self.drift.reduce(i, c) for c in self.trace(i)["channels"]}
 
@@ -286,7 +291,7 @@ class Analysis:
         """Native signal-window grid, with None for excluded detector readings."""
         if self.items[i].get("unmarked"):
             return []
-        if not local and self.settings.get("drift"):
+        if not local and self._signal_drift:
             return self.drift.signal(i, c)
         row = self.local_stats(i)[c]
         data = processed_window(self.trace(i)["channels"][c], self.items[i], c, "signal", row["replaced_indices"])
@@ -334,13 +339,21 @@ class Analysis:
     def reduced_ratio(self, i, c, ic, local=False):
         return self._reduce(i, c, ic, local)[0]
 
-    def _sample_reason(self, i, c, ic, ratio, count):
+    def calibration_ratio(self, i, c, ic, reference):
+        """Concentration for an assigned pair can use a reference-specific correction."""
+        from . import downhole
+        if downhole.applies(self, i):
+            model, _ = downhole.select(self, i, reference, c, ic)
+            return downhole.reduce(self, i, c, ic, model) if model else ((None, None), (None, None))
+        return self.reduced_pair(i, c, ic), self.paired_rates(i, c, ic)
+
+    def _sample_reason(self, i, c, ic, ratio, count, rates=None):
         if count is not None and count < 2:
             return ("В пробе меньше двух общих отсчётов аналита и ВС." if self.reduction == reduction.DEFAULT
                     else "В пробе меньше двух общих отсчётов с чистым сигналом ВС > 0.")
         if ratio is None or ratio <= 0:
             if self.reduction == reduction.DEFAULT:
-                x, y = self.paired_rates(i, c, ic)
+                x, y = self.paired_rates(i, c, ic) if rates is None else rates
                 if y is not None and y <= 0:
                     return "Чистый сигнал ВС в образце ≤ 0."
                 if x is not None and x <= 0:
@@ -373,10 +386,10 @@ class Analysis:
                     issues[str(position)] = reason
                     continue
                 pair = dict(reference=j, internal=key, factor=k)
-                q, count = self.reduced_pair(i, c, key)
+                (q, count), rates = self.calibration_ratio(i, c, key, j)
                 estimate = cal.estimate(pair, q)
                 if estimate is None:
-                    issues[str(position)] = self._sample_reason(i, c, key, q, count)
+                    issues[str(position)] = self._sample_reason(i, c, key, q, count, rates)
                 pairs.append(pair)
                 estimates.append(estimate)
             factor = pairs[0]["factor"] if len(pairs) == 1 else None
@@ -421,7 +434,7 @@ class Analysis:
         wanted = FULL_SIGNAL_STAGES if kind is None else {kind}
         output = {key: {} for key in ("raw", "filtered", "raw_net", "background_net", "net", "ratio")}
         corrected = not raw_only and bool(wanted & {"net", "ratio"})
-        stats = self.stats(i) if corrected and self.settings.get("drift") else {}
+        stats = self.stats(i) if corrected and self._signal_drift else {}
         unavailable = [c for c, row in stats.items() if not row.get("gain_ok", True)]
         native = {}
         for c, values in trace["channels"].items():
@@ -605,7 +618,20 @@ class Analysis:
                          if ok else [None] * len(t))
             pairs = cal.factors(self, i, c)
             used.update(p["internal"] for p in pairs)
-            terms = [(p, *rates(p["internal"])) for p in pairs]
+            from . import downhole
+            terms = []
+            for p in pairs:
+                key = p["internal"]
+                if downhole.applies(self, i):
+                    model, _ = downhole.select(self, i, p["reference"], c, key)
+                    x, y = downhole.corrected(self, i, c, key, model, analyte=native[c], internal=native[key])
+                    if groups:
+                        corrected = {c: x, key: y}
+                        x, y = _paired_grid(s, corrected, {k: average(v) for k, v in corrected.items()},
+                                            c, key, average)
+                else:
+                    x, y = rates(key)
+                terms.append((p, x, y))
             ppm[c] = ([cal.median_valid(cal.pair_value(p, x[j], y[j]) for p, x, y in terms)
                        for j in range(len(t))] if terms else [None] * len(t))
         profile = dict(time=t, elapsed=elapsed, distance=distance, net=net, ratio=ratios, ppm=ppm)

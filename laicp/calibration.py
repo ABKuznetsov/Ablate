@@ -108,6 +108,7 @@ def valid_channel(stats, c):
 
 def coefficients(a, i, c):
     """Emit every assigned pair, including the reason if its coefficient is unavailable."""
+    from . import downhole
     item = a.items[i]
     internal = selected_internals(a, i)
     if i in a.references or item.get("role", "sample") != "sample" or c in internal:
@@ -129,6 +130,15 @@ def coefficients(a, i, c):
                 reason = "Укажите концентрацию ВС в образце."
             elif not known.get(c) or not known.get(ic):
                 reason = "Укажите концентрации аналита и ВС в эталоне."
+            elif downhole.applies(a, i):
+                model, reason = downhole.select(a, i, j, c, ic)
+                if model:
+                    (ratio, _), _ = downhole.reduce(a, j, c, ic, model)
+                    if ratio is None or ratio <= 0:
+                        reason = "Downhole: в эталоне нет положительного скорректированного отношения."
+                    else:
+                        value = longerich.factor(concentration, known[c], known[ic], ratio)
+                        reason = "" if value is not None else "Коэффициент вне численного диапазона."
             elif a.reduction != reduction.DEFAULT:
                 ratio, n = a.reduced_pair(j, c, ic)
                 if n < 2:

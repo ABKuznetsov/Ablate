@@ -118,6 +118,9 @@ class Budget:
     def pair(self, j, c, ic, ppm):
         a, i = self.a, self.i
         empty = dict(u=None, two_u=None, percent=None, parts=[None]*7)
+        from .downhole import applies
+        if applies(a, i):
+            return dict(empty, status="Для Downhole бюджет неопределённости с вкладом модели пока недоступен.")
         if any(background_off(a.items[k], ch) for k in (i, j) for ch in (c, ic)):
             return dict(empty, status="Без вычитания фона неопределённость концентрации не оценивается.")
         if a.reduction != reduction.DEFAULT:

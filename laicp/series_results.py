@@ -91,7 +91,7 @@ def _normalized(a, i, ic, metric):
                 value = 2 * stdev(vals) / sqrt(n)
             elif c == ic:
                 value, note = None, "Внутренний стандарт"
-            elif (item.get("despike") or enabled(dict(a.settings.get("drift", {}), background="local"))
+            elif (item.get("despike") or enabled(dict(a.settings.get("drift", {}), background="local", downhole=False))
                   or any(active_stages(item, ch) or not local_mean(a, i, ch) for ch in (ic, c))):
                 value, note = None, "Для оценки нужны локальные средние без фильтра и поправок."
             else:

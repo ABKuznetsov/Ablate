@@ -1,0 +1,14 @@
+[
+  {"command": "list_methods"},
+  {"command": "select_measurement", "params": {"index": 1}},
+  {"command": "window_info"},
+  {
+    "command": "apply_processing",
+    "params": {
+      "background": "median",
+      "despike": false,
+      "periods": 0
+    }
+  },
+  {"command": "results"}
+]

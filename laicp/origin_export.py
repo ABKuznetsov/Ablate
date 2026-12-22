@@ -2,11 +2,28 @@
 from io import BytesIO, StringIO
 import csv
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 from time import sleep
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from .series import require
+
+
+def available():
+    """Look up installed formats without starting Origin or loading COM."""
+    result = {"ascii"}
+    if sys.platform == "win32":
+        import winreg
+        from .origin_bridge import legacy_available
+        try:
+            if winreg.QueryValue(winreg.HKEY_CLASSES_ROOT, r"Origin.Application\CLSID"):
+                result.add("opju")
+        except OSError:
+            pass
+        if legacy_available():
+            result.update(("opj", "book"))
+    return result
 
 
 def _cell(value):
@@ -55,7 +72,7 @@ def release(path):
             sleep(.1)
 
 
-def package(sheets, kind, formats=(), render=None):
+def package(sheets, kind, formats=(), render=None, *, artwork=None):
     """Emit the requested format only. Never rename an OPJU to OPJ on failure."""
     require(kind in ("opj", "opju", "book", "ascii") and sheets, "Выберите формат Origin и хотя бы один лист.")
     require(all(f in ("svg", "png", "pdf") for f in formats), "Неизвестный формат рисунка.")
@@ -78,7 +95,16 @@ def package(sheets, kind, formats=(), render=None):
             ).encode("utf-8-sig"))
         else:
             archive.writestr("Ablate" + suffix(kind, ()), project(sheets, kind))
-        if formats:
+        if artwork is not None:
+            archive.writestr("Figures/Ablate.svg", artwork)
+            if kind == "ascii":
+                roles = []
+                for sheet in sheets:
+                    roles.append(sheet["name"] + ".txt")
+                    for j, column in enumerate(sheet["columns"], 1):
+                        roles.append(f"{j}\t{column['axis'] or '—'}\t{column['name']}")
+                archive.writestr("ColumnRoles.txt", "\n".join(roles).encode("utf-8-sig"))
+        elif formats:
             from .origin_figures import figures
             count = 0
             for sheet in sheets:
@@ -91,3 +117,9 @@ def package(sheets, kind, formats=(), render=None):
                         count += 1
             require(count, "В выбранных листах нет данных для рисунков.")
     return out.getvalue()
+
+
+def graph(snapshot, kind):
+    """Native editable Origin project, or exact SVG and import-ready data in a ZIP."""
+    require(kind in ("opju", "ascii"), "Выберите формат графика Origin.")
+    return package(snapshot["sheets"], kind, artwork=snapshot["svg"] if kind == "ascii" else None)

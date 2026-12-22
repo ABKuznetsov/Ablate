@@ -40,45 +40,45 @@ def layers():
     catalog = json.loads((ROOT / "launcher/updates/layers.json").read_text(encoding="utf-8-sig"))
     if catalog.get("app_id") != "ablate":
         raise ValueError("Invalid Ablate component catalogue")
-    entries = updates._layers(catalog)
-    assets = [updates._layer_asset(key, entries[key])
-              for key in ("shell", "plugin:lang-ru", "plugin:periodic-table", "plugin:workflow-guide", "plugin:shell-qt")]
-    for asset in assets:
-        shell = asset.component == "shell"
-        folder = ROOT / "vendor" if shell else components.folder(asset.component)
-        if folder.resolve() != folder:
-            raise ValueError(f"Unexpected component directory: {folder}")
-        folder.mkdir(parents=True, exist_ok=True)
-        target = folder / asset.name
-        with tempfile.TemporaryDirectory(dir=folder) as tmp:
-            candidate = target if target.exists() else updates.download(asset, Path(tmp))
-            if candidate.stat().st_size != asset.size_bytes:
-                raise ValueError(f"Invalid file size: {asset.name}")
-            pin = components.inspect(asset.component, candidate, asset.sha256)
-            if candidate != target:
-                candidate.rename(target)
-            if shell:
-                plugin_sdk._release_templates()
-            else:
-                marker = Path(tmp) / "bundled.txt"
-                marker.write_text(f"{pin.version} {pin.sha256}\n", encoding="ascii")
-                marker.replace(folder / marker.name)
-        print("Verified", asset.name)
+    asset = updates._layer_asset("shell", updates._layers(catalog)["shell"])
+    folder = ROOT / "vendor"
+    if folder.resolve() != folder:
+        raise ValueError(f"Unexpected component directory: {folder}")
+    target = folder / asset.name
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        candidate = target if target.exists() else updates.download(asset, Path(tmp))
+        if candidate.stat().st_size != asset.size_bytes:
+            raise ValueError(f"Invalid file size: {asset.name}")
+        components.inspect("shell", candidate, asset.sha256)
+        if candidate != target:
+            candidate.rename(target)
+        plugin_sdk._release_templates()
+    print("Verified", asset.name)
+    from scripts.build_plugin_catalog import build
+    for row in build(check=True):
+        print("Verified", row["file"])
 
 
-def windows_launchers():
+def windows_launchers(destination=ROOT, *, include_updater=False):
     compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-    for src, name, extra in (("Launcher", "Ablate", ()),
-                             ("SciSetup", "SciSetup", ("System.Drawing", "System.IO.Compression"))):
-        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+    source = ROOT / "launcher/windows"
+    environment = (source / "SciEnvironment.cs",)
+    launchers = [
+        ("Launcher", "Ablate", (), environment),
+        ("SciSetup", "SciSetup", ("System.Drawing", "System.IO.Compression"), environment),
+    ]
+    if include_updater:
+        launchers.append(("CoreUpdater", "CoreUpdater", ("System.Web.Extensions",), ()))
+    for src, name, extra, shared in launchers:
+        with tempfile.TemporaryDirectory(dir=destination) as tmp:
             target = Path(tmp) / (name + ".exe")
             subprocess.run([str(compiler), "/nologo", "/target:winexe", "/platform:x64",
                             "/optimize+", "/codepage:65001", "/reference:System.Windows.Forms.dll",
                             *[f"/reference:{ref}.dll" for ref in extra],
-                            f"/win32icon:{ROOT / 'icon.ico'}", f"/out:{target}", str(ROOT / "tools" / (src + ".cs")),
-                            str(ROOT / "tools" / "SciEnvironment.cs")],
+                            f"/win32icon:{ROOT / 'icon.ico'}", f"/out:{target}", str(source / (src + ".cs")),
+                            *map(str, shared)],
                            cwd=ROOT, timeout=60, check=True)
-            target.replace(ROOT / target.name)
+            target.replace(destination / target.name)
 
 
 def prepare():

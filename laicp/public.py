@@ -73,14 +73,18 @@ def calculate(payload: bytes, params: dict, *, analysis=None) -> bytes:
         validate_iolite(tables)
         return tables_xlsx(tables)
     if op in ("suggest", "suggest_many", "inspect_intervals"):
+        from .auto_intervals import NO_MARGINS, apply_margins, validate_margins
         from .auto_spikes import LEVELS, proposal
         level = params.get("spike_level", "normal")
         if level not in LEVELS:
             raise ValueError("Unknown spike sensitivity")
         if op == "inspect_intervals":
             return encode([proposal(tr, pair, level)["hits"] for tr, pair in json.loads(payload)])
+        margins = validate_margins(params.get("margins", NO_MARGINS))
+
         def propose(trace, limit):
             intervals = suggest(trace, strict=True, limit_spot=limit)
+            intervals = apply_margins(trace["time"], intervals, margins)
             return proposal(trace, intervals, level) if params.get("inspect_spikes") else intervals
         data = json.loads(payload)
         if op == "suggest":
@@ -91,12 +95,18 @@ def calculate(payload: bytes, params: dict, *, analysis=None) -> bytes:
         from .analysis import raw_stats
         return encode(raw_stats(json.loads(payload), params["item"]))
     a = analysis if analysis is not None else Analysis(json.loads(payload), params["settings"])
+    if op in ("explain_result", "result_readings"):
+        from . import result_explanation
+        lang = params.get("language", "ru")
+        return encode(result_explanation.explain(a, params["target"], lang) if op == "explain_result"
+                      else result_explanation.readings(a, params["source"], params["offset"], lang))
     if op == "comparison_standard":
         from .comparison_standard import calculate as characterise
         return encode(characterise(a, params["selected"]))
     if op == "element_patterns":
         from .element_patterns import matrix
-        return encode(matrix(a, params["ids"], params["mode"], params.get("denominator", ""), params.get("pair")))
+        return encode(matrix(a, params["ids"], params["mode"], params.get("denominator", ""), params.get("pair"),
+                             params.get("statistics", False)))
     if op == "series_sheet":
         from .series_results import sheet
         return encode(sheet(a, params["view"], params.get("options", {})))

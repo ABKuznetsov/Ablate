@@ -4,55 +4,15 @@ import tkinter as tk
 
 from pathlib import Path
 from tkinter import ttk, filedialog
-from . import ui_schema, units
+from . import desktop_api, ui_schema, units
 
 # Aliases for the command names used internally by the Tk dialogs.
 _ALIASES = dict(measurement="parameters", bind_standards="bindings", standards_read="library",
                 integrate_series="regions", series_results="series", figure="publication")
 
 
-def _help(d, report=None):
-    from .components import ROOT
-    from .method_info import help_text
-    from .language import tr
-    win = tk.Toplevel(d.root)
-    win.title(report["title"] if report else d.text("Как работает Ablate", "Using Ablate"))
-    win.bind("<Escape>", lambda e: win.destroy())
-    box = tk.Text(win, wrap="word", padx=12, pady=10, font="TkDefaultFont", width=85, height=28)
-    scroll = ttk.Scrollbar(win, command=box.yview)
-    box.configure(yscrollcommand=scroll.set)
-    scroll.pack(side="right", fill="y")
-    box.pack(fill="both", expand=True)
-    if report:
-        text = "\n".join(tr(line) for line in report["lines"])
-        bar = ttk.Frame(win)
-        bar.pack(fill="x", side="bottom", before=box)
-        ttk.Button(bar, text=d.text("Методика расчёта", "Calculation method"), command=lambda: _help(d)).pack(side="left")
-        def copy():
-            win.clipboard_clear()
-            win.clipboard_append(text)
-        ttk.Button(bar, text=d.text("Копировать", "Copy"), command=copy).pack(side="right")
-        box.insert("end", text)
-        box.configure(state="disabled")
-        return win
-    box.insert("end", help_text(d.lang) + "\n\n")
-    for name in ("methods.md", "standards.md"):
-        path = ROOT / "docs" / name
-        if path.is_file():
-            box.insert("end", path.read_text(encoding="utf-8") + "\n\n")
-    box.insert("end", d.text("Меню всех команд открывается по Ctrl+Shift+F. Гид находится справа.",
-                             "Press Ctrl+Shift+F to find commands. The guide is on the right."))
-    box.configure(state="disabled")
-    return win
-
-
-def _shortcuts(d):
-    from .tk_results import table
-    t = d.text
-    rows = [[t("Раздел", "Section"), t("Команда", "Command"), t("Сочетание клавиш", "Shortcut")]]
-    rows.extend(list(entry) for entry in ui_schema.menu_shortcuts(d.ui, d.lang))
-    return table(d, t("Горячие клавиши", "Keyboard shortcuts"), rows,
-                 t("Поиск по названию команды или сочетанию клавиш.", "Search by command or shortcut."), export=False)
+def _help(d):
+    return d.context_help.show("methods")
 
 
 def _search(d):
@@ -66,7 +26,7 @@ def _search(d):
     def populate(*_):
         ids.clear()
         entries.delete(0, "end")
-        state = ui_schema.availability(d.session)
+        state = d.contract.availability()
         for key, command in d.ui["actions"].items():
             if key == "search" or key not in d.actions or not state[key]["enabled"]:
                 continue
@@ -158,9 +118,24 @@ def _shortcut(shortcut):
     return "<" + prefix.replace("Ctrl", "Control").replace("+", "-") + "-" + key + ">"
 
 
+def show_report(d, action):
+    from .tk_processing import select_measurement
+    from .tk_results import table
+    try:
+        result = d.contract.dispatch(action["id"])
+        title, rows = result["title"], [result["columns"], *result["rows"]]
+    except (OSError, KeyError, ValueError) as exc:
+        return d.error(exc)
+    snapshot = d.session.analysis
+    return table(d, title, rows, activate=lambda i: select_measurement(d, i)
+                 if snapshot is d.session.analysis else None)
+
+
 def attach(d):
-    from . import tk_layout, tk_preferences, tk_science
+    from . import tk_layout, tk_preferences, tk_science, tk_shortcuts
+    from .tk_help import ContextHelp
     root, t = d.root, d.text
+    d.context_help = ContextHelp(d)
     menu = tk.Menu(root)
     root.configure(menu=menu)
     d.actions = {k: (lambda key=k: invoke(d, _ALIASES.get(key, key))) for k in d.ui["actions"]}
@@ -169,14 +144,22 @@ def attach(d):
         "optimize_project": d.optimize_project,
         "new": lambda: d.open_paths([]), "import": d.open_dialog, "import_iolite": d.open_dialog,
         "exit": d.close, "plugins": lambda: d.open_tool("plugins"), "periodic": lambda: _elements(d),
-        "shortcuts": lambda: _shortcuts(d),
+        "shortcuts": lambda: tk_shortcuts.edit(d),
+        "copy_intervals": lambda: tk_shortcuts.dispatch(d, "copy"),
+        "paste_intervals": lambda: tk_shortcuts.dispatch(d, "paste"),
+        "view_series": lambda: d.show_mode("series"), "view_signal": lambda: d.show_mode("signal"),
+        "view_trend": lambda: d.show_mode("trend"), "view_gallery": lambda: d.show_mode("gallery"),
+        "heatmap": lambda: tk_shortcuts.dispatch(d, "heat"), "split_channels": d.split_channels,
+        "fit_plot": d.reset_zoom,
         "search": lambda: _search(d), "settings": lambda: tk_preferences.settings(d),
-        "updates": lambda: d.open_tool("updates"), "about": d.about, "help": lambda: _help(d),
+        "updates": lambda: d.open_tool("updates"), "about": d.about, "help": lambda: d.context_help.show(),
         "toggle_sidebar": lambda: tk_layout.toggle(d), "panels": lambda: tk_layout.restore(d),
         "undo": lambda: d.edit("undo"), "redo": lambda: d.edit("redo"),
         "csv": lambda: d.export("csv"), "xlsx": lambda: d.export("xlsx"),
     })
     d.actions.pop("export")
+    desktop_api.bind_reports(d.ui, d.actions, lambda action: show_report(d, action))
+    d.actions = {key: d.context_help.intercept(key, action) for key, action in d.actions.items()}
     d.menus = {}
     d.menu_links = {}
     for group in d.ui["menus"]:
@@ -195,17 +178,31 @@ def attach(d):
                         return
                     if key in ("undo", "redo") and isinstance(event.widget, (tk.Text, ttk.Entry)):
                         return
-                    if ui_schema.availability(d.session)[key]["enabled"]:
+                    if d.contract.enabled(key):
                         d.actions[key]()
                     return "break"
                 root.bind(_shortcut(shortcut), run)
     d.plugins, d.help = d.menus["plugins"], d.menus["help"]
+    d.context_help.attach(d.help)
+    from .plugin_authoring import TITLE
+    d.plugins.add_command(label=d.text(*TITLE) + "…", command=d.context_help.intercept("plugins", lambda: d.open_tool("plugin_author")))
     d.menus["process"].add_command(label=t("Исключённые участки…", "Excluded ranges…"),
-                                   command=lambda: invoke(d, "exclusions"))
+                                   command=d.context_help.intercept("masks", lambda: invoke(d, "exclusions")))
+    def inspect_series():
+        if d.session.analysis.items:
+            from .tk_inspection import InspectionDialog
+            return InspectionDialog(d)
+    from .ui_inspection import TITLE as INSPECTION_TITLE
+    d.menus["process"].add_command(label=t(*INSPECTION_TITLE) + "…", command=d.context_help.intercept("quality", inspect_series))
     for caption, op in ((t("График", "Chart") + " · SVG", "svg"),
                         (t("Каналы на графике", "Visible channels") + " · CSV", "raw")):
-        d.menus["export"].add_command(label=caption, command=lambda op=op: d.export(op))
+        d.menus["export"].add_command(label=caption, command=d.context_help.intercept("export", lambda op=op: d.export(op)))
     view = d.menus["view"]
+    from .graph_options import TITLE as GRAPH_TITLE
+    from .tk_graph_options import show as graph_preferences
+    view.add_command(label=t(*GRAPH_TITLE), command=d.context_help.intercept("plot", lambda: graph_preferences(d)))
+    view.add_command(label=t("Видимые ряды · OriginPro…", "Visible series · OriginPro…"),
+                     command=d.context_help.intercept("export", d.graph_origin))
     d.settings = tk.Menu(view, tearoff=False, postcommand=d.settings_menu)
     view.add_cascade(label=t("Оболочка", "Shell"), menu=d.settings)
     unit = tk.Menu(view, tearoff=False)
@@ -216,8 +213,7 @@ def attach(d):
     tk_science.attach(d)
 
 
-def sync(d):
-    state = ui_schema.availability(d.session)
+def apply_actions(d, state):
     for key, enabled in state.items():
         value = "normal" if enabled["enabled"] else "disabled"
         if key in d.buttons:

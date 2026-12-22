@@ -4,9 +4,10 @@ from functools import lru_cache, partial
 from io import BytesIO
 from zipfile import ZipFile
 
-from scientific_display.workload import run_batch, sample, shared_host
+from laicp.workload import run_batch, sample, shared_host
 
 from . import calibration, public
+from .auto_intervals import NO_MARGINS, validate_margins
 from .execution import execute
 from .runs import package
 
@@ -25,7 +26,8 @@ def run(op, data, *, _graph=None, **params):
             data = _graph._source
     elif not isinstance(data, bytes) and op in (
             "profile", "full_signal", "trends", "drift", "drift_detail", "fft",
-            "element_patterns", "comparison_standard", "overlap", "analytics", "validate_profiles"):
+            "element_patterns", "comparison_standard", "overlap", "analytics", "validate_profiles",
+            "explain_result", "result_readings"):
         columns = data
 
         def compute(_, params):
@@ -163,15 +165,20 @@ def inspect_intervals(records, level):
     return json.loads(run("inspect_intervals", public.encode(records), spike_level=level)[0])
 
 
-def automatic(trace, *, inspect_spikes=False, limit_spot=False, spike_level="normal"):
+def _margin_params(margins):
+    values = validate_margins(margins)
+    return {"margins": [list(pair) for pair in values]} if values != NO_MARGINS else {}
+
+
+def automatic(trace, *, inspect_spikes=False, limit_spot=False, spike_level="normal", margins=NO_MARGINS):
     return json.loads(run("suggest", public.encode(trace), inspect_spikes=inspect_spikes,
-                          limit_spot=limit_spot, spike_level=spike_level)[0])
+                          limit_spot=limit_spot, spike_level=spike_level, **_margin_params(margins))[0])
 
 
-def automatic_many(traces, *, inspect_spikes=False, limit_spots=(), spike_level="normal"):
+def automatic_many(traces, *, inspect_spikes=False, limit_spots=(), spike_level="normal", margins=NO_MARGINS):
     """Run one Core task for the unique raw acquisitions in a selection."""
     return json.loads(run("suggest_many", public.encode(traces), inspect_spikes=inspect_spikes,
-                          limit_spots=list(limit_spots), spike_level=spike_level)[0])
+                          limit_spots=list(limit_spots), spike_level=spike_level, **_margin_params(margins))[0])
 
 
 class CoreAnalysis:

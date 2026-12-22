@@ -1,7 +1,11 @@
 """Plain text interface catalogs. Building and reading a catalog never imports Qt."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from hashlib import sha256
 import re
+
+_language_override = ContextVar("ablate_language_override", default=None)
 
 _EXTRA = {
     "Выделите несколько строк с Ctrl или Shift, чтобы назначить общий материал.": "Select multiple rows with Ctrl or Shift to assign the same material.",
@@ -169,15 +173,31 @@ def _matcher():
     return re.compile(r"(?<![а-яёА-ЯЁ])(?:" + "|".join(map(re.escape, keys)) + r")(?![а-яёА-ЯЁ])")
 
 
+def current():
+    return _language_override.get() or _code
+
+
+@contextmanager
+def use_builtin(code):
+    """Use the built-in translations for the duration of an isolated workflow."""
+    token = _language_override.set(code)
+    try:
+        yield
+    finally:
+        _language_override.reset(token)
+
+
 def tr(text, *, exact=False):
     """Translate UI literals and the static fragments in formatted labels."""
-    if _current is None or not text or not _RUSSIAN.search(text):
+    override = _language_override.get()
+    mapping = _current if override is None else _strings() if override == "en" else None
+    if mapping is None or not text or not _RUSSIAN.search(text):
         return text
-    if text in _current:
-        return _current[text]
+    if text in mapping:
+        return mapping[text]
     if exact:
         return text
-    return _matcher().sub(lambda m: _current[m[0]], text)
+    return _matcher().sub(lambda m: mapping[m[0]], text)
 
 
 def activate(code, translations=None):
@@ -188,11 +208,3 @@ def activate(code, translations=None):
     # A newer Shell can add captions before the independent Russian pack updates.
     mapping = {s: translations.get(_key(s), s if code == "ru" else en) for s, en in _strings().items()}
     _current = None if all(k == v for k, v in mapping.items()) else mapping
-
-
-def apply(window, code, translations=None):
-    from .qt_language import Translator
-    activate(code, translations)
-    if not hasattr(window, "_translator"):
-        window._translator = Translator(window)
-    window._translator.refresh()

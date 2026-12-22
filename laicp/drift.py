@@ -15,7 +15,7 @@ from .trends import line
 
 
 def enabled(config):
-    return bool(config.get("background", "local") != "local" or config.get("level_spots")
+    return bool(config.get("background", "local") != "local" or config.get("level_spots") or config.get("downhole")
                 or config.get("spot") or config.get("profile"))
 
 

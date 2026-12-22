@@ -45,6 +45,7 @@ def _read():
     unit = cfg.get("display", "concentration", fallback="ppm")
     theme = cfg.get("appearance", "tkTheme", fallback="system")
     return dict(text=scale("text"), buttons=scale("buttons"), tables=scale("tables"),
+                log=cfg.get("graphs", "log", fallback="auto"),
                 unit=unit if unit in units.UNITS else "ppm",
                 theme=theme if theme in _THEMES else "system",
                 language=cfg.get("appearance", "language", fallback="ru"))
@@ -94,13 +95,13 @@ def _dark(root):
 
 def _colors(dark, preferred):
     if dark:
-        palette = dict(panel="#222128", base="#302f38", text="#f4f1fa", muted="#c3bccf", edge="#575163",
-                       accent="#bc8af4", strong="#241039", hover="#443655", selected="#593b78",
+        palette = dict(panel="#2c2c2c", base="#202020", text="#f3f3f3", muted="#c5c5c5", edge="#595959",
+                       accent="#bc8af4", strong="#241039", hover="#443655", selected="#ac82d8", warning="#efba61",
                        disabled="#a59dab", mask="#ff929d", pressed="#d2a8ff")
     else:
         palette = dict(panel="#f5f3fa", base="#ffffff", text="#242033", muted="#62586f", edge="#d5cfe3",
                        accent="#7435b1", strong="#ffffff", hover="#e7dff5", selected="#e1cef6",
-                       disabled="#81798c", mask="#a92a42", pressed="#54217e")
+                       disabled="#81798c", mask="#a92a42", pressed="#54217e", warning="#935200")
     # Retain a custom shell's accent when the text on it is legible.
     if re.fullmatch(r"#[a-fA-F0-9]{6}", preferred):
         rgb = [int(preferred[i:i+2], 16) / 255 for i in (1, 3, 5)]
@@ -118,6 +119,9 @@ def _restyle_widgets(d, previous, menu, size):
     while pending:
         widget = pending.pop()
         pending.extend(widget.winfo_children())
+        if hasattr(widget, "symbol"):
+            from .tk_icons import set_icon
+            set_icon(d, widget, *widget.symbol)
         if isinstance(widget, tk.Menu):
             widget.configure(**menu)
         elif isinstance(widget, (tk.Toplevel, tk.Frame, tk.Canvas)):
@@ -138,7 +142,12 @@ def _restyle_widgets(d, previous, menu, size):
         chips(d)
         if previous["accent"] != colors["accent"]:
             d.hint.configure(foreground=colors["accent"])
-            d.samples.tag_configure("section", foreground=colors["accent"])
+            d.samples.tag_configure("section", foreground=colors["text"])
+            for state in ("attention", "partial", "qc_warning", "unchecked"):
+                d.samples.tag_configure(state, foreground=colors["warning"])
+            for state in ("error", "not_calculated"):
+                d.samples.tag_configure(state, foreground=colors["mask"])
+            d.samples.tag_configure("excluded", foreground=colors["muted"])
             d.sparks.clear()
             samples(d, force=True)
 
@@ -171,27 +180,35 @@ def _style(d, prefs):
         style.configure(tag, padding=padding, borderwidth=1)
         style.map(tag, background=[("disabled", panel), ("selected", accent), ("active", hover)],
                   foreground=[("disabled", disabled), ("selected", strong)])
+    for tag in ("Bar.TButton", "Bar.TMenubutton"):
+        style.configure(tag, padding=(round(6*scale), round(5*scale)), borderwidth=0,
+                        bordercolor=panel, background=panel, relief="flat")
+        style.map(tag, background=[("active", hover)], foreground=[("disabled", disabled)])
     style.configure("Open.TButton", background=accent, foreground=strong, lightcolor=accent,
                     darkcolor=accent, bordercolor=accent)
     style.map("Open.TButton", background=[("disabled", panel), ("active", colors["pressed"])],
               foreground=[("disabled", disabled), ("!disabled", strong)])
+    style.configure("Tab.Toolbutton", borderwidth=0)
+    style.map("Tab.Toolbutton", foreground=[("selected", accent), ("!selected", text)],
+              background=[("selected", base), ("active", hover)])
     style.configure("Mask.Toolbutton", foreground=colors["mask"], bordercolor=colors["mask"])
     style.map("Mask.Toolbutton", background=[("disabled", panel), ("selected", colors["mask"]), ("active", hover)],
               foreground=[("disabled", disabled), ("selected", strong), ("!selected", colors["mask"])])
     style.configure("Head.TLabel", foreground=accent, font=(default.actual("family"), size+1, "bold"))
     style.configure("Muted.TLabel", foreground=muted)
-    style.configure("Bar.TLabel", background=accent, foreground=strong, padding=(12, 8))
+    style.configure("Bar.TLabel", background=base, foreground=muted, padding=(12, 6))
+    style.configure("Demo.TLabel", foreground=colors["warning"], padding=(3, 5))
     table_size = round(size * prefs.get("tables", 100)/100)
     table_font = (default.actual("family"), table_size)
     height = font.Font(root=root, font=table_font).metrics("linespace")
     style.configure("Treeview", font=table_font, background=base, fieldbackground=base, foreground=text,
                     rowheight=max(round(27*scale), height+8))
-    style.map("Treeview", background=[("selected", selected)], foreground=[("selected", text)])
+    style.map("Treeview", background=[("selected", selected)], foreground=[("selected", "#21132e")])
     style.configure("Treeview.Heading", font=(*table_font, "bold"), foreground=text, background=panel, padding=(4, 5))
     style.map("Treeview.Heading", background=[("active", hover)])
     style.configure("TNotebook.Tab", padding=padding)
-    style.map("TNotebook.Tab", background=[("selected", selected), ("active", hover), ("!selected", panel)],
-              foreground=[("disabled", disabled), ("selected", text)])
+    style.map("TNotebook.Tab", background=[("selected", base), ("active", hover), ("!selected", panel)],
+              foreground=[("disabled", disabled), ("selected", accent)])
     for tag in ("TEntry", "TCombobox", "TSpinbox"):
         style.configure(tag, foreground=text, insertcolor=text, fieldbackground=base, background=base, padding=4)
         style.map(tag, foreground=[("disabled", disabled), ("!disabled", text)],

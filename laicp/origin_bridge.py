@@ -15,7 +15,7 @@ from uuid import UUID
 
 
 _MISSING = -1.23456789e-300  # https://docs.originlab.com/origin-help/number-in-origin/
-_AXIS = {"X": 3, "Y": 0, "": 1}
+_AXIS = {"X": 3, "Y": 0, "": 1, "ED": 1}
 _P = C.c_void_p
 _I = C.c_int32
 _IID_NULL = bytes(16)
@@ -277,12 +277,27 @@ def _plot(app, ws, sheet):
         data = ws.call("NewDataRange")
         data.call("Add", "X", ws, 0, x, -1, x)
         data.call("Add", "Y", ws, 0, y, -1, y)
+        if y+1 < len(columns) and columns[y+1]["axis"] == "ED" and any(v is not None for v in columns[y+1]["values"]):
+            data.call("Add", "ED", ws, 0, y+1, -1, y+1)
         plots.call("Add", data, 200)  # IDM_PLOT_LINE
     if plots.get("Count") < len(ys):
         raise RuntimeError("Origin did not plot all Y columns.")
     if len(ys) > 1:
         layer.call("Execute", "layer -g;")
+    if sheet.get("log") is True:
+        layer.call("Execute", "layer.y.type=2;")
     layer.call("Execute", "layer -a; legend -r;")
+    label_column = sheet.get("x_tick_labels")
+    if type(label_column) is int and 0 <= label_column < len(columns):
+        book = ws.get("Parent").get("Name")
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", book):
+            stride = sheet.get("x_stride", 1)
+            if type(stride) is int and stride >= 1:
+                layer.call("Execute", f"layer.x.inc={stride};")
+            layer.call("Execute", f"range ablateTicks=[{book}]{sheet['name']}!col({label_column+1}); axis -ps X T ablateTicks;")
+    step = sheet.get("x_step")
+    if type(step) in (float, int) and isfinite(step) and step > 0:
+        layer.call("Execute", f"layer.x.inc={step:.12g};")
 
 
 def _write(app, path, sheets, orglab):

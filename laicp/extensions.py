@@ -1,10 +1,9 @@
 """The scientific extension policy belongs to Ablate, not to the PCC or to Core."""
 from launcher.fast_start import sci_root
 from .plugin_policy import Controller, is_trusted_update
-from . import components, plugin_api, recipes, sci_contracts
+from . import components, plugin_api, plugin_repositories, plugin_storage, qt_plugin, recipes, sci_contracts
 
-# A locally installed first version also gets bundled.txt. The default UI
-# grant is reserved for the exact workflow-guide 1.0.0 shipped with Ablate.
+# Only the exact workflow-guide 1.0.0 shipped with Ablate gets this default UI grant.
 _GUIDE_SHA256 = "8e610e13f57bf22d472dcf2064543d7060c805d12af257cef5521565681a427f"
 
 SCHEMA = {
@@ -24,6 +23,7 @@ SCHEMA = {
         "ui.periodic": {"group": "Интерфейс", "label": "Показать таблицу Менделеева с изотопами"},
         "ui.guide": {"group": "Интерфейс", "label": "Показывать гид по обработке"},
         "ui.shell": {"group": "Интерфейс", "label": "Использовать как основную оболочку"},
+        "ui.layout": {"group": "Интерфейс", "label": "Изменять расположение команд и панелей"},
         "ui.language": {"group": "Интерфейс", "label": "Переводить интерфейс"},
         "project.apply": {"group": "Проект", "label": "Применять результат по кнопке"},
         "export.csv": {"group": "Экспорт", "label": "Сохранять сравнение в CSV"},
@@ -44,8 +44,7 @@ SCHEMA = {
 
 class Host:
     def __init__(self):
-        from .sci_store import Store
-        self.store = Store(sci_root() / "apps/ablate/Plugins", bundled_root=components.ROOT if components.INSTALLED else None)
+        self.store = plugin_storage.scientific_store()
         self.scientific = {}
         self.external_ids = set()
         self.pins = {}
@@ -55,7 +54,7 @@ class Host:
         self.pins.clear()
         self.details.clear()
         self.scientific.clear()
-        ordinary = [key[7:] for key in components.plugins()]
+        ordinary = [key[7:] for key in plugin_storage.plugins()]
         self.external_ids = set(self.store.ids()) - set(ordinary)
         return ordinary + sorted(self.external_ids)
 
@@ -69,9 +68,15 @@ class Host:
             return dict(version=obj.version, api=plugin_api.API_VERSION, default_grants=[],
                         features=m["permissions"], dependencies={}, fingerprint=obj.sha256)
         key = "plugin:" + identifier
-        state = components.state(key)
+        state = plugin_storage.state(key)
         pin = state.selected
-        wheel = components.verified_path(key, pin)
+        if identifier == qt_plugin.ID:
+            self.pins[identifier] = pin
+            self.details[identifier] = dict(title="Ablate · Qt", description=qt_plugin.DESCRIPTION,
+                                            shell={"backend": "qt"})
+            return dict(version=pin.version, api=plugin_api.API_VERSION, default_grants=[],
+                        features=["ui.shell"], dependencies={}, fingerprint=pin.sha256)
+        wheel = plugin_storage.verified_path(key, pin)
         recipe = components.recipe(key, wheel, pin.sha256)
         # Older installations may still have the original wheel inspector.
         recipes.validate_shell_id(identifier, recipe)
@@ -80,6 +85,8 @@ class Host:
         defaults = []
         if "shell" in recipe:
             grants = {"ui.shell"}
+        elif "layout" in recipe:
+            grants = {"ui.layout"}
         elif "guide" in recipe:
             grants = {"ui.guide"}
             if (identifier == "workflow-guide" and pin == state.bundled and pin.version == "1.0.0"
@@ -107,13 +114,18 @@ class Host:
                     dependencies=components.dependencies(key, wheel, pin.sha256), fingerprint=pin.sha256)
 
     def change(self, identifier, action, path, digest):
+        if action == "remove":
+            if identifier in self.external_ids:
+                self.store.remove(identifier)
+            else:
+                plugin_storage.change("plugin:" + identifier, action)
+            plugin_repositories.origin_path(identifier).unlink(missing_ok=True)
+            return
         if identifier in self.external_ids:
-            if action == "remove":
-                return self.store.remove(identifier)
             if action == "rollback":
                 return self.store.rollback(identifier)
             raise ValueError("Установите подписанное обновление из файла .sciplugin.")
-        components.change("plugin:" + identifier, action, path, digest)
+        plugin_storage.change("plugin:" + identifier, action, path, digest)
 
     def verify(self, identifier):
         pin = self.pins[identifier]
@@ -122,9 +134,10 @@ class Host:
                 raise ValueError("Сменилась версия плагина. Проверьте разрешения.")
             return pin
         key = "plugin:" + identifier
-        if components.state(key).selected != pin:
+        if plugin_storage.state(key).selected != pin:
             raise ValueError("Сменилась версия плагина. Проверьте разрешения.")
-        components.verified_path(key, pin)
+        if identifier != qt_plugin.ID:
+            plugin_storage.verified_path(key, pin)
         return pin
 
     def invoke(self, identifier, method, settings, values):
@@ -145,7 +158,8 @@ def install_scientific(manager, blob, trusted):
     from .sci_package import parse
     obj = parse(blob)
     name = obj.manifest["id"]
-    if "plugin:" + name in components.plugins() or name in ("lang-ru", "periodic-table", "workflow-guide", "shell-qt"):
+    from .sci_store import _OVERLAP
+    if "plugin:" + name in plugin_storage.plugins() or name in plugin_repositories.BUILTINS - {_OVERLAP}:
         raise ValueError("Этот идентификатор уже занят компонентом Ablate.")
     manager._replace(name, obj.sha256, lambda: manager.host.store.install(blob, trusted))
     return name
@@ -155,6 +169,7 @@ def main(argv=None):
     """Run an authorized extension from a batch job, without Qt or project mutation."""
     import argparse
     import json
+    import sys
     from pathlib import Path
     parser = argparse.ArgumentParser(description="Список плагинов или расчёт этапа для канала проекта ACF.")
     parser.add_argument("--run", metavar="ID")
@@ -163,8 +178,18 @@ def main(argv=None):
     parser.add_argument("--index", type=int, default=1, help="Номер измерения, начиная с 1")
     parser.add_argument("--channel")
     parser.add_argument("--out", type=Path, help="Новая папка для CSV и записи Scientific Core")
+    parser.add_argument("--build-recipe", type=Path, metavar="plugin.json",
+                        help="Собрать пакет данных из plugin.json и соседнего update.json")
     args = parser.parse_args(argv)
     try:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        if args.build_recipe:
+            if args.run or args.project or args.out is None:
+                parser.error("Для сборки укажите --build-recipe и --out.")
+            from .plugin_authoring import build_recipe
+            print(build_recipe(args.build_recipe, args.out))
+            return 0
         manager = controller()
         if not args.run:
             print(json.dumps({"installed": manager.center.inventory(), "issues": manager.errors}, ensure_ascii=False))

@@ -162,7 +162,6 @@ class _Periodic(tk.Toplevel):
 
 class _Guide(tk.Toplevel):
     def __init__(self, d, manager, name):
-        from .guide_decisions import Decisions
         from .tk_processing import _line, _table
         super().__init__(d.root)
         t = self.t = d.text
@@ -173,7 +172,7 @@ class _Guide(tk.Toplevel):
         self.title(t("Гид по обработке", "Processing guide"))
         self.bind("<Escape>", lambda _: self.destroy())
         self.session = None
-        self.decisions = Decisions()
+        self.decisions = d.decisions
         body = ttk.Frame(self, padding=12)
         body.pack(fill="both", expand=True)
         row = _line(body)
@@ -208,22 +207,19 @@ class _Guide(tk.Toplevel):
 
     def refresh(self):
         from . import workflow_inspector
-        from .guide_decisions import Decisions, auto_issue
-        from .review import Review
+        from .guide_decisions import auto_issue
         _check(self.manager, self.name, "guide")
-        if self.session is not self.d.session:
-            self.session = self.d.session
-            self.decisions = Decisions()
+        self.session = self.d.session
+        self.decisions = self.d.decisions
         a = self.snapshot = self.session.analysis
         self.decisions.bind(a)
         scenario = self.data["scenarios"][self.task.current()]
         i = self.d.index
         rows = None
-        review = Review()
+        review = self.d.review
         if a.items:
             item = a.items[i]
             rows = {} if item.get("unmarked") or item.get("role") == "blank" else a.results(i)
-            review.update(a, i, rows)
         self.report = workflow_inspector.inspect(a, review, scenario["kind"], index=i, rows=rows,
                                                  accepted_auto=self.decisions.accepted_auto)
         # Keep a way to reopen accepted automatic reference assignments.
@@ -265,6 +261,8 @@ class _Guide(tk.Toplevel):
             chosen = [self.problems[int(k)] for k in self.issues.selection()]
             require(chosen, self.t("Выберите замечание.", "Select an issue."))
             self.decisions.mark(chosen, state)
+            from .tk_navigation import save_decisions
+            save_decisions(self.d)
             self.refresh()
 
     def open_step(self):

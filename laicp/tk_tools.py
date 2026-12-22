@@ -8,19 +8,20 @@ from tkinter import filedialog, messagebox, ttk
 
 from launcher import sci
 from launcher.fast_start import sci_root
-from . import components, extensions, plugin_catalogue, plugin_install, sci_package, shell_plugins
+from . import components, extensions, plugin_catalogue, plugin_install, plugin_repositories as repos
+from . import plugin_ui, qt_plugin, sci_package, shell_plugins
 from .tk_updates import check_updates
 
-_QT = "shell-qt"
+_QT = qt_plugin.ID
 
 
-def show_plugins(root, lang):
+def show_plugins(root, lang, author_context=None):
     existing = getattr(root, "_plugin_center", None)
     if existing is not None and existing.winfo_exists():
         existing.lift()
         existing.focus_set()
         return existing
-    root._plugin_center = PluginCenter(root, lang)
+    root._plugin_center = PluginCenter(root, lang, author_context)
     return root._plugin_center
 
 
@@ -32,9 +33,10 @@ def _setup_qt():
 
 
 class PluginCenter(tk.Toplevel):
-    def __init__(self, parent, lang):
+    def __init__(self, parent, lang, author_context=None):
         super().__init__(parent)
         self.lang = lang
+        self.author_context = author_context
         self.manager = extensions.controller()
         self.offers = {}
         self.rows = {}
@@ -53,12 +55,18 @@ class PluginCenter(tk.Toplevel):
         self.check_button.pack(side="right")
         self.add = ttk.Button(top, text=t("Установить из файла…", "Install from file…"), command=self.local)
         self.add.pack(side="right", padx=8)
+        self.repositories = ttk.Button(top, text=t("Репозитории…", "Repositories…"), command=self.edit_repositories)
+        self.repositories.pack(side="right")
+        self.generation = 0
         bottom = ttk.Frame(self, padding=(14, 10))
         bottom.pack(side="bottom", fill="x")
         self.status = tk.StringVar(self)
         self.progress = ttk.Progressbar(bottom, mode="indeterminate", length=90)
         self.dismiss = ttk.Button(bottom, text=t("Закрыть", "Close"), command=self.close)
         self.dismiss.pack(side="right")
+        from .plugin_authoring import TITLE
+        self.author = ttk.Button(bottom, text=t(*TITLE) + "…", command=self.open_author)
+        self.author.pack(side="left", padx=(0, 8))
         ttk.Label(bottom, textvariable=self.status, wraplength=480).pack(side="left", fill="x", expand=True)
         ttk.Label(self, text=t("Выбор оболочки — в настройках. Изменения вступят в силу при следующем запуске.",
                               "Choose a shell in Settings. Changes take effect on the next launch."),
@@ -82,11 +90,14 @@ class PluginCenter(tk.Toplevel):
         canvas.bind("<Configure>", size)
         self.bind("<MouseWheel>", lambda e: canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
         self.refresh()
-        if components.INSTALLED:
-            self.after(350, self.check)
+        self.after(350, self.check)
 
     def text(self, ru, en):
         return ru if self.lang == "ru" else en
+
+    def open_author(self):
+        from .tk_plugin_author import show
+        return show(self.master, self.lang, self.author_context)
 
     def close(self):
         if not self.busy:
@@ -116,6 +127,9 @@ class PluginCenter(tk.Toplevel):
             body.grid(row=row, column=0, sticky="nsew")
             tk.Label(body, text=title, fg="#221632", bg=bg, padx=12, pady=7, anchor="w", wraplength=300,
                      justify="left").pack(fill="x")
+            source = offer.repository if offer else repos.external_repository(key)
+            if source:
+                tk.Label(body, text=source, fg="#665581", bg=bg, padx=12, anchor="w").pack(fill="x")
             if key == _QT:
                 tk.Label(body, text=t("Калибровка и полный анализ", "Calibration and full analysis"),
                          fg="#665581", bg=bg, padx=12, pady=1, anchor="w").pack(fill="x")
@@ -143,27 +157,111 @@ class PluginCenter(tk.Toplevel):
                                     command=lambda k=key: messagebox.showerror(k, self.manager.errors[k], parent=self))
             elif offer and (not current or version == offer.current):
                 caption = t("Обновить", "Update") if current else t("Установить", "Install")
-                if not self.installed_for(offer):
-                    caption = t("Скачать", "Download")
                 action = ttk.Button(last, text=caption, command=lambda o=offer: self.download(o))
             elif key == _QT and current and not self.manager.center.allowed(key, "ui.shell"):
                 action = ttk.Button(last, text=t("Включить", "Enable"),
                                     command=lambda: self.permissions(_QT, activating=True))
             if action is not None:
                 action.pack(expand=True)
+            self.package_menu(last, key)
             self.rows[key] = toggle, rights, action
 
-    def installed_for(self, offer):
-        return components.INSTALLED or offer.scientific
+    def package_menu(self, parent, key):
+        state = plugin_ui.package_actions(self.manager, key)
+        if not state:
+            return
+        control = ttk.Menubutton(parent, text=self.text("Пакет…", "Package…"))
+        menu = tk.Menu(control, tearoff=False)
+        for code, label in plugin_ui.ACTIONS.items():
+            if code == "reset" and not state.get(code):
+                continue
+            menu.add_command(label=self.text(*label), state="normal" if state.get(code) else "disabled",
+                             command=lambda op=code: self.package_action(op, key))
+        control.configure(menu=menu)
+        control.pack(pady=(3, 0))
+
+    def package_action(self, action, key):
+        if self.busy:
+            return
+        t = self.text
+        try:
+            if action == "diagnostics":
+                message = plugin_ui.diagnostics(self.manager, key)
+                messagebox.showinfo(key, message or t("Зарегистрированных ошибок нет.", "No errors recorded."), parent=self)
+                return
+            if action == "export":
+                from .file_io import write_file
+                name, data = plugin_ui.export_package(self.manager, key)
+                path = filedialog.asksaveasfilename(parent=self, initialfile=name, defaultextension=Path(name).suffix)
+                if path:
+                    write_file(path, data)
+                    self.status.set(t("Сохранено", "Saved") + " · " + path)
+                return
+            prompts = {
+                "remove": t("Удалить установленные версии плагина?", "Remove the installed plugin versions?"),
+                "reset": t("Вернуть исходную версию интерфейса Qt?", "Restore the original Qt desktop?"),
+                "rollback": t("Вернуться к предыдущей версии?", "Roll back to the previous version?"),
+            }
+            if action in prompts and messagebox.askyesno(key, prompts[action], parent=self):
+                def finish(_):
+                    if action == "remove" and shell_plugins.preference() == key:
+                        shell_plugins.select("tk")
+                    self.refresh()
+                    details = self.manager.host.details.get(key, {})
+                    restart = key == _QT or "shell" in details or "layout" in details or action == "remove"
+                    self.status.set(t("Изменения применены. Перезапустите Ablate.", "Changes saved. Restart Ablate.")
+                                    if restart else t("Версия плагина восстановлена.", "Plugin version restored."))
+                self.worker(lambda: extensions.controller().change(key, action), finish,
+                            t("Изменение пакета…", "Changing package…"))
+        except (ValueError, KeyError, OSError) as exc:
+            self.status.set(str(exc))
+
+    def edit_repositories(self):
+        if self.busy or self.review is not None:
+            return
+        t = self.text
+        dialog = tk.Toplevel(self)
+        dialog.title(t("Репозитории плагинов", "Plugin repositories"))
+        dialog.transient(self)
+        ttk.Label(dialog, text=t("Официальный каталог подключён всегда.", "The official catalog is always connected.")
+                  + "  ABKuznetsov/Ablate\n" +
+                  t("До восьми ссылок, по одной на строку. Чтобы отключить источник, удалите строку.",
+                    "Enter up to eight URLs, one per line. Delete a line to disconnect a repository.") +
+                  "\nhttps://github.com/owner/repo", padding=12, wraplength=510).pack(anchor="w")
+        editor = tk.Text(dialog, width=65, height=9, wrap="none")
+        editor.pack(fill="both", expand=True, padx=12)
+        try:
+            editor.insert("1.0", repos.source_text())
+        except (OSError, ValueError) as exc:
+            self.status.set(str(exc))
+        def save():
+            try:
+                repos.save_sources(editor.get("1.0", "end-1c"))
+            except (OSError, ValueError) as exc:
+                messagebox.showerror(dialog.title(), str(exc), parent=dialog)
+                return
+            dialog.destroy()
+            self.generation += 1
+            self.offers.clear()
+            self.refresh()
+            self.check_button.configure(state="normal")
+            self.check()
+        ttk.Button(dialog, text=t("Сохранить", "Save"), command=save).pack(side="right", padx=12, pady=12)
+        ttk.Button(dialog, text=t("Отмена", "Cancel"), command=dialog.destroy).pack(side="right")
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+        dialog.grab_set()
+        editor.focus_set()
 
     def worker(self, fn, finished, text, *, checking=False):
         if self.busy:
             return
+        generation = self.generation
         self.busy = not checking
         self.status.set(text)
         self.check_button.configure(state="disabled")
         if not checking:
             self.add.configure(state="disabled")
+            self.repositories.configure(state="disabled")
             self.dismiss.configure(state="disabled")
             self.progress.pack(side="right", padx=8)
             self.progress.start(12)
@@ -174,6 +272,8 @@ class PluginCenter(tk.Toplevel):
             except Exception as exc:
                 queue.put((False, str(exc)))
         def poll():
+            if checking and self.generation != generation:
+                return
             try:
                 ok, value = queue.get_nowait()
             except Empty:
@@ -186,7 +286,7 @@ class PluginCenter(tk.Toplevel):
             self.busy = False
             self.progress.stop()
             self.progress.pack_forget()
-            for control in (self.add, self.dismiss, self.check_button):
+            for control in (self.add, self.repositories, self.dismiss, self.check_button):
                 control.configure(state="normal")
             if not ok:
                 self.status.set(value)
@@ -200,15 +300,21 @@ class PluginCenter(tk.Toplevel):
         Thread(target=job, daemon=checking, name="AblatePluginOperation").start()
         self.after(60, poll)
 
+    def display_offers(self, offers):
+        self.offers = {o.asset.id: o for o in plugin_catalogue.pending(offers)}
+        self.refresh()
+
     def check(self):
         if self.busy or self.check_button.instate(["disabled"]):
             return
         def display(found):
-            self.offers = {o.asset.id: o for o in plugin_catalogue.pending(found)}
-            self.refresh()
-            self.status.set(self.text("Доступно пакетов", "Packages available") + f" · {len(self.offers)}"
-                            if self.offers else self.text("Новых версий нет.", "No updates available."))
-        self.worker(plugin_catalogue.discover, display, self.text("Проверка…", "Checking…"), checking=True)
+            self.display_offers(found.offers)
+            if found.errors:
+                self.status.set(" · ".join(found.errors))
+            else:
+                self.status.set(self.text("Доступно пакетов", "Packages available") + f" · {len(self.offers)}"
+                                if self.offers else self.text("Новых версий нет.", "No updates available."))
+        self.worker(plugin_catalogue.scan, display, self.text("Проверка…", "Checking…"), checking=True)
 
     def toggle(self, key, variable):
         requested = variable.get()
@@ -230,6 +336,8 @@ class PluginCenter(tk.Toplevel):
                 if not active and shell_plugins.preference() == key:
                     shell_plugins.select("tk")
                 self.status.set(t("Изменения применены.", "Changes saved."))
+                if "layout" in self.manager.host.details.get(key, {}):
+                    self.status.set(t("Перезапустите Ablate для смены макета.", "Restart Ablate to apply the layout."))
                 if active and "ui.shell" in grants:
                     self.status.set(t("Выберите оболочку в настройках и перезапустите Ablate.",
                                       "Choose the shell in Settings and restart Ablate."))
@@ -318,6 +426,11 @@ class PluginCenter(tk.Toplevel):
         if previous is None:
             self.status.set(self.text("Плагин установлен.", "Plugin installed."))
             self.permissions(key, first=True)
+        elif "layout" in self.manager.host.details.get(key, {}):
+            self.status.set(self.text("Перезапустите Ablate для смены макета.", "Restart Ablate to apply the layout."))
+        elif key == _QT:
+            self.status.set(self.text("Перезапустите Ablate для смены версии интерфейса Qt.",
+                                      "Restart Ablate to switch to the selected Qt desktop."))
         else:
             added = set(self.manager.center.inventory()[key]["features"]) - set(previous["features"])
             self.status.set(self.text("Новые права выключены. Проверьте разрешения.", "New permissions are off. Review them.")
@@ -378,5 +491,5 @@ class PluginCenter(tk.Toplevel):
             else:
                 self.status.set(str(data))
         cache = sci_root() / "updates" / "ablate"
-        self.worker(lambda: plugin_install._fetch(offer, self.installed_for(offer), cache),
+        self.worker(lambda: plugin_install._fetch(offer, cache),
                     done, self.text("Загрузка…", "Downloading…"))

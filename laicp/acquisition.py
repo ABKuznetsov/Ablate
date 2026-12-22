@@ -4,7 +4,7 @@ import math
 from pathlib import Path
 import re
 
-from scientific_display.workload import shared_host
+from laicp.workload import shared_host
 
 
 class Recording:

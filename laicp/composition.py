@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from . import ui_schema
+from . import ui_review
 from .ui_chart import CHART
 from .ui_intervals import INTERVALS
 from .ui_processing import PROCESSING
@@ -19,7 +20,7 @@ _COMMANDS = ("open", "save", "import", "undo", "redo", "processing", "calibratio
              "standards_read", "standard_copy", "standard_match", "analytics")
 
 
-def _host() -> Application:
+def _host(command_ids) -> Application:
     app = Application()
     selection = SchemaRef("ablate.selection", 1)
     app.schemas.register(SchemaDescriptor(selection, "Selected analysis index", "json"))
@@ -33,7 +34,7 @@ def _host() -> Application:
         return desc
 
     # Toolbar events are requests. Only an interpreter can dispatch them.
-    ids = dict.fromkeys((*_COMMANDS, *ui_schema.COMMAND_IDS))
+    ids = dict.fromkeys((*_COMMANDS, *command_ids))
     commands = component("commands", events=tuple(ComponentPort(k, "event") for k in ids))
     selected = (ComponentPort("selection", "state", selection),)
     tree = component("tree", outputs=selected)
@@ -47,27 +48,32 @@ def _host() -> Application:
     return app
 
 
-def _document():
+def _document(defaults):
     def node(key, kind, **fields):
         return dict(instance_id=key, type_id=kind, version=1, **fields)
 
     def view(key, kind):
         return node(key, kind, bindings={"selection": {"instance": "project", "port": "selection"}})
 
+    sizes = list(defaults.get("sizes", [210, 900, 292]))
+    panels = [
+        node("project", "tree"),
+        node("analysis", "split_vertical", properties={"sizes": [530, 250]}, children=[
+            view("chart", "plot"),
+            view("results", "table"),
+        ]),
+        view("parameters", "form"),
+    ]
+    if defaults.get("sidebar") == "right":
+        panels.reverse()
+        sizes.reverse()
     return {"format": 1, "root": node("workbench", "column", children=[
         node("toolbar", "commands"),
-        node("workspace", "split_horizontal", properties={"sizes": [210, 900, 292]}, children=[
-            node("project", "tree"),
-            node("analysis", "split_vertical", properties={"sizes": [530, 250]}, children=[
-                view("chart", "plot"),
-                view("results", "table"),
-            ]),
-            view("parameters", "form"),
-        ]),
+        node("workspace", "split_horizontal", properties={"sizes": sizes}, children=panels),
     ])}
 
 
-def _describe(node):
+def _describe(node, ui):
     """Project the validated, immutable SDK node into portable JSON values."""
     spec = {"id": node.instance_id, "type": node.descriptor.type_id}
     for key, value in node.properties:
@@ -75,7 +81,10 @@ def _describe(node):
     if node.descriptor.events:
         spec["commands"] = [port.name for port in node.descriptor.events]
     if spec["type"] == "commands":
-        spec["ui"] = ui_schema.definition()
+        spec["ui"] = ui
+    elif spec["type"] == "tree":
+        spec["navigation"] = ui_review.navigation()
+        spec["navigation"]["group"] = ui["defaults"].get("group", "kind")
     elif spec["type"] == "plot":
         spec["controls"] = deepcopy(CHART)
     elif spec["type"] == "form":
@@ -85,12 +94,13 @@ def _describe(node):
     if node.bindings:
         spec["bindings"] = {b.name: {"instance": b.instance, "port": b.port} for b in node.bindings}
     if node.children:
-        spec["children"] = [_describe(child) for child in node.children]
+        spec["children"] = [_describe(child, ui) for child in node.children]
     return spec
 
 
 def layout_plan() -> dict:
     """Return a fresh checked tree. Clients own rendering and event handling."""
-    with _host() as app:
-        plan = app.composition.validate(_document())
-        return _describe(plan.root)
+    ui = ui_schema.definition()
+    with _host((*ui["actions"], *ui["commands"])) as app:
+        plan = app.composition.validate(_document(ui["defaults"]))
+        return _describe(plan.root, ui)

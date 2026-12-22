@@ -32,11 +32,19 @@ def from_ratio(ratio, k):
 
 def estimates(a, i, c, budget):
     """Expose the actual terms of each assigned pair, including unusable ones."""
-    from . import calibration as cal
+    from dataclasses import asdict
+    from . import calibration as cal, downhole
     for j, ic, k, reason in cal.coefficients(a, i, c):
-        r, n = a.paired_rates(i, c, ic)
-        ratio, count = a.reduced_pair(i, c, ic)
-        ref_ratio, ref_count = a.reduced_pair(j, c, ic)
+        model = None
+        if downhole.applies(a, i):
+            model, _ = downhole.select(a, i, j, c, ic)
+        if model:
+            (ratio, count), (r, n) = downhole.reduce(a, i, c, ic, model)
+            (ref_ratio, ref_count), reference_rates = downhole.reduce(a, j, c, ic, model)
+        else:
+            (ratio, count), (r, n) = a.calibration_ratio(i, c, ic, j)
+            ref_ratio, ref_count = a.reduced_pair(j, c, ic)
+            reference_rates = a.paired_rates(j, c, ic)
         pointwise = a.reduction != reduction.DEFAULT
         if not reason:
             if pointwise:
@@ -47,19 +55,19 @@ def estimates(a, i, c, budget):
             elif r is None:
                 reason = "В пробе меньше двух общих отсчётов аналита и ВС."
         ppm = from_ratio(ratio, k)
-        sensitivity = n/k if not pointwise and k and n and n > 0 else None
+        sensitivity = n/k if not pointwise and not model and k and n and n > 0 else None
         if sensitivity is not None and not isfinite(sensitivity):
             sensitivity = None
         if not reason and ppm is None:
             reason = ("Чистый сигнал ВС в образце ≤ 0." if not pointwise and n <= 0 else
                       "Чистый сигнал аналита в образце ≤ 0." if not pointwise and r <= 0 else
                       "Концентрация вне численного диапазона.")
-        terms = [r, n, *a.paired_rates(j, c, ic),
+        terms = [r, n, *reference_rates,
                  cal.internal_value(a, i, ic), a.references[j].get(c), a.references[j].get(ic)]
         uncertainty = budget.pair(j, c, ic, ppm) if ppm is not None else None
         yield dict(j=j, ic=ic, ppm=ppm, factor=k, S=sensitivity, status=reason or "Учтено",
                    terms=terms, budget=uncertainty, ratio=ratio, ref_ratio=ref_ratio,
-                   ratio_count=count, ref_ratio_count=ref_count)
+                   ratio_count=count, ref_ratio_count=ref_count, downhole=asdict(model) if model else None)
 
 
 def sheets(a, i, meta):

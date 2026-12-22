@@ -1,4 +1,5 @@
 """Release selection and parallel catalogue checks shared by Tk and Qt."""
+from dataclasses import dataclass
 import re
 from threading import Thread
 
@@ -17,6 +18,15 @@ def shell_version():
     return max(selected, components.RUNNING.get("shell") or selected, key=version_key)
 
 
+@dataclass(frozen=True)
+class PluginUpdates:
+    offers: tuple
+
+    @property
+    def summary(self):
+        return "\n".join(f"{o.title}  ·  {o.current} → {o.asset.version}  ·  {o.repository}" for o in self.offers)
+
+
 def lookup(source, active=None, *, current_shell=None):
     """Fetch one offer. The optional predicate allows cancellation before fetching notes."""
     notes = ""
@@ -27,6 +37,13 @@ def lookup(source, active=None, *, current_shell=None):
             current = current_shell or shell_version()
             if version_key(release.version) <= max(version_key(current), version_key(components.APP["version"])):
                 release = None
+    elif source == "plugins":
+        from .plugin_catalogue import scan
+        result = scan()
+        installed = tuple(o for o in result.offers if o.current)
+        if result.errors and not installed:
+            raise ValueError(result.errors[0])
+        release = PluginUpdates(installed) if installed else None
     elif source == "shell":
         release = component_updates.check_layer("shell", current_shell or shell_version())
     elif source == "core":
@@ -57,7 +74,7 @@ def start(sources, results, active=None, *, fetch=lookup, current=shell_version)
         try:
             version = current()  # Verify local wheels only once for both catalogues.
         except Exception:
-            for source in sources - {"core"}:
+            for source in sources & {"app", "shell"}:
                 results.put((source, None, "", False))
             return
         if active is not None and not active():
@@ -69,12 +86,14 @@ def start(sources, results, active=None, *, fetch=lookup, current=shell_version)
 
     if "core" in sources:
         Thread(target=check, args=("core",), name="ablate-update-core", daemon=True).start()
-    if sources - {"core"}:
+    if "plugins" in sources:
+        Thread(target=check, args=("plugins",), name="ablate-update-plugins", daemon=True).start()
+    if sources & {"app", "shell"}:
         Thread(target=program, name="ablate-update-shell", daemon=True).start()
 
 
 def sources(os_name, platform):
-    keys = {"shell", "core"}
+    keys = {"shell", "core", "plugins"}
     if os_name == "nt" and platform == "win32" and callable(getattr(component_updates, "check_app", None)):
         keys.add("app")
     return keys

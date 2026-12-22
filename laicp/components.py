@@ -13,7 +13,7 @@ from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED, ZIP_STORED
 import zlib
 
 from .core_loader import Pin, ROOT, VENDOR, read_pins, select, version_key
-from .core_updates import _verify_record
+from .wheel_record import verify_record as _verify_record
 
 PLUGIN_ID = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 INSTALLED = (ROOT / "launcher/programdata.flag").is_file()
@@ -116,7 +116,7 @@ def _inspect(key, path, digest):
     body = _verified_bytes(key, pin, path)
     info = f"{name}-{version}.dist-info/"
     validated, required_plugins = None, {}
-    required = ({"app.py", "laicp/window.py", "laicp/shell.py", "laicp/update_dialog.py",
+    required = ({"app.py", "laicp/shell.py",
                  "laicp/public.py", "laicp/session.py", "laicp/series.py", "laicp/adapter.py",
                  "laicp/plugin_api.py", "laicp/recipes.py"} if key == "shell" else {name + ".json"})
     try:
@@ -127,12 +127,22 @@ def _inspect(key, path, digest):
                         or e.compress_type not in (ZIP_STORED, ZIP_DEFLATED) for e in members.values()) or
                     sum(e.file_size for e in members.values()) > 32 * 1024**2 or not required <= members.keys()):
                 raise ValueError("Неполный или слишком большой пакет.")
+            if key == "shell":
+                # Older published shells still include their Qt UI. A split shell
+                # carries only the desktop loader and the shared application modules.
+                split = {"laicp/qt_plugin.py", "laicp/plugin_host/__init__.py", "laicp/plugin_host/controller.py",
+                         "laicp/display/__init__.py", "laicp/display/series.py", "laicp/display/axis.py",
+                         "laicp/display/web/svg.py", "laicp/display/web/view.py", "laicp/workload.py"}
+                legacy = {"laicp/window.py", "laicp/update_dialog.py"}
+                if not (split <= members.keys() or legacy <= members.keys()):
+                    raise ValueError("Не хватает модулей оболочки Ablate.")
             for entry in members:
                 if entry in (info + "METADATA", info + "WHEEL", info + "RECORD"):
                     continue
                 if key != "shell" and entry == name + ".json":
                     continue
-                if key == "shell" and entry == "app.py":
+                if key == "shell" and (entry == "app.py" or re.fullmatch(
+                        r"laicp/(?:display(?:/web)?|plugin_host)/(?:__init__|[a-z][a-z0-9_]*)\.py", entry)):
                     continue
                 if (key != "shell" or not re.fullmatch(r"laicp/[a-z][a-z0-9_]*\.py", entry)
                         or entry[6:-3] in {"core_loader", "core_manager", "core_updates", "core_probe",
@@ -168,6 +178,7 @@ def _inspect(key, path, digest):
             else:
                 expected["X-Ablate-Plugin-API"] = "1"
                 expected["X-Ablate-Operation"] = ("shell" if "shell" in validated else
+                                                  "layout" if "layout" in validated else
                                                   "guide" if "guide" in validated else
                                                   "periodic" if "periodic" in validated else
                                                   "language" if "language" in validated else ",".join(validated["methods"]))

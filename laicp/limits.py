@@ -51,7 +51,7 @@ def _estimate(a, i, channel, result):
         return None, "Без калибровки"
     estimates = []
     for pair in pairs:
-        ratio = a.reduced_ratio(i, channel, pair["internal"])
+        (ratio, _), _ = a.calibration_ratio(i, channel, pair["internal"], pair["reference"])
         if ratio is not None and ratio <= 0:
             value = ratio * pair["factor"]
             if isfinite(value):

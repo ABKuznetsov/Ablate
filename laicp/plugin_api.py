@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 import laicp
-from . import components
+from . import components, plugin_storage
 from .public import encode
 from .recipes import MAX_REQUEST_BYTES
 
@@ -70,7 +70,7 @@ def _calculate(key, version, digest, recipe, method, values, timeout):
 
 
 def _selected(key, expected):
-    pin = components.state(key).selected
+    pin = plugin_storage.state(key).selected
     if pin != expected:
         raise ValueError("Сменилась версия плагина. Проверьте разрешения.")
     return pin
@@ -79,7 +79,7 @@ def _selected(key, expected):
 def stage(key, method, values, timeout, expected):
     """Run one authorized stage on an already limited, single-channel CPS list."""
     pin = _selected(key, expected)
-    path = components.folder(key) / components.filename(key, pin.version)
+    path = plugin_storage.verified_path(key, pin)
     recipe = components.recipe(key, path, pin.sha256)
     return _calculate(key, pin.version, pin.sha256, recipe, method, values, timeout)
 
@@ -121,8 +121,8 @@ def evaluate(path, digest, payload, timeout=30):
 
 
 def compare(key, payload, baseline, timeout=30, expected=None):
-    pin = components.state(key).selected if expected is None else _selected(key, expected)
-    path = components.folder(key) / components.filename(key, pin.version)
+    pin = plugin_storage.state(key).selected if expected is None else _selected(key, expected)
+    path = plugin_storage.verified_path(key, pin)
     result, checkpoint = evaluate(path, pin.sha256, payload, timeout)
     bg = json.loads(result)["background_cps"]
     data = json.loads(payload)

@@ -1,7 +1,36 @@
 """Explicit Auto on full-resolution LA-ICP-MS scans. No graphics dependencies."""
 from bisect import bisect_left, bisect_right
-from math import log1p
+from math import inf, log1p, nextafter
 from statistics import median
+from sys import float_info
+
+
+NO_MARGINS = ((0.0, 0.0), (0.0, 0.0))
+
+
+def validate_margins(margins):
+    if (type(margins) not in (list, tuple) or len(margins) != 2
+            or any(type(pair) not in (list, tuple) or len(pair) != 2
+                   or any(type(value) not in (int, float) or not 0 <= value <= float_info.max for value in pair)
+                   for pair in margins)):
+        raise ValueError("Укажите четыре неотрицательных отступа в секундах.")
+    return tuple(tuple(float(value) for value in pair) for pair in margins)
+
+
+def apply_margins(time, windows, margins):
+    """Trim inward on the acquisition grid, retaining at least two readings per window."""
+    if windows is None or margins == NO_MARGINS:
+        return windows
+    result = []
+    for (start, end), (leading, trailing) in zip(windows, margins, strict=True):
+        left = nextafter(time[start] + leading, -inf)
+        right = nextafter(time[end] - trailing, inf)
+        first = bisect_left(time, left, start, end + 1)
+        last = bisect_right(time, right, start, end + 1) - 1
+        if first >= last:
+            return None
+        result.append([first, last])
+    return result
 
 
 def _channels(trace, k, width):

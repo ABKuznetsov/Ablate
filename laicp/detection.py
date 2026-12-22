@@ -56,6 +56,9 @@ def _restriction(a, i, role, j, ic, c):
         return _NO_SUBTRACTION
     if role == "reference":
         return "Для эталона состав задаётся отдельно. Расчёт ppm доступен для образца."
+    from .downhole import applies
+    if applies(a, i):
+        return "Для Downhole используйте пределы, подтверждённые лабораторной методикой."
     if a.reduction != reduction.DEFAULT:
         return "Порог и повторяемость в ppm доступны только для отношения средних."
     if j is None or not ic:
@@ -65,7 +68,7 @@ def _restriction(a, i, role, j, ic, c):
     if any(active_stages(a.items[k], channel) for k in (i, j) for channel in (c, ic)):
         return "Для оценки в ppm нужны исходные окна без обработки плагинами."
     # A regional background model may still have four explicit local means for this pair.
-    if (enabled(dict(a.settings.get("drift", {}), background="local"))
+    if (enabled(dict(a.settings.get("drift", {}), background="local", downhole=False))
             or any(a.items[k].get("despike") or not local_mean(a, k, channel)
                    for k in (i, j) for channel in (c, ic))):
         return "Для оценки в ppm нужны локальные средние без фильтра и поправок в образце и эталоне."

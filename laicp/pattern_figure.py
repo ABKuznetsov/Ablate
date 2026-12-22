@@ -6,7 +6,8 @@ from xml.sax.saxutils import escape
 
 from .element_patterns import labels, y_title
 from .pattern_style import bounds
-from .figure import _label, _measure, _wrap, _linear, _tick
+from .figure import _label, _measure, _wrap, _linear
+from .display.axis import number
 
 INK = "#141414"
 
@@ -28,6 +29,10 @@ class Figure:
     fit_note: str = ""
     font: str = "Arial"
     outside: int = 0
+    worksheet: dict | None = None
+
+    def origin(self):
+        return dict(sheets=[self.worksheet], svg=self.svg())
 
     def project(self, w, h, pad=12):
         k = max(.01, min((w-2*pad)/self.width, (h-2*pad)/self.height))
@@ -51,8 +56,8 @@ class Figure:
         v = min(1., max(0., ((y-dy)/k-grab[1]-top-1)/max(1., height-h-2)))
         return (u, v), (dx+k*(left+1+u*(width-w-2)), dy+k*(top+1+v*(height-h-2)), k*w, k*h)
 
-    def text(self, x, y, label, size=10, anchor="middle", vertical=False):
-        self.parts.append(("text", (x, y), INK, size, (label, anchor, vertical)))
+    def text(self, x, y, label, size=10, anchor="middle", vertical=False, *, color=INK):
+        self.parts.append(("text", (x, y), color, size, (label, anchor, vertical)))
 
     def path(self, points, color=INK, size=.8, fill="", kind="path"):
         self.parts.append((kind, tuple(points), color, size, fill))
@@ -117,7 +122,7 @@ class Figure:
         return "    ·    ".join(details)
 
 
-def _scale(lo, hi, log, limits, count, t):
+def _scale(lo, hi, log, limits, count, t, notation):
     minimum, maximum = limits
     if log:
         low = math.floor(math.log10(lo)-.08) if minimum is None else math.log10(minimum)
@@ -137,7 +142,8 @@ def _scale(lo, hi, log, limits, count, t):
     else:
         ticks = _linear(low, high, count)
         minor = [(x+y)/2 for x, y in zip(ticks,ticks[1:])]
-    major = [(v, _tick(10.**v if log else v)) for v in ticks if low <= v <= high]
+    major = [(v, number(10.**v if log else v, notation, scientific=log and v == round(v)))
+             for v in ticks if low <= v <= high]
     return low, high, major, minor
 
 
@@ -176,7 +182,7 @@ def _draw_series(f, xs, pts, line, style, lo, hi):
             f.parts.append(("circle", (x,y(v)), line.color, max(1., style.stroke), ""))
 
 
-def draw(spec, keys, values, csv, demo):
+def draw(spec, keys, values, csv, demo, *, errors=(), rsd=()):
     from .element_patterns import SHAPES
     def t(ru, en):
         return ru if spec.lang == "ru" else en
@@ -185,7 +191,7 @@ def draw(spec, keys, values, csv, demo):
     if st.connect == "none" and not st.marker:
         raise ValueError(t("Укажите размер маркеров больше нуля или включите линию.",
                            "Use a positive marker size or enable lines."))
-    names = labels(keys, spec.isotopes)
+    names = labels(keys, spec.isotopes, st.x_format)
     masked, missing, lines = 0, 0, []
     for line, vals in zip(spec.lines, values, strict=True):
         if not re.fullmatch(r"#[0-9a-fA-F]{6}", line.color) or not 0 <= line.shape < len(SHAPES):
@@ -202,15 +208,23 @@ def draw(spec, keys, values, csv, demo):
         raise ValueError(t("Нет значений. Проверьте каналы, нормирование и привязки.",
                            "No values. Check the channels, denominator and assignments."))
     actual = [v for vals in values for v in vals if v is not None and (not spec.log or v > 0)]
+    if st.error_bars:
+        for vals, spread in zip(values, errors, strict=True):
+            for v, u in zip(vals, spread, strict=True):
+                if v is not None and u is not None and (not spec.log or v > 0):
+                    actual.extend(w for w in (v-u, v+u) if math.isfinite(w) and (not spec.log or w > 0))
     # SVG user units are physical points for every print preset, irrespective of channel count.
     pw, ph = spec.width*72/25.4, st.height*72/25.4
-    f = Figure(pw, ph, spec.width, csv, len(actual), missing, masked, len(spec.lines)-len(lines), font=st.font)
+    f = Figure(pw, ph, spec.width, csv, sum(v is not None for _, pts in lines for v in pts),
+               missing, masked, len(spec.lines)-len(lines), font=st.font)
     size, axis = st.size, st.axis_size
     # Figure language affects generated artwork only. UI warnings, input text,
     # specimen names and exported numeric data keep their original meaning.
     lang = st.language if st.language in ("ru", "en") else spec.lang
     ru = lang == "ru"
     xtext = _label(st.x_label)
+    if not xtext and st.x_format == "mass":
+        xtext = "Массовое число" if ru else "Mass number"
     ytext = _label(st.y_label)
     if not ytext:
         if spec.mode == "net":
@@ -225,7 +239,7 @@ def draw(spec, keys, values, csv, demo):
     titles = _wrap(_label((demo_mark if demo else "") + spec.title), pw-2*pad, st.heading)
     top = pad + len(titles)*st.heading*1.3
     count = max(3, min(10, int((ph-top-3*size)/(size*2.7))))
-    lo, hi, major, minor = _scale(min(actual), max(actual), spec.log, limits, count, t)
+    lo, hi, major, minor = _scale(min(actual), max(actual), spec.log, limits, count, t, st.y_notation)
     if ru:
         major = [(v, text.replace(".", ",")) for v, text in major]
     left = pad+axis*1.45+8+max((_measure(s,size) for _,s in major),default=size)
@@ -250,7 +264,7 @@ def draw(spec, keys, values, csv, demo):
     label_size = min(size, max(4., span/(1.18 if rotate else widest/size+.2)))
     if label_size < size-.1:
         notes.append(t(f"Подписи X уменьшены до {label_size:.1f} пт", f"X labels reduced to {label_size:.1f} pt"))
-    stride = max(1, math.ceil((label_size*(1.15 if rotate else widest/size+.15))/max(.01,span)))
+    stride = max(st.x_stride, math.ceil((label_size*(1.15 if rotate else widest/size+.15))/max(.01,span)))
     if stride > 1:
         notes.append(t(f"Шаг подписей X  {stride}", f"X label interval  {stride}"))
     bottom = pad+9+(widest*label_size/size if rotate else label_size*1.2)+(axis*1.45 if xtext else 0)
@@ -301,15 +315,50 @@ def draw(spec, keys, values, csv, demo):
         f.path([left-5,y,left,y],size=st.axis_width)
         f.text(left-8,y+size*.34,label,size,"end")
     for j,(x,label) in enumerate(zip(xs,names)):
-        f.path([x,end,x,end+5],size=st.axis_width)
         if j % stride:
+            f.path([x,end,x,end+2],size=.65*st.axis_width)
             continue
+        f.path([x,end,x,end+5],size=st.axis_width)
         if rotate:
             f.text(x+label_size*.35,end+9,label,label_size,"end",True)
         else:
             f.text(x,end+8+label_size*.9,label,label_size)
+    plotted = {line.index: points for line, points in lines}
+    if st.error_bars:
+        notes.append("±2u" if spec.mode == "ppm" else "±2SE")
+        for line, vals, spread in zip(spec.lines, values, errors, strict=True):
+            for x, v, u in zip(xs, vals, spread, strict=True):
+                if v is None or u is None or spec.log and v <= 0:
+                    continue
+                low, high = v-u, v+u
+                if spec.log:
+                    low, high = math.log10(low) if low > 0 else lo-1, math.log10(high)
+                if high < lo or low > hi:
+                    continue
+                f.path([x, ypos(max(lo, low)), x, ypos(min(hi, high))], line.color, .8)
+                for value in (low, high):
+                    if lo <= value <= hi:
+                        y = ypos(value)
+                        f.path([x-2.5, y, x+2.5, y], line.color, .8)
     for line,points in lines:
         _draw_series(f,xs,points,line,st,lo,hi)
+    if st.show_rsd:
+        notes.append("RSD, %")
+        caption_size = max(5., min(size*.7, span/4))
+        for line, deviations in zip(spec.lines, rsd, strict=True):
+            points = plotted.get(line.index)
+            if points is None:
+                continue
+            for x, v, deviation in zip(xs, points, deviations, strict=True):
+                if v is None or deviation is None or not lo <= v <= hi:
+                    continue
+                text = f"{deviation:.3g}%"
+                if ru:
+                    text = text.replace(".", ",")
+                y = ypos(v) - max(3., st.marker*.6)
+                if y < top + caption_size:
+                    y = min(end-1, ypos(v)+caption_size+st.marker*.5)
+                f.text(x, y, text, caption_size, color=line.color)
     if placement != "none":
         x = left+width+7 if placement == "outside" else left+6 if placement == "bottom" else left+width-box_w-6
         y = top if placement == "outside" else end-box_h-6 if placement == "bottom" else top+6

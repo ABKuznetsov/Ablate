@@ -169,14 +169,15 @@ class _Notice:
             if answer:
                 release, _ = answer
                 available[key] = release
-                stamps[_stamp(key)] = f"{int(time())}|{release.version if release else ''}"
+                stamps[_stamp(key)] = f"{int(time())}|{getattr(release, 'version', '')}"
         if components.INSTALLED and stamps:
             try:
                 _save(stamps)
             except OSError:
                 pass  # A read-only profile must not prevent a manual update.
         shell, app = update_sources.preferred(available.get("shell"), available.get("app"), self.recent)
-        for key, release in (("shell", shell), ("core", available.get("core")), ("app", app)):
+        for key, release in (("shell", shell), ("core", available.get("core")),
+                             ("plugins", available.get("plugins")), ("app", app)):
             if release:
                 self.offers.append((key, release, self.answers[key][1] if key == "core" else release.summary))
         if automatic:
@@ -196,6 +197,7 @@ class _Notice:
 
     def name(self, key):
         return {"app": self.text("Установщик Ablate", "Ablate installer"), "core": "Scientific Core",
+                "plugins": self.text("Обновления плагинов", "Plugin updates"),
                 "shell": self.text("Оболочка Ablate", "Ablate shell")}[key]
 
     def advance(self):
@@ -206,7 +208,7 @@ class _Notice:
         self.offer = key, release, notes = self.offers.pop(0)
         t = self.text
         version = CORE_VERSION if key == "core" else components.RUNNING.get(key) or components.APP["version"]
-        self.title.configure(text=f"{self.name(key)}    {version}  →  {release.version}")
+        self.title.configure(text=self.name(key) if key == "plugins" else f"{self.name(key)}    {version}  →  {release.version}")
         self.notes.pack(fill="both", expand=True, before=self.status, pady=(10, 0))
         self.notes.configure(state="normal")
         self.notes.delete("1.0", "end")
@@ -215,7 +217,11 @@ class _Notice:
         self.notes.configure(state="disabled")
         self.later.configure(text=t("Позже", "Later"))
         self.install.pack_forget()
-        if key == "app" or components.INSTALLED:
+        if key == "plugins":
+            self.install.configure(text=t("Центр плагинов…", "Plugin Center…"))
+            self.install.pack(side="right", before=self.later)
+            self.status.configure(text=t("Выберите обновления в центре плагинов.", "Choose updates in Plugin Center."))
+        elif key == "app" or components.INSTALLED:
             self.install.configure(text=t("Открыть GitHub", "Open GitHub") if key == "app"
                                    else t("Установить", "Install"))
             self.install.pack(side="right", before=self.later)
@@ -231,6 +237,13 @@ class _Notice:
         if self.installing or not self.offer:
             return
         key, release, _ = self.offer
+        if key == "plugins":
+            from .tk_tools import show_plugins
+            center = show_plugins(self.root, self.lang)
+            if not center.busy:
+                center.display_offers(release.offers)
+            self.advance()
+            return
         if key == "app":
             # Never start an executable or close an unsaved project from the updater.
             if webbrowser.open(_RELEASES):

@@ -4,7 +4,7 @@ import json
 from time import sleep
 
 from launcher.fast_start import sci_root
-from scientific_display.workload import sample
+from laicp.workload import sample
 
 MIN_BYTES = 16 << 20
 

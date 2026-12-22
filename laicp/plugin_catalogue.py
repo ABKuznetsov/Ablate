@@ -1,15 +1,15 @@
 """Read the application release catalogue without activating plugins or touching policy."""
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 import hashlib
 import os
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from urllib.error import HTTPError
 
-from launcher.fast_start import sci_root
-
-from . import component_updates as updates, components, sci_package, sci_store
+from . import component_updates as updates, components, plugin_repositories as repos, plugin_storage, qt_plugin, sci_package, sci_store
 from .core_loader import version_key
 
 
@@ -25,6 +25,10 @@ class Offer:
     current: str
     title: str
     scientific: bool
+
+    @property
+    def repository(self):
+        return repos.repository(getattr(self.asset, "source", ""))
 
 
 def _check_scientific(asset):
@@ -78,11 +82,8 @@ def _offer(key, entry):
     return Offer(asset, "", title.strip(), scientific)
 
 
-def discover(*, catalog=None) -> tuple[Offer, ...]:
-    """One index, no package downloads. A malformed entry cannot suppress the others."""
-    if catalog is None:
-        catalog = updates._manifest("layers.json")
-    elif not isinstance(catalog, dict) or catalog.get("app_id") != "ablate":
+def _legacy(catalog):
+    if not isinstance(catalog, dict) or catalog.get("app_id") != "ablate":
         raise ValueError("Манифест обновлений не относится к Ablate.")
     layers = updates._layers(catalog)
     offers = []
@@ -95,7 +96,48 @@ def discover(*, catalog=None) -> tuple[Offer, ...]:
             continue
     # The plugin manager has one shared identifier space for both formats.
     counts = Counter(offer.asset.id for offer in offers)
-    return pending(offer for offer in offers if counts[offer.asset.id] == 1)
+    return tuple(offer for offer in offers if counts[offer.asset.id] == 1)
+
+
+@dataclass(frozen=True)
+class Scan:
+    offers: tuple[Offer, ...]
+    errors: tuple[str, ...]
+
+
+def _fetch(source):
+    try:
+        rows = repos.fetch(source)
+    except HTTPError as exc:
+        exc.close()
+        # Keep older official releases usable until the first desktop catalog is published.
+        if source == repos.OFFICIAL and exc.code == 404:
+            return _legacy(updates._manifest("layers.json"))
+        raise
+    return tuple(Offer(a, "", name, a.component.startswith("scientific:")) for a, name in rows)
+
+
+def scan():
+    """Fetch metadata only. Independent catalogs can fail without blocking the others."""
+    sources = repos.sources()
+    offers, errors = [], []
+    with ThreadPoolExecutor(max_workers=len(sources), thread_name_prefix="AblateCatalog") as pool:
+        jobs = {source: pool.submit(_fetch, source) for source in sources}
+        for source, job in jobs.items():
+            try:
+                offers.extend(job.result())
+            except Exception as exc:
+                errors.append(f"{repos.repository(source)} · {str(exc)[:160]}")
+    eligible = pending(offers)
+    counts = Counter(o.asset.id for o in eligible)
+    conflicts = sorted(key for key, count in counts.items() if count > 1)
+    if conflicts:
+        errors.append("Повторяющиеся идентификаторы · " + ", ".join(conflicts))
+    return Scan(tuple(o for o in eligible if counts[o.asset.id] == 1), tuple(errors))
+
+
+def discover(*, catalog=None) -> tuple[Offer, ...]:
+    return scan().offers if catalog is None else pending(_legacy(catalog))
 
 
 def _shell_version():
@@ -109,15 +151,19 @@ def _shell_version():
 
 def pending(offers) -> tuple[Offer, ...]:
     """Recheck disk pins, even for disabled plugins, without using the GUI's loaded versions."""
-    store = sci_store.Store(sci_root() / "apps/ablate/Plugins",
-                            bundled_root=components.ROOT if components.INSTALLED else None)
-    wheels = {key.removeprefix("plugin:") for key in components.plugins()}
+    store = plugin_storage.scientific_store()
+    configured = {s.lower() for s in repos.sources()}
+    wheels = {key.removeprefix("plugin:") for key in plugin_storage.plugins()}
     signed = set(store.ids())
     result = []
     shell = None
     for offer in offers:
         asset = offer.asset
         try:
+            if not repos.allowed(asset, asset.id in wheels or asset.id in signed, configured):
+                continue
+            if asset.id == qt_plugin.ID and not qt_plugin.compatible(asset):
+                continue
             minimum = getattr(asset, "min_shell", "")
             if minimum:
                 if shell is None:
@@ -137,7 +183,7 @@ def pending(offers) -> tuple[Offer, ...]:
                 if asset.id in signed or asset.id == sci_store._OVERLAP:
                     continue
                 if asset.id in wheels:
-                    current = components.state(asset.component).selected.version
+                    current = plugin_storage.state(asset.component).selected.version
             if current and version_key(current) >= version_key(asset.version):
                 continue
         except (ValueError, OSError):
@@ -154,6 +200,10 @@ def _signed_bytes(asset):
         blob = response.read(asset.size_bytes + 1)
     if len(blob) != asset.size_bytes or sci_package.digest(blob) != asset.sha256:
         raise ValueError("Размер или SHA-256 обновления не совпадает с манифестом.")
+    return _check_bytes(asset, blob)
+
+
+def _check_bytes(asset, blob):
     obj = sci_package.parse(blob)  # Bounded contract validation and Ed25519 verification, no execution.
     if (obj.manifest["id"], obj.version, obj.fingerprint) != (asset.id, asset.version, asset.signer_sha256):
         raise ValueError("Идентификатор, версия или ключ автора плагина не совпадает с каталогом.")
@@ -181,7 +231,9 @@ def download(asset: updates.Asset, folder: Path) -> Path:
     if not isinstance(asset, updates.Asset) or not isinstance(asset.component, str):
         raise ValueError("Неизвестный компонент обновления.")
     scientific = asset.component.startswith("scientific:")
-    if scientific:
+    if isinstance(asset, repos.Release):
+        repos.validate(asset)
+    elif scientific:
         _check_scientific(asset)
     elif asset.component.startswith("plugin:"):
         updates._validate(asset)
@@ -194,7 +246,17 @@ def download(asset: updates.Asset, folder: Path) -> Path:
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=folder) as temp:
-        if scientific:
+        if isinstance(asset, repos.Release):
+            path = Path(temp) / asset.name
+            blob = repos.download(asset)
+            if scientific:
+                _check_bytes(asset, blob)
+            path.write_bytes(blob)
+            if asset.id == qt_plugin.ID:
+                qt_plugin.validate(blob, asset.version, qt_plugin.host_version())
+            elif not scientific:
+                components.inspect(asset.component, path, asset.sha256)
+        elif scientific:
             path = Path(temp) / asset.name
             path.write_bytes(_signed_bytes(asset))
         else:
