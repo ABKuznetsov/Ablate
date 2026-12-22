@@ -145,9 +145,9 @@ def _demo(ui, path, language):
 
     layouts = {}
     for key, action in ui["actions"].items():
-        if "report" not in action:
+        report = action.get("report", {})
+        if "plugin" not in report or key == ui_schema.SERIES_SUMMARY:
             continue
-        report = action["report"]
         name, report_key = report["plugin"], report["key"]
         if not valid_id(name) or key != f"report.{name}.{report_key}":
             raise ValueError(f"Invalid example report action {key}.")

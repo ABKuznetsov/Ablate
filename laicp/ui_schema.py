@@ -5,6 +5,8 @@ from contextvars import ContextVar
 
 
 _layouts = ContextVar("ablate_layouts", default=())
+# Preserve the command used by workflows written for the former bundled layout.
+SERIES_SUMMARY = "report.layout-series.summary"
 REPORT_FIELDS = {
     "number": ("№", "#"), "name": ("Измерение", "Measurement"), "source": ("Файл", "Source"),
     "kind": ("Тип", "Type"), "channels": ("Каналы", "Channels"), "state": ("Состояние", "State"),
@@ -70,6 +72,8 @@ _ACTIONS = (
             short=("Результаты", "Results")),
     _action("element_patterns", "Анализ по элементам…", "Element plots…", "profile",
             short=("Анализ", "Analysis")),
+    dict(_action(SERIES_SUMMARY, "Сводка серии…", "Series summary…", "table"),
+         report=dict(columns=["number", "name", "kind", "channels", "bg", "signal", "points", "masks", "state"])),
     _action("shortcuts", "Горячие клавиши…", "Keyboard shortcuts…", "keyboard",
             short=("Горячие клавиши", "Shortcuts"), when="always"),
     _action("search", "Поиск команд…", "Find command…", "search", "Ctrl+Shift+F", when="always", compact=True),
@@ -112,7 +116,8 @@ _ACTIONS = (
 
 TOOLBAR = (
     dict(id="files", side="left", items=["toggle_sidebar", "open", "save", "import", "export"]),
-    dict(id="analysis", side="left", items=["regions", "calibration", "undo", "redo", "results", "element_patterns"]),
+    dict(id="analysis", side="left", items=["regions", "calibration", "undo", "redo", "results", "element_patterns",
+                                          SERIES_SUMMARY]),
     dict(id="tools", side="right", items=["shortcuts", "periodic", "plugins", "settings", "panels", "help"]),
 )
 REVIEW = ["overview", "protocol", "quality"]
@@ -122,7 +127,8 @@ MENUS = (
      ["undo", "redo", "measurement", "processing", "protocol", "quality", "overview", "history",
       "comparison", "profile", "fft", "drift", "integrate_series", "standards_read", "calibration",
       "longerich", "detection", "stability", "bind_standards", "copy_intervals", "paste_intervals"]),
-    ("view", "Вид", "View", ["search", "shortcuts", "toggle_sidebar", "regions", "results", "element_patterns", "series_results", "panels",
+    ("view", "Вид", "View", ["search", "shortcuts", "toggle_sidebar", "regions", "results", "element_patterns", "series_results",
+                               SERIES_SUMMARY, "panels",
                                "view_series", "view_signal", "view_trend", "view_gallery", "heatmap", "split_channels", "fit_plot"]),
     ("export", "Экспорт", "Export", ["xlsx", "origin", "iolite_xlsx", "csv", "profile_csv",
                                   "drift_csv", "pairs_csv", "fft_csv", "figure"]),
@@ -226,6 +232,8 @@ def definition():
         spec["menus"] = [by_id[k] for k in reorder(by_id, layout.get("menu_order", []))]
         for key, table in layout.get("reports", {}).items():
             action_id = f"report.{identifier}.{key}"
+            if action_id == SERIES_SUMMARY:
+                continue
             action = _action(action_id, **table["title"], icon="table")
             action["report"] = dict(plugin=identifier, key=key, columns=list(table["columns"]))
             spec["actions"][action_id] = action

@@ -1,8 +1,0 @@
-{
-  "id": "layout-series",
-  "version": "1.0.1",
-  "name": "Рабочее место серии",
-  "summary": "Общий вид серии и дополнительный отчёт для всех оболочек. Перезапустите Ablate после включения.",
-  "host": "0.8.3",
-  "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Ablate/main/desktop_plugins/catalog.json"
-}

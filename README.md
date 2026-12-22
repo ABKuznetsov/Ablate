@@ -61,7 +61,7 @@ Choose **Plugins → Create your own plugin** to save an SDK or instructions for
 
 The [Qt desktop](desktop_plugins/qt) ships as the `shell-qt` plugin. Plugin Center can update its windows, plots and tools independently of Ablate and PySide6. Restart Ablate after an update. To recover using the built-in Tk interface, run `python -IB launcher/sci.py --safe-tk`.
 
-Tk and Qt read the same [workbench description](laicp/composition.py). Enable the optional [Series workspace](desktop_plugins/layout-series/plugin.json) in Plugin Center and restart normally to see its measurement groups, toolbar order and **View → Series summary** table in either desktop. Run `python -B -m laicp.jsonui --layout` for the base tree or `--active-layout` for the tree with permitted plugins. An independently installed Python renderer can register an `ablate.desktop.v1` entry point and use the [desktop API](laicp/desktop_api.py).
+Tk and Qt read the same [workbench description](laicp/composition.py). Open **View → Series summary** or use its toolbar button to check integration windows and review status for the current series. Run `python -B -m laicp.jsonui --layout` for the base tree or `--active-layout` for the tree with permitted plugins. An independently installed Python renderer can register an `ablate.desktop.v1` entry point and use the [desktop API](laicp/desktop_api.py).
 
 See the [plugin publishing guide](docs/plugins.md) for an example repository, the offline catalog builder and storage locations.
 

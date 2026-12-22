@@ -3,7 +3,7 @@ EN = {
     "Создать свой плагин…": "Create your own plugin…",
     "Изменять расположение команд и панелей": "Customize commands and panels",
     "Перезапустите Ablate для смены макета.": "Restart Ablate to apply the layout.",
-    "Рабочее место серии": "Series workspace",
+    "Сводка серии доступна в меню «Вид» Ablate.": "Series summary is available in Ablate’s View menu.",
     "Описание интерфейса изменилось. Перезапустите Ablate.": "The interface has changed. Restart Ablate.",
     # Keep the original key for the bundled 1.5.13 language pack.
     "Раз в сутки при запуске Ablate проверяет обновления программы и ядра. "

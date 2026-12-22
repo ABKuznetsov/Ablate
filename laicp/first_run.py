@@ -7,17 +7,17 @@ import sys
 from tempfile import NamedTemporaryFile
 from threading import Thread
 
-from . import components, extensions, plugin_storage, qt_plugin, shell_plugins
+from . import components, extensions, plugin_repositories, plugin_storage, qt_plugin, shell_plugins
 
 
 _ENGLISH = {"lang-ru": "Russian interface", "workflow-guide": "Workflow guide",
-            "periodic-table": "Periodic table with isotopes", "isotope-overlap": "Isotope overlaps",
-            "layout-series": "Series workspace"}
+            "periodic-table": "Periodic table with isotopes", "isotope-overlap": "Isotope overlaps"}
 
 
 def bundled():
     """Only packages shipped with the application, never user-installed recipes."""
     ids = {key[7:] for key in components.plugins()} if components.INSTALLED else set()
+    ids.difference_update(plugin_repositories.RETIRED)
     ids.discard(qt_plugin.ID)
     if qt_plugin.bundled_pin():
         ids.add(qt_plugin.ID)

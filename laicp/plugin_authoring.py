@@ -239,7 +239,7 @@ def _recipe(draft, package):
             layout.update(start="series", scale="auto", group="state", sidebar="left",
                           toolbar={"analysis": ["results", "calibration", "regions"]})
         if "report" in keys:
-            layout["reports"] = {"summary": dict(title={"ru": "Сводка серии…", "en": "Series summary…"},
+            layout["reports"] = {"summary": dict(title={"ru": "Отчёт по измерениям…", "en": "Measurement report…"},
                                                 menu="view", columns=["name", "kind", "state", "points"])}
     elif package.kind == "guide":
         document["guide"] = {

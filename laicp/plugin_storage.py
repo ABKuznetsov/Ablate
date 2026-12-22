@@ -41,6 +41,7 @@ def plugins():
     for path in (repos.profile() / "desktop").glob("*/active.txt"):
         if not path.parent.is_symlink() and sci_package.valid_id(path.parent.name):
             keys.add("plugin:" + path.parent.name)
+    keys.difference_update("plugin:" + name for name in repos.RETIRED)
     keys.discard(qt_plugin.KEY)  # Earlier versions had a passive shell-qt wheel.
     if qt_plugin.present():
         keys.add(qt_plugin.KEY)
@@ -119,6 +120,8 @@ def change(key, action, source=None, digest=None):
     if key == qt_plugin.KEY:
         return qt_plugin.revert(action)
     folder = _folder(key)
+    if action == "install" and key[7:] in repos.RETIRED:
+        raise ValueError("Сводка серии доступна в меню «Вид» Ablate.")
     active = folder / "active.txt"
     if action == "remove":
         if key[7:] in repos.BUILTINS:

@@ -240,7 +240,7 @@ class Application:
 
     def report(self, command):
         return report(self.ui["actions"][command], self.shell, self.review, self.language,
-                      manager=self._extensions())
+                      manager=self._extension_manager)
 
     def _preview_method(self, plugin, method, channels):
         from . import pipeline, sci_analysis
@@ -280,17 +280,19 @@ def _methods(manager):
 
 
 def report(action, shell, tracker, lang, *, manager=None):
-    """Build a local read-only report. A data plugin never receives the project."""
-    from . import extensions, groups, standards_workflow
+    """Build a local read-only report from the application's measurement metadata."""
+    from . import groups, standards_workflow
     spec = action["report"]
-    if manager is None:
-        manager = extensions.controller()
-    identifier = spec["plugin"]
-    manager.require(identifier, "ui.layout")
-    manager.host.verify(identifier)
-    table = manager.host.details[identifier]["layout"].get("reports", {}).get(spec["key"])
-    if not table or table["columns"] != spec["columns"] or table["title"] != action["label"]:
-        raise ValueError(tr("Описание интерфейса изменилось. Перезапустите Ablate."))
+    if "plugin" in spec:
+        if manager is None:
+            from .extensions import controller
+            manager = controller()
+        identifier = spec["plugin"]
+        manager.require(identifier, "ui.layout")
+        manager.host.verify(identifier)
+        table = manager.host.details[identifier]["layout"].get("reports", {}).get(spec["key"])
+        if not table or table["columns"] != spec["columns"] or table["title"] != action["label"]:
+            raise ValueError(tr("Описание интерфейса изменилось. Перезапустите Ablate."))
     a = shell.session.analysis
     if not a.items:
         raise ValueError(tr("Нет измерений."))

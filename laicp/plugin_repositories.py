@@ -9,7 +9,8 @@ from launcher.fast_start import sci_root
 from . import component_updates as updates, components, recipe_wheel, recipes, sci_package, sci_store
 
 OFFICIAL = "https://raw.githubusercontent.com/ABKuznetsov/Ablate/main/desktop_plugins/catalog.json"
-BUILTINS = frozenset({"lang-ru", "periodic-table", "workflow-guide", "shell-qt", "isotope-overlap", "layout-series"})
+RETIRED = frozenset({"layout-series"})
+BUILTINS = frozenset({"lang-ru", "periodic-table", "workflow-guide", "shell-qt", "isotope-overlap"}) | RETIRED
 MAX_SOURCES = 8
 MAX_CATALOG = 512 * 1024
 MAX_RELEASES = 256
@@ -120,7 +121,7 @@ def remember(asset):
 def allowed(asset, installed, configured):
     """Manually installed packages must never be taken over by another publisher."""
     source = getattr(asset, "source", "") or OFFICIAL
-    if source.lower() not in configured:
+    if asset.id in RETIRED or source.lower() not in configured:
         return False
     if asset.id in BUILTINS:
         return source == OFFICIAL

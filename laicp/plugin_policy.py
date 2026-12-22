@@ -9,8 +9,6 @@ _PREVIOUS_QT_PINS = {
     "1.0.0": "7a3a00a76d4591fc3fa5fb82b68f00881ecff86538857da9a24d14c9d262044a",
     "1.2.3": "ceb9f53e69ff5cbef3b4068756ba0896057759af407130a54be7ac4cde350462",
 }
-_LAYOUT_100 = "8e946140ad6b54d8bbeb7a434535956828679fac0a4d7fc5deb3a37329cea5fb"
-_LAYOUT_101 = "1e55f9b2ce08b35fcee6a1d2e510be00c2d58eac9d7530d7a7b7ee97e2bc245a"
 
 
 def _same_method(old, new):
@@ -111,17 +109,6 @@ class Controller(PackageController):
                         digest = qt_plugin.bundled_approval_history(pin).get(prior["version"])
                     if digest is not None and digest == prior["fingerprint"]:
                         _carry_builtin(self.center, qt_plugin.ID, prior, pin, "ui.shell")
-                except (OSError, ValueError):
-                    pass
-        # Keep the previous decision for the bundled toolbar-only layout update.
-        name = "layout-series"
-        pin = host.pins.get(name)
-        if pin and (pin.version, pin.sha256) == ("1.0.1", _LAYOUT_101):
-            prior = self.center._load()["policies"].get(name)
-            if prior and (prior["version"], prior["fingerprint"]) == ("1.0.0", _LAYOUT_100):
-                try:
-                    if host.verify(name) == pin:
-                        _carry_builtin(self.center, name, prior, pin, "ui.layout")
                 except (OSError, ValueError):
                     pass
         # Windows Setup can replace the bundled Russian pack without using PCC.

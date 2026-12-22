@@ -36,22 +36,6 @@
       "sha256": "286f549405665c2ad884f6929957b68c058ce940a5559a8eef56ba8979bfebd2"
     },
     {
-      "id": "layout-series",
-      "version": "1.0.1",
-      "name": "Рабочее место серии",
-      "summary": "Общий вид серии и дополнительный отчёт для всех оболочек. Перезапустите Ablate после включения.",
-      "host": "0.8.3",
-      "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Ablate/main/desktop_plugins/catalog.json",
-      "host_api": 1,
-      "plugin_api": 1,
-      "url": "https://raw.githubusercontent.com/ABKuznetsov/Ablate/main/desktop_plugins/layout-series/plugin.json",
-      "recipe_size": 909,
-      "format": "whl",
-      "file": "ablate_plugin_layout_series-1.0.1-py3-none-any.whl",
-      "size": 2182,
-      "sha256": "1e55f9b2ce08b35fcee6a1d2e510be00c2d58eac9d7530d7a7b7ee97e2bc245a"
-    },
-    {
       "id": "periodic-table",
       "version": "1.0.0",
       "name": "Таблица Менделеева",
