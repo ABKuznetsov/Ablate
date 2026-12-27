@@ -196,6 +196,18 @@ class Interface(unittest.TestCase):
         with self.assertRaises(ValueError):
             plugin_install.wheel(invalid)
 
+    def test_qt_is_bundled_only_on_085(self):
+        from laicp import plugin_repositories as repos, qt_plugin
+        if qt_plugin.host_version() != "0.8.5":
+            self.skipTest("Applies to the original 0.8.5 host")
+        data = Path("desktop_plugins/catalog.json").read_bytes()
+        # Older installations read the releases list and only check the host version.
+        self.assertNotIn(qt_plugin.ID, [r["id"] for r in json.loads(data)["releases"]])
+        self.assertNotIn(qt_plugin.ID, [a.id for a, _ in repos.parse_catalog(data, repos.OFFICIAL)])
+        pin = qt_plugin.bundled_pin()
+        self.assertEqual(pin.version, json.loads(Path("desktop_plugins/qt/update.json").read_bytes())["version"])
+        self.assertTrue(qt_plugin.verified_path(pin).is_file())
+
     def test_plugin_preview_rechecks_access(self):
         from laicp import pipeline
         a = Session.demo().analysis

@@ -98,7 +98,7 @@ def _bundled(root, host):
     catalog = root / "desktop_plugins/catalog.json"
     if not catalog.is_file():
         return None
-    for asset, _ in repos.parse_catalog(catalog.read_bytes(), repos.OFFICIAL):
+    for asset, _ in repos.parse_catalog(catalog.read_bytes(), repos.OFFICIAL, include_bundled_qt=True):
         if asset.id == ID and asset.name == "plugin.zip" and asset.min_shell == host:
             return Pin(asset.version, asset.sha256)
     return None

@@ -200,7 +200,7 @@ def release(row, source):
     return asset, row["name"].strip()
 
 
-def parse_catalog(data, source):
+def parse_catalog(data, source, *, include_bundled_qt=False):
     if len(data) > MAX_CATALOG:
         raise ValueError("Каталог превышает 512 КиБ.")
     doc = sci_package.decode(data)
@@ -210,6 +210,11 @@ def parse_catalog(data, source):
             or not isinstance(doc.get("releases"), list) or len(doc["releases"]) > MAX_RELEASES):
         raise ValueError("Нужен каталог плагинов Ablate, схема 1.")
     result = [release(row, doc["catalog"]) for row in doc["releases"]]
+    if include_bundled_qt and "bundled_qt" in doc:
+        asset, title = release(doc["bundled_qt"], doc["catalog"])
+        if asset.id != "shell-qt" or len(result) >= MAX_RELEASES:
+            raise ValueError("Проверьте запись комплектного интерфейса Qt.")
+        result.append((asset, title))
     if len({a.id for a, _ in result}) != len(result):
         raise ValueError("Повтор идентификатора в каталоге плагинов.")
     return result

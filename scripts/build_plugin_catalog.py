@@ -88,6 +88,8 @@ def build(root=ROOT, repository=repos.OFFICIAL, *, check=False, qt_version=None)
         previous = json.loads(target.read_bytes())
         if previous.get("catalog") == source:
             old = {item["id"]: item for item in previous["releases"]}
+            if "bundled_qt" in previous:
+                old[qt_plugin.ID] = previous["bundled_qt"]
     rows, output = [], {}
     for folder in sorted(base.iterdir()):
         if not folder.is_dir() or folder.name.startswith((".", "_")):
@@ -121,8 +123,16 @@ def build(root=ROOT, repository=repos.OFFICIAL, *, check=False, qt_version=None)
             raise ValueError(f"Increase the version before replacing {row['id']}.")
         rows.append(row)
         output[folder / "update.json"] = encode(info)
-    output[target] = encode(dict(schema=1, app_id="ablate", catalog=source, releases=rows))
-    repos.parse_catalog(output[target], source)
+    catalog = dict(schema=1, app_id="ablate", catalog=source, releases=[])
+    for row in rows:
+        # Original 0.8.5 hosts only check the version string and lack the
+        # shared services required by the new desktop. Ship it with the host.
+        if row["id"] == qt_plugin.ID and row["host"] == "0.8.5":
+            catalog["bundled_qt"] = row
+        else:
+            catalog["releases"].append(row)
+    output[target] = encode(catalog)
+    repos.parse_catalog(output[target], source, include_bundled_qt=True)
     for path, data in output.items():
         if path.is_file() and path.read_bytes() == data:
             continue

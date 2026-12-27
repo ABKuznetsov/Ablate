@@ -2530,11 +2530,11 @@ laicp/plugin_repositories.py,115,remember,4,Имя,scientific_core/workflow/stat
 laicp/plugin_repositories.py,121,allowed,11,Имя,scientific_core/plugins/__init__.py:188 allowed | scientific_core/workflow/state_store.py:159 allowed
 laicp/plugin_repositories.py,142,validate,40,Имя,scientific_core/data/grids.py:442 validate | scientific_core/persistence/journal.py:847 validate | scientific_core/persistence/writing.py:52 validate | scientific_core/schema/__init__.py:118 validate | scientific_core/sdk/preview_recovery.py:104 validate | scientific_core/ui_model/catalog.py:106 validate | scientific_core/ui_model/catalog.py:179 validate | scientific_core/workflow/adaptive.py:347 validate | scientific_core/workflow/parallel.py:128 validate | scientific_core/workflow/parallel.py:160 validate | scientific_core/workflow/plan.py:202 validate
 laicp/plugin_repositories.py,184,release,17,Имя,scientific_core/data/buffers.py:138 release | scientific_core/data/live.py:32 release | scientific_core/resources/execution.py:524 release | scientific_core/sdk/__init__.py:107 release | scientific_core/workflow/parallel.py:35 release
-laicp/plugin_repositories.py,203,parse_catalog,13,Нет,
-laicp/plugin_repositories.py,218,_read,5,Имя,scientific_core/data/arrays.py:273 _read | scientific_core/data/record_segments.py:165 _read | scientific_core/data/virtual.py:631 _read | scientific_core/tasks/stream_log.py:313 _read | scientific_core/updates/store.py:73 _read | scientific_core/workflow/state_store.py:33 _read
-laicp/plugin_repositories.py,225,fetch,4,Имя,scientific_core/transport/http_range.py:107 fetch
-laicp/plugin_repositories.py,231,package_bytes,8,Нет,
-laicp/plugin_repositories.py,241,download,3,Имя,scientific_core/sdk/activation.py:380 download
+laicp/plugin_repositories.py,203,parse_catalog,18,Нет,
+laicp/plugin_repositories.py,223,_read,5,Имя,scientific_core/data/arrays.py:273 _read | scientific_core/data/record_segments.py:165 _read | scientific_core/data/virtual.py:631 _read | scientific_core/tasks/stream_log.py:313 _read | scientific_core/updates/store.py:73 _read | scientific_core/workflow/state_store.py:33 _read
+laicp/plugin_repositories.py,230,fetch,4,Имя,scientific_core/transport/http_range.py:107 fetch
+laicp/plugin_repositories.py,236,package_bytes,8,Нет,
+laicp/plugin_repositories.py,246,download,3,Имя,scientific_core/sdk/activation.py:380 download
 laicp/plugin_sdk.py,13,_release_templates,37,Нет,
 laicp/plugin_sdk.py,52,scientific_files,21,Нет,
 laicp/plugin_sdk.py,75,_json,2,Имя,scientific_core/data/record_log.py:52 _json | scientific_core/persistence/writing.py:60 _json | scientific_core/tasks/stream_log.py:60 _json
@@ -4003,7 +4003,7 @@ prepare.py,84,prepare,9,Имя,scientific_core/data/chains.py:235 prepare | scie
 scripts/build_plugin_catalog.py,15,encode,2,Имя,scientific_core/events/__init__.py:85 encode | scientific_core/persistence/json_codec.py:76 encode | scientific_core/runtime/http_scheduler.py:48 encode | scientific_core/transport/chunks.py:92 encode | scientific_core/ui_model/catalog.py:92 encode | scientific_core/ui_model/composition.py:127 encode | scientific_core/ui_model/workspace.py:92 encode | scientific_core/updates/planning.py:143 encode | scientific_core/workflow/plan_log.py:139 encode
 scripts/build_plugin_catalog.py,19,inspect,35,Имя,scientific_core/resources/recording_queues.py:146 inspect | scientific_core/tasks/durable.py:252 inspect
 scripts/build_plugin_catalog.py,56,qt_archive,20,Нет,
-scripts/build_plugin_catalog.py,78,build,55,Имя,scientific_core/data/shared.py:501 build
+scripts/build_plugin_catalog.py,78,build,65,Имя,scientific_core/data/shared.py:501 build
 scripts/build_tk_icons.py,16,mask,7,Нет,
 desktop_plugins/isotope-overlap/isotope-overlap-1.0.0.sciplugin!runtime/main.py,99,index_ions,12,Нет,
 desktop_plugins/isotope-overlap/isotope-overlap-1.0.0.sciplugin!runtime/main.py,120,calculate,19,Нет,

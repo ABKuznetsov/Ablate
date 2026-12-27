@@ -11,9 +11,11 @@
 
 **[Download Windows x64 Installer](https://github.com/ABKuznetsov/Ablate/releases/latest/download/Ablate_Setup_x64.exe)** · [Installer in this branch](installer/windows/Ablate_Setup_x64.exe)
 
-**[Download macOS 14+ Installer for Apple Silicon (.pkg)](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.5/Ablate-0.8.5-macOS-arm64.pkg)** · [SHA-256](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.5/Ablate-0.8.5-macOS-arm64.pkg.sha256)
+**[Download macOS 14+ Installer for Apple Silicon (.pkg)](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.5/Ablate-0.8.5-macOS-arm64-core-0.2.1b8-qt1.2.25-interface.pkg)** · [SHA-256](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.5/Ablate-0.8.5-macOS-arm64-core-0.2.1b8-qt1.2.25-interface.pkg.sha256)
 
-**Upgrading from an earlier macOS version?** Save your project, quit Ablate, and run the full 0.8.5 installer above over your existing installation. A Shell-only update cannot upgrade the macOS launcher. Keep your existing Sci environment.
+This macOS build includes Scientific Core 0.2.1b8 and the Ablate Qt desktop plugin 1.2.25. For the new interface and incremental calculations, use the full installer even if you already have 0.8.5. Save your project, quit Ablate, and install over the existing copy. Keep your Sci environment.
+
+Qt offers the full analysis workspace. If Qt is unavailable or the download fails, you can work offline with the bundled Tk desktop.
 
 The macOS installer is unsigned and has not been notarized by Apple.
 
