@@ -1,10 +1,9 @@
 """Native Qt preview and export of a single immutable analysis revision."""
 
 import json
-import re
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QIODevice, QMarginsF, QRectF, QSaveFile, QSignalBlocker, QSize, QSizeF, Qt, QTimer
+from PySide6.QtCore import QByteArray, QMarginsF, QRectF, QSignalBlocker, QSize, QSizeF, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QImage, QPageLayout, QPageSize, QPainter, QPdfWriter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -12,6 +11,8 @@ from PySide6.QtWidgets import (
     QInputDialog, QLineEdit, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
+from laicp.file_io import export_stem, write_file
+from .image_io import image_device
 from .dialogs import Dialog, settings
 from laicp import folders
 from laicp.analysis import Analysis
@@ -553,26 +554,13 @@ class PublicationDialog(Dialog):
     def write(self, path, kind):
         if not self.svg:
             raise ValueError("Сначала настройте рисунок.")
-        file = QSaveFile(str(path))
-        if not file.open(QIODevice.OpenModeFlag.WriteOnly):
-            raise OSError(file.errorString())
-        try:
-            if kind == "svg":
-                if file.write(self.svg) != len(self.svg):
-                    raise OSError(file.errorString())
-            else:
-                _render_to(file, self.preview.renderer, self.mm, kind, self.dpi_box.currentData())
-        except Exception:
-            file.cancelWriting()
-            raise
-        if not file.commit():
-            raise OSError(file.errorString())
+        if kind == "svg":
+            return write_file(path, self.svg)
+        with image_device(path) as target:
+            _render_to(target, self.preview.renderer, self.mm, kind, self.dpi_box.currentData())
 
     def _save(self, kind):
-        name = self.analysis.items[self.index]["name"]
-        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .") or "Figure"
-        if self.analysis.raw["demo"]:
-            stem = "DEMO-" + stem
+        stem = export_stem(self.analysis.items[self.index]["name"], self.analysis.raw["demo"])
         dialog = QFileDialog(self, "Сохранить рисунок")
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
         dialog.setNameFilter(f"{kind.upper()} (*.{kind})")

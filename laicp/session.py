@@ -20,6 +20,44 @@ LOCKED_INTERVALS = ("Подтверждённые границы защищен�
                     "на вкладке «Интервалы» справа.")
 
 
+def _interval_reports(columns, traces, limits, records, level, *, inspect=False, margins=NO_MARGINS, batch=None):
+    """Bound JSON payloads by trace count and sample count. No GUI or session writes."""
+    from contextlib import nullcontext
+
+    def compute(*, checkpoint, progress):
+        suggestions, spikes = [], []
+        with columns.reader() if columns is not None else nullcontext():
+            for source, output in ((traces, suggestions), (records, spikes)):
+                start = 0
+                while start < len(source):
+                    checkpoint()
+                    stop, samples = start, 0
+                    while stop < min(start + 32, len(source)):
+                        trace = source[stop] if source is traces else source[stop][0]
+                        size = len(trace["time"]) * (1 + len(trace["channels"]))
+                        if stop > start and samples + size > 250000:
+                            break
+                        samples += size
+                        stop += 1
+                    chunk = source[start:stop]
+                    if source is traces:
+                        result = automatic_many(chunk, inspect_spikes=inspect, spike_level=level, margins=margins,
+                                                limit_spots=[j-start for j in range(start, stop) if j in limits])
+                    else:
+                        result = inspect_intervals(chunk, level)
+                    checkpoint()
+                    if len(result) != len(chunk):
+                        raise ValueError("Неполный результат пакетной обработки.")
+                    output.extend(result)
+                    start = stop
+                    progress(len(suggestions) + len(spikes))
+        return suggestions, spikes
+
+    if batch is not None:
+        return batch(len(traces) + len(records), compute)
+    return compute(checkpoint=lambda: None, progress=lambda count: None)
+
+
 def _analyze(raw: dict, settings: dict, *, raw_bytes: bytes, check_raw: bool = False) -> CoreAnalysis:
     try:
         if check_raw:
@@ -82,6 +120,7 @@ class Session:
 
     def adopt_revision(self, analysis) -> None:
         """Keep session services when promoting a validated preview of this recording."""
+        self.analysis._series_receipt = None
         analysis.graph = self.analysis.graph
         analysis.layers = self.analysis.layers
         # Integration edits leave the acquisition clock and raw columns untouched.
@@ -104,18 +143,62 @@ class Session:
     def import_recording(self, recording, name, kind="spot"):
         self.open(new_project([recording.trace(name)], kind, auto_mark=False))
 
-    def import_files(self, files: list[tuple[str, bytes]], kind: str = "spot",
-                     laser: float | None = None, speed: float | None = None, *, background="local", auto_mark=True, gases=None) -> None:
-        require(0 < len(files) <= 500, "Выберите до 500 файлов одной серии.")
-        traces = read_traces(files)
-        self.open(new_project(traces, kind, laser, speed, background=background, auto_mark=auto_mark, gases=gases))
+    def import_files(self, files, kind: str = "spot",
+                     laser: float | None = None, speed: float | None = None, *, background="local", auto_mark=True, gases=None,
+                     progress=None, checkpoint=None) -> None:
+        traces = []
+        batch = []
+        size = 0
+
+        def flush():
+            if checkpoint:
+                checkpoint()
+            traces.extend(read_traces(batch, checkpoint=checkpoint))
+            batch.clear()
+            if progress:
+                progress(len(traces))
+            if checkpoint:
+                checkpoint()
+
+        for name, data in files:
+            if checkpoint:
+                checkpoint()
+            if batch and size + len(data) > 8 << 20:
+                flush()
+                size = 0
+            batch.append((name, data))
+            size += len(data)
+            if len(batch) == 32 or size >= 8 << 20:
+                flush()
+                size = 0
+        if batch:
+            flush()
+        require(traces, "Выберите файлы одной серии.")
+        project = new_project(traces, kind, laser, speed, background=background,
+                              auto_mark=auto_mark, gases=gases, checkpoint=checkpoint)
+        if checkpoint:
+            checkpoint()
+        self.open(project)
 
     def intervals_locked(self, index: int) -> bool:
         return self.lock_intervals and not self.analysis.items[index]["auto"]
 
+    def _interval_settings(self, index):
+        """Share read-only rows for one interval edit. History owns immutable bytes."""
+        a = self.analysis
+        # Activation can consume pending standards and alter the calibration.
+        if any("pending_standard" in row for row in a.items):
+            return self.history.settings
+        items = a.items.copy()
+        items[index] = deepcopy(items[index])
+        return dict(a.settings, items=items)
+
     def edit(self, settings: dict, *, removed: int | None = None) -> None:
+        self._commit_owned(deepcopy(settings), removed=removed)
+
+    def _commit_owned(self, candidate, *, removed=None):
+        """Consume detached settings. Callers must relinquish all mutable fields."""
         from .standards_workflow import activate
-        candidate = deepcopy(settings)
         activate(candidate)
         analysis = _analyze(self.raw, candidate, raw_bytes=self.history.acquisition)
         if self.lock_intervals:
@@ -141,7 +224,7 @@ class Session:
         require(self.analysis.items, "В проекте нет измерений. Сначала импортируйте данные.")
         require(type(i) is int and 0 <= i < len(self.analysis.items), "Выберите анализ.")
 
-    def review_spikes(self, indices, *, ask_spikes):
+    def review_spikes(self, indices, *, ask_spikes, batch=None):
         """Explicit review always asks. Retain manual boundaries and earlier masks."""
         self.last_auto_exclusions = 0
         settings = self.history.settings
@@ -156,7 +239,11 @@ class Session:
             elif item["signal"] and item["bg"]:
                 records[i] = (self.analysis.trace(i), [item["bg"], item["signal"]])
         require(records, "Сначала выберите фон и сигнал.")
-        hits = inspect_intervals(list(records.values()), auto_spikes.sensitivity())
+        result = _interval_reports(self.history.columns, [], (), list(records.values()),
+                                   auto_spikes.sensitivity(), batch=batch)
+        if result is None:
+            return None
+        _, hits = result
         found = {}
         for i, report in zip(records, hits, strict=True):
             item = items[i]
@@ -175,7 +262,7 @@ class Session:
                     Analysis(self.raw, settings).profile(i, items[i]["periods"])
                 added += change
             if added:
-                self.edit(settings)
+                self._commit_owned(settings)
                 self.last_auto_exclusions = added
         return count
 
@@ -204,10 +291,10 @@ class Session:
         if item.get("periods"):
             self.analysis.fork(settings).profile(i, item["periods"])
         added = len(item.get("masks", ())) - len(self.analysis.items[i].get("masks", ()))
-        self.edit(settings)
+        self._commit_owned(settings)
         self.last_auto_exclusions = added
 
-    def auto_many(self, indices, *, ask_spikes=None) -> tuple[list[int], list[int]]:
+    def auto_many(self, indices, *, ask_spikes=None, batch=None) -> tuple[list[int], list[int]] | None:
         """Propose intervals once per trace and commit all eligible rows together."""
         self.last_auto_exclusions = 0
         options = auto_spikes.settings()
@@ -224,10 +311,15 @@ class Session:
             return [], list(selected)
         traces = list(dict.fromkeys(targets.values()))
         profiles = {t for i, t in targets.items() if selected[i]["kind"] == "profile"}
-        limits = [j for j, t in enumerate(traces) if self.limit_spots and t not in profiles]
-        reports = automatic_many([self.raw["traces"][t] for t in traces],
-                                 inspect_spikes=ask_spikes is not None, limit_spots=limits,
-                                 spike_level=options.level, margins=options.margins) if targets else []
+        limits = {j for j, t in enumerate(traces) if self.limit_spots and t not in profiles}
+        records = [(self.analysis.trace(i), [None, blanks.bounds(selected[i], self.analysis.trace(i))])
+                   for i in background_ids]
+        result = _interval_reports(self.history.columns, [self.raw["traces"][t] for t in traces],
+                                   limits, records, options.level, inspect=ask_spikes is not None,
+                                   margins=options.margins, batch=batch)
+        if result is None:
+            return None
+        reports, background_reports = result
         pairs = [p["intervals"] for p in reports] if ask_spikes is not None else reports
         hits = dict(zip(traces, reports, strict=True)) if ask_spikes is not None else {}
         found = {}
@@ -265,10 +357,7 @@ class Session:
             applied.add(i)
             occupied[trace] = {i}
         if background_ids:
-            records = [(self.analysis.trace(i), [None, blanks.bounds(items[i], self.analysis.trace(i))])
-                       for i in background_ids]
-            reports = inspect_intervals(records, options.level)
-            for i, report in zip(background_ids, reports, strict=True):
+            for i, report in zip(background_ids, background_reports, strict=True):
                 events = auto_spikes.candidates(blanks.selection(items[i], self.analysis.trace(i)), report)
                 if events:
                     found[i] = events
@@ -288,7 +377,7 @@ class Session:
         if applied:
             added = sum(len(items[i].get(auto_spikes.mask_key(items[i]), ())) -
                         len(self.analysis.items[i].get(auto_spikes.mask_key(items[i]), ())) for i in applied)
-            self.edit(settings)
+            self._commit_owned(settings)
             self.last_auto_exclusions = added
         return [i for i in selected if i in applied], [i for i in selected if i not in applied]
 

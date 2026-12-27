@@ -10,7 +10,7 @@ def _text(value):
     return escape(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(value)))
 
 
-def _path(plan, points):
+def _path(points):
     # Round caps make a one-sample run visible without joining across gaps.
     commands = []
     count = 0
@@ -21,7 +21,7 @@ def _path(plan, points):
             count = 0
             continue
         x, y = pt
-        commands.append(f'{"L" if count else "M"}{plan.x(x):.3f} {plan.y(y):.3f}')
+        commands.append(f'{"L" if count else "M"}{x:.3f} {y:.3f}')
         count += 1
     if count == 1:
         commands.append("l0 0")
@@ -56,7 +56,7 @@ class SvgRenderer:
                 f'<path d="M0 -5h19" stroke="{color}" stroke-width="3"/>'
                 f'<text x="26">{_text(short)}</text></g>')
             x += cell
-            d = _path(plan, plan.curves.get(key, ()))
+            d = _path(plan.projected(key))
             traces.append(f'<g data-trace="{i}"><title>{label}</title>'
                           f'<path d="{d}" stroke="{color}"/></g>')
 

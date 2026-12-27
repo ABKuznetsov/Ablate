@@ -152,7 +152,7 @@ def validate(raw, settings):
             and not (drift.get("level_spots") and drift.get("downhole"))
             and all(type(drift.get(k, "")) is str and len(drift.get(k, "")) <= 160
                     for k in ("spot", "profile")), "Некорректные параметры дрейфа.")
-    require(type(items) is list and len(items) <= 2000, "Допускается до 2000 интервалов.")
+    require(type(items) is list, "Ожидается список интервалов.")
     if "protocol" in settings:
         from .protocol import validate_saved
         validate_saved(settings["protocol"])
@@ -382,13 +382,15 @@ def set_intervals(item, bg, signal, *, auto=False):
     item.update(bg=list(bg), signal=list(signal), auto=auto or bool(item.get("unmarked")))
 
 
-def make_series(traces, kind="spot", laser=None, speed=None, demo=False, *, background="local", auto_mark=True, gases=None):
+def make_series(traces, kind="spot", laser=None, speed=None, demo=False, *, background="local", auto_mark=True, gases=None, checkpoint=None):
     require(traces, "Для импорта нужно хотя бы одно измерение.")
     raw = {"traces": traces, "demo": demo}
     validate_raw(raw)
     items = []
     last_kind = "spot"
     for i, trace in enumerate(traces):
+        if checkpoint:
+            checkpoint()
         # Qtegra names such as NIST 610 1 line mark the following Chr runs.
         # The reference role is metadata only. Calibration is selected separately.
         words = re.findall(r"[^\W\d_]+", trace["name"].casefold())

@@ -24,17 +24,68 @@ class ProjectInput:
     def project_path(self):
         return self.paths[0] if self.kind == "project" else None
 
-    def load(self, *, kind="auto", laser=None, speed=None, background="local", auto_mark=False, gases=None):
+    def load(self, *, kind="auto", laser=None, speed=None, background="local", auto_mark=False, gases=None,
+             progress=None, checkpoint=None):
         session = Session()
         if self.kind == "project":
             session.load_path(self.project_path)
         elif self.kind == "iolite":
             session.import_iolite(self.paths[0], kind, laser, speed, auto_mark=auto_mark, gases=gases)
         elif self.kind == "tables":
-            recordings = [(path.name, path.read_bytes()) for path in self.paths]
+            recordings = ((path.name, path.read_bytes()) for path in self.paths)
             session.import_files(recordings, kind, laser, speed, background=background,
-                                 auto_mark=auto_mark, gases=gases)
+                                 auto_mark=auto_mark, gases=gases, progress=progress, checkpoint=checkpoint)
         return session
+
+
+class BatchJob:
+    """Stage results off the GUI thread. The dialog owns cancellation."""
+    title = ("Пакетная обработка", "Batch processing")
+    finishing = ("Подготовка результатов…", "Preparing results…")
+
+    def __init__(self, total, work, *args, **options):
+        from threading import Event
+        from .workload import Worker
+        self.total = total
+        self.completed = 0
+        self._stop = Event()
+        self._worker = Worker("batch")
+        self.future = self._worker.submit(work, *args, progress=self._progress,
+                                          checkpoint=self._checkpoint, **options)
+
+    def _checkpoint(self):
+        if self._stop.is_set():
+            from concurrent.futures import CancelledError
+            raise CancelledError()
+
+    def _progress(self, count):
+        self.completed = count
+
+    def progress(self):
+        done = self.future.done()
+        n = self.completed
+        label = self.finishing if n == self.total else (f"{n} / {self.total}",) * 2
+        return n, label, done
+
+    def present(self, dialog):
+        """Always stop remaining work when the desktop closes its progress dialog."""
+        try:
+            return dialog(self)
+        finally:
+            self.close()
+
+    def close(self):
+        self._stop.set()
+        self.future.cancel()
+        self._worker.shutdown()
+
+
+class TableImport(BatchJob):
+    title = ("Загрузка таблиц", "Loading tables")
+    finishing = ("Подготовка проекта…", "Preparing project…")
+
+    def __init__(self, contract, request, **options):
+        super().__init__(len(request.paths), contract.stage_project, request, **options)
 
 
 def project_input(paths):
@@ -55,7 +106,7 @@ def project_input(paths):
         if len(paths) != 1:
             raise ValueError("Откройте один архив или проект Iolite.")
         return ProjectInput("iolite", paths)
-    if len(paths) > 500 or suffixes - TABLES:
-        raise ValueError("Выберите проект Ablate, эксперимент Iolite или до 500 таблиц CSV, TSV и TXT.")
+    if suffixes - TABLES:
+        raise ValueError("Выберите проект Ablate, эксперимент Iolite или таблицы CSV, TSV и TXT.")
     return ProjectInput("tables", tuple(sorted(paths, key=_natural)))
 

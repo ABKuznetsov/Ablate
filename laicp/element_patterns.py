@@ -1,7 +1,6 @@
 """Element profiles across measurements. Axes and styling are independent of calibration."""
 from collections import Counter
-from laicp.workload import Worker
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from math import isfinite
 import re
@@ -141,6 +140,9 @@ class Line:
     color: str
     shape: int
 
+    def caption(self):
+        return f"{SHAPES[self.shape]}  №{self.index+1}   {self.name}"
+
 
 @dataclass(frozen=True)
 class Spec:
@@ -159,6 +161,10 @@ class Spec:
     legend_size: int = 100
     legend_position: tuple = (.97, .04)
     style: Style = Style()
+
+    def stem(self):
+        return "elements-" + (self.denominator or self.mode) + ("-log" if self.log else "")
+
 
 
 def symbol(key):
@@ -206,14 +212,15 @@ class Book:
             color = COLORS[(len(counts) - 1) % len(COLORS)] if not n else colors[group]
             colors[group] = color
             self.styles[i] = Line(i, name, color, n % len(SHAPES))
-        self.pool = Worker("foreground")
+        self.current = None
         self.cache = {}
 
     def t(self, ru, en):
         return ru if self.lang == "ru" else en
 
-    def close(self):
-        self.pool.shutdown(wait=False, cancel_futures=True)
+    def change(self, index, **fields):
+        line = replace(self.styles[index], **fields)
+        self.styles[index] = line if line.name.strip() else replace(line, name=self.names[index])
 
     def spec(self, ids, channels, mode, denominator, pair, log, isotopes, placement, title, width,
              legend_size=100, legend_position=(.97, .04), style=Style()):

@@ -1,9 +1,10 @@
 """Indexed acquisition columns in ACF. Keep exact JSON number types for SDK exports."""
 from array import array
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from hashlib import sha256
 import math
+from itertools import pairwise
 from operator import index
 import re
 import sys
@@ -12,6 +13,7 @@ from threading import RLock, local
 from .public import encode
 
 CHUNK = 8192
+_BATCH = 16
 _KEY = re.compile("[0-9a-f]{64}")
 
 
@@ -22,14 +24,15 @@ def store_vector(db, values):
         numbers = array("d", section)
         if sys.byteorder != "little":
             numbers.byteswap()
-        data = numbers.tobytes()
+        data = memoryview(numbers).cast("B")
         digest = sha256(data).digest()
         db.execute("INSERT OR IGNORE INTO blocks VALUES (?,?)", (digest, data))
         # Float64 is also the raw display representation. Preserve exact integers,
         # including those outside the range of consecutive float64 integers.
-        ints = [[i, v] for i, v in enumerate(section) if type(v) is int]
-        if len(ints) == len(section) and all(float(v) == v for _, v in ints):
+        if all(type(v) is int and float(v) == v for v in section):
             ints = "int"
+        else:
+            ints = [[i, v] for i, v in enumerate(section) if type(v) is int]
         parts.append([digest.hex(), ints])
     return [len(values), parts]
 
@@ -40,6 +43,10 @@ def describe(db, raw, digest, plots):
         traces.append({**trace, "time": store_vector(db, trace["time"]),
                        "channels": {k: store_vector(db, v) for k, v in trace["channels"].items()}})
     return {"layout": 1, "raw": {**raw, "traces": traces}, "digest": digest, "plots": plots}
+
+
+class BlockError(ValueError):
+    """Invalid acquisition data must not be handled as an unavailable calculation."""
 
 
 class Columns:
@@ -78,27 +85,40 @@ class Columns:
                 finally:
                     self._local.db = None
 
+    def _fetch(self, db, missing):
+        # Bound each query to 1 MiB, even for malformed block descriptors.
+        from .project_store import read_blocks
+        rows = read_blocks(db, missing, CHUNK * 8)
+        for digest, size in missing.items():
+            data = rows.get(digest)
+            if type(data) is not bytes or len(data) != size * 8 or sha256(data).digest() != digest:
+                raise BlockError("Не удалось проверить блок исходного спектра.")
+            if sys.byteorder == "little":
+                values = memoryview(data).cast("d")
+            else:
+                values = array("d", data)
+                values.byteswap()
+            if not all(abs(v) < 1e30 for v in values):
+                raise BlockError("Недопустимые значения в спектре.")
+            with self._lock:
+                self.reads += 1
+                self._blocks[digest.hex()] = values
+                while len(self._blocks) > 256:
+                    self._blocks.popitem(last=False)
+            rows[digest] = values
+        return rows
+
     def block(self, key, size):
         with self._lock:
-            if key in self._blocks:
+            values = self._blocks.get(key)
+            if values is not None:
+                if len(values) != size:
+                    raise BlockError("Неверная длина блока.")
                 self._blocks.move_to_end(key)
-                return self._blocks[key]
+                return values
         with self.reader() as db:
-            row = db.execute("SELECT payload FROM blocks WHERE digest=? AND length(payload)=?",
-                             (bytes.fromhex(key), size * 8)).fetchone()
-        if not row or type(row[0]) is not bytes or sha256(row[0]).hexdigest() != key:
-            raise ValueError("Не удалось проверить блок исходного спектра. Откройте исправную копию проекта.")
-        values = array("d", row[0])
-        if sys.byteorder != "little":
-            values.byteswap()
-        if not all(abs(v) < 1e30 for v in values):
-            raise ValueError("Недопустимые значения в спектре.")
-        with self._lock:
-            self.reads += 1
-            self._blocks[key] = values
-            while len(self._blocks) > 256:
-                self._blocks.popitem(last=False)
-        return values
+            digest = bytes.fromhex(key)
+            return self._fetch(db, {digest: size})[digest]
 
     def payload(self):
         with self.reader():
@@ -134,28 +154,49 @@ class Vector(list):
                     return decoded[self._id, n]
         values = self.owner.block(key, length)
         if len(values) != length:
-            raise ValueError("Неверная длина блока.")
+            raise BlockError("Неверная длина блока.")
         if ints == "int":
             if not all(v.is_integer() for v in values):
-                raise ValueError("Неверный тип отсчёта.")
+                raise BlockError("Неверный тип отсчёта.")
             values = list(map(int, values))
         elif ints:
             values = list(values)
             for i, v in ints:
                 if type(v) is not int or type(i) is not int or not 0 <= i < length or float(v) != values[i]:
-                    raise ValueError("Некорректный отсчёт.")
+                    raise BlockError("Некорректный отсчёт.")
                 values[i] = v
         if self.clock:
-            if any(a >= b for a, b in zip(values, values[1:])):
-                raise ValueError("Время должно строго возрастать.")
+            if any(a >= b for a, b in pairwise(values)):
+                raise BlockError("Время должно строго возрастать.")
             if n and self.owner.block(self.parts[n-1][0], CHUNK)[-1] >= values[0]:
-                raise ValueError("Нарушен порядок временных блоков.")
+                raise BlockError("Нарушен порядок временных блоков.")
         if ints or self.clock:
             with self.owner._lock:
                 decoded[self._id, n] = values
                 while len(decoded) > 64:
                     decoded.popitem(last=False)
         return values
+
+    def _range(self, lo, hi, stack):
+        db = None
+        out = []
+        first, stop = lo // CHUNK, (hi + CHUNK - 1) // CHUNK
+        for start in range(first, stop, _BATCH):
+            indices = range(start, min(stop, start + _BATCH))
+            with self.owner._lock:
+                missing = {bytes.fromhex(self.parts[n][0]): min(self.size - n * CHUNK, CHUNK)
+                           for n in indices if self.parts[n][0] not in self.owner._blocks
+                           and (self._id, n) not in self.owner._decoded}
+            if missing:
+                # Open lazily so a cached range never touches SQLite.
+                if db is None:
+                    db = stack.enter_context(self.owner.reader())
+                self.owner._fetch(db, missing)
+            for n in indices:
+                section = self._section(n)
+                left, right = max(0, lo - n * CHUNK), hi - n * CHUNK
+                out.extend(section if not left and right >= len(section) else section[left:right])
+        return out
 
     def __iter__(self):
         for n in range(len(self.parts)):
@@ -166,12 +207,14 @@ class Vector(list):
             lo, hi, step = item.indices(self.size)
             if step != 1:
                 return [self[i] for i in range(lo, hi, step)]
-            out = []
-            while lo < hi:
+            if lo >= hi:
+                return []
+            if lo // CHUNK == (hi - 1) // CHUNK:
                 n, offset = divmod(lo, CHUNK)
-                out.extend(self._section(n)[offset:offset + hi-lo])
-                lo = (n+1) * CHUNK
-            return out
+                part = self._section(n)[offset:offset + hi-lo]
+                return part if isinstance(part, list) else list(part)
+            with ExitStack() as stack:
+                return self._range(lo, hi, stack)
         i = index(item)
         if i < 0:
             i += self.size
@@ -181,7 +224,8 @@ class Vector(list):
         return self._section(n)[offset]
 
     def __eq__(self, other):
-        return self is other or (isinstance(other, list) and list(self) == list(other))
+        return self is other or (isinstance(other, list) and len(self) == len(other)
+                                 and all(a is b or a == b for a, b in zip(self, other)))
 
     def __ne__(self, other):
         return not self == other
@@ -190,10 +234,19 @@ class Vector(list):
         return any(x == v for x in self)
 
     def __reversed__(self):
-        return iter(self[::-1])
+        for n in reversed(range(len(self.parts))):
+            yield from reversed(self._section(n))
 
-    def index(self, value, *args):
-        return list(self).index(value, *args)
+    def index(self, value, start=0, stop=sys.maxsize, /):
+        lo, hi, _ = slice(index(start), index(stop)).indices(self.size)
+        while lo < hi:
+            n, offset = divmod(lo, CHUNK)
+            section = self._section(n)
+            for i in range(offset, min(len(section), hi - n * CHUNK)):
+                if section[i] == value:
+                    return n * CHUNK + i
+            lo = (n + 1) * CHUNK
+        raise ValueError(f"{value!r} is not in list")
 
     def count(self, value):
         return sum(v == value for v in self)

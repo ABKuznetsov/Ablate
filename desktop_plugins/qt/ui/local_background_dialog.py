@@ -1,5 +1,5 @@
 """Inspect channel advisories without blocking the rest of the series."""
-from laicp.workload import Worker
+from .preview_queue import PreviewQueue
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QIcon
@@ -13,7 +13,6 @@ from laicp.notation import isotope
 from .style import icon
 
 
-_WORKER = Worker("interactive")
 _METHODS = {"mean": "Локальное среднее", "median": "Локальная медиана",
             "linear": "Тренд по окну пробы", "reset": "Как в серии"}
 
@@ -96,11 +95,10 @@ class LocalBackgroundDialog(Dialog):
         self.shell, self.snapshot = owner.shell, owner.a
         self.setWindowTitle("Фон измерения")
         self.resize(1010, 545)
-        self.draft = self.future = self.jump = None
+        self.draft = self.jump = None
         self.delay = QTimer(self, singleShot=True, interval=125)
         self.delay.timeout.connect(self.start)
-        self.poll = QTimer(self, interval=35)
-        self.poll.timeout.connect(self.finish_preview)
+        self.queue = PreviewQueue(self, priority="interactive")
         self.alerts = affected(owner.a, owner)
         self.measurement = combo({})
         self.measurement.setProperty("keepText", True)
@@ -231,17 +229,15 @@ class LocalBackgroundDialog(Dialog):
             choice = self.method.currentData()
             self.draft = self.owner.contract.local_background_draft(
                 self.i, self.selected(), None if choice == "reset" else choice)
-            self.future = _WORKER.submit(self.draft.preview_background, self.selected())
-            self.poll.start()
+            self.queue.request(self.finish_preview, self.draft.preview_background, self.selected())
         except ValueError as exc:
             self.note.setText(tr(str(exc)))
 
-    def finish_preview(self):
-        if self.future is None or not self.future.done():
-            return
-        self.poll.stop()
+    def finish_preview(self, response):
         try:
-            result = self.future.result()
+            if self.snapshot is not self.owner.a:
+                raise ValueError("Данные изменились. Обновите предпросмотр.")
+            result = response.result()
             changed = self.draft.preview.settings != self.snapshot.settings
             selected = set(self.selected())
             negative = []
@@ -282,10 +278,8 @@ class LocalBackgroundDialog(Dialog):
 
     def stop(self):
         self.delay.stop()
-        self.poll.stop()
-        if self.future is not None:
-            self.future.cancel()
-        self.draft = self.future = None
+        self.queue.cancel()
+        self.draft = None
 
     def done(self, result):
         self.stop()

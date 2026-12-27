@@ -1,0 +1,5 @@
+{"n": 10000, "c": 6, "experimental": false, "stage": "create", "ms": 2637.35, "peakMiB": 328.3}
+{"n": 10000, "c": 6, "experimental": false, "stage": "save", "ms": 3027.16, "peakMiB": 339.1}
+{"n": 10000, "c": 6, "experimental": false, "stage": "load", "ms": 1020.36, "peakMiB": 339.1}
+{"n": 10000, "c": 6, "experimental": false, "stage": "display", "ms": 2004.74, "peakMiB": 349.9}
+{"n": 10000, "c": 6, "experimental": false, "stage": "refresh", "ms": 75.12, "peakMiB": 349.9, "worst": 138.19}

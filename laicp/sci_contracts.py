@@ -63,7 +63,7 @@ def _record(row, scope, keys, n):
     links = {"references", "internals"} if scope == "calibration" else set()
     _check(type(row) is dict and row.keys() == {"role", "kind", "trace", "time_s", *fields, *links})
     _check(row["role"] in ("sample", "reference") and row["kind"] in ("spot", "profile")
-           and type(row["trace"]) is int and 0 <= row["trace"] < 2000
+           and type(row["trace"]) is int and row["trace"] >= 0
            and (row["time_s"] is None or numeric(row["time_s"])))
     if scope == "standards":
         _check(row["role"] == "reference")
@@ -94,7 +94,7 @@ def validate_input(method, data, limit=1_000_000):
     if scope in BATCH:
         rows = data.get("records")
         _check(data.keys() == {"records", "channels"} and type(rows) is list and
-               1 <= len(rows) <= min(2000, limit), "Нет подходящих измерений для научного метода.")
+               1 <= len(rows) <= limit, "Нет подходящих измерений для научного метода.")
         for row in rows:
             _record(row, scope, keys, len(rows))
         if scope == "calibration":

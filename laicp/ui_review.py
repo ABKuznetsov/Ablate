@@ -103,6 +103,28 @@ def matches(query, favorites, marks, text):
             or any(query in s for s in tags))
 
 
+def visible_rows(a, rows, marks, states, flagged, query, favorites, status, tip):
+    """Keep the original group order and count matches before the state filter."""
+    counts = dict.fromkeys(FILTERS, 0)
+    visible = []
+    query = query.strip().casefold()
+    for _, _, members in rows:
+        shown = []
+        for i in members:
+            item = a.items[i]
+            if query or favorites:
+                tags = marks.get(str(item["trace"]), {})
+                text = f"{i+1} {tip(i)}" if query and not query.startswith("#") else ""
+                if not matches(query, favorites, tags, text):
+                    continue
+            for key in filters(item, states[i], i in flagged):
+                counts[key] = counts.get(key, 0) + 1
+                if key == status:
+                    shown.append(i)
+        visible.append(shown)
+    return visible, counts
+
+
 def inspection_options(a):
     return dict(min_count=5, rsd_limit=30, calibration=bool(a.internals or a.references))
 

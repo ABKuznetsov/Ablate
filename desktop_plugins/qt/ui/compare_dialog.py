@@ -1,9 +1,10 @@
 """Independent, read-only plots with an editable selection of measurements per plot."""
 from laicp.workload import Worker
+from .preview_queue import PreviewQueue
 from copy import copy
 from math import ceil
 
-from PySide6.QtCore import QEvent, QIODevice, QRectF, QSaveFile, QSignalBlocker, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QRectF, QSignalBlocker, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QLineEdit, QListView, QListWidget,
                                QListWidgetItem, QMenu, QScrollArea, QSizePolicy, QStyledItemDelegate, QWidget)
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QLineEdit, QListV
 from laicp import calibration, folders, units
 from laicp.comparison_data import compare, _display_grid, overlay
 from .controls import button, combo, label, lay, row
+from .image_io import save_png
 from .dialogs import Dialog
 from laicp.language import tr
 from laicp.navigation import bound_x
@@ -99,9 +101,8 @@ class _PlotCard(QFrame):
         self.setObjectName("comparePane")
         self.indices = tuple(indices)
         self.average = average
-        self.future = self.report = None
-        self.timer = QTimer(self, interval=40)
-        self.timer.timeout.connect(self.poll)
+        self.report = None
+        self.queue = PreviewQueue(self, worker=_WORKER)
         self.plot = _ComparisonPlot()
         self.plot.intervals_locked = True
         self.title = button("", self.activate, "bar")
@@ -222,29 +223,19 @@ class _PlotCard(QFrame):
                 self.mode.addItem(tr("Отношение к ВС") + " · " + isotope(current.partition(":")[2]), current)
             self.mode.setCurrentIndex(max(0, self.mode.findData(current)))
 
-    def cancel(self):
-        self.timer.stop()
-        if self.future is not None:
-            self.future.cancel()
-            self.future = None
-
     def load(self):
-        self.cancel()
+        self.queue.cancel()
         self.report = None
         self.mode.setToolTip(self.mode.currentText())
         if self.indices:
             periods = int(self.average[1:]) if isinstance(self.average, str) else 0
-            self.future = _WORKER.submit(compare, self.dialog.shell, self.indices, self.channel.currentData(),
+            self.queue.request(self.poll, compare, self.dialog.shell, self.indices, self.channel.currentData(),
                                          self.mode.currentData(), align=self.dialog.origin.currentData() == "aligned",
                                          unit=self.dialog.unit, periods=periods, smooth=0 if periods else self.average)
-            self.timer.start()
+
         self.draw()
 
-    def poll(self):
-        if self.future is None or not self.future.done():
-            return
-        self.timer.stop()
-        job, self.future = self.future, None
+    def poll(self, job):
         try:
             self.report = job.result()
         except Exception as exc:
@@ -475,7 +466,7 @@ class CompareDialog(Dialog):
             return
         i = self.cards.index(card)
         self.cards.remove(card)
-        card.cancel()
+        card.queue.cancel()
         card.setParent(None)
         card.deleteLater()
         self.activate(self.cards[min(i, len(self.cards)-1)] if self.active is card else self.active)
@@ -695,7 +686,7 @@ class CompareDialog(Dialog):
 
     def finish(self):
         for card in self.cards:
-            card.cancel()
+            card.queue.cancel()
         self.owner._comparison_state = dict(project=self.project, colors=self._colors.copy(),
                                             graphs=[c.spec() for c in self.cards], active=self.cards.index(self.active),
                                             origin=self.origin.currentIndex(), linked=self.link.isChecked(),
@@ -739,10 +730,7 @@ class CompareDialog(Dialog):
         if not path:
             return
         try:
-            image = self.snapshot()
-            target = QSaveFile(path)
-            if not (target.open(QIODevice.WriteOnly) and image.save(target, "PNG") and target.commit()):
-                raise OSError(target.errorString())
+            save_png(path, self.snapshot())
             folders.remember("figures", path)
             self.status.setText(path)
         except (ValueError, OSError) as exc:

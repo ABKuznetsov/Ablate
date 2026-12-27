@@ -1,11 +1,12 @@
 """Profile and Fourier views of a selected measurement, independent of the raw trace."""
 
 import math
-import re
 
-from PySide6.QtCore import QIODevice, QSaveFile, QSignalBlocker, Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import QApplication, QCheckBox, QFileDialog, QLineEdit, QScrollArea, QWidget
 
+from laicp.file_io import export_stem, write_file
+from .image_io import save_png
 from .dialogs import Dialog
 from laicp import folders
 from .controls import button, combo, frame, label, lay, number, row, shown
@@ -343,25 +344,21 @@ class AnalysisDialog(Dialog):
                       if ext == "png" and self._trial_laser else "")
             filename = title + "  ·  " + channel + suffix
             title += "  ·  " + isotope(channel) + suffix
-        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", filename)[:140]
+        stem = export_stem(filename)[:140]
         kind = "figures" if ext == "png" else "export"
         suggested = folders.last(kind) / f"{stem}.{ext}"
         path, _ = QFileDialog.getSaveFileName(self, self.title, str(suggested), f"{ext.upper()} (*.{ext})")
         if not path:
             return
-        file = QSaveFile(path if path.lower().endswith("."+ext) else path+"."+ext)
+        if not path.lower().endswith("."+ext):
+            path += "."+ext
         try:
-            if not file.open(QIODevice.OpenModeFlag.WriteOnly):
-                raise OSError(file.errorString())
             if ext == "png":
-                ok = self.plot.snapshot(title).save(file, "PNG")
+                save_png(path, self.plot.snapshot(title))
             else:
                 op = "profile_csv" if self.profile else "fft_csv"
                 periods = self.periods.currentData() if self.profile else 0
-                data = self.owner.session.export(op, self.index, channel, periods)
-                ok = file.write(data) == len(data)
-            if not ok or not file.commit():
-                raise OSError(file.errorString())
+                write_file(path, self.owner.session.export(op, self.index, channel, periods))
             folders.remember(kind, path)
         except (ValueError, OSError) as exc:
             self.note.setText(f"Не удалось сохранить файл. {exc}")

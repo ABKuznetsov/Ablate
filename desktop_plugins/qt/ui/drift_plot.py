@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QSizePolicy
 
 from .controls import shown
 from laicp.figure import _isotope, _linear
+from laicp.navigation import axis
 from laicp.language import tr
 from .plot import _AXIS, _Graph, _font, _line
 from laicp.shell import KINDS, ROLES
@@ -124,7 +125,7 @@ class DriftPlot(_Graph):
             lo, hi = _limits(times, 10 / upper.width())
 
             def px(t):
-                return upper.left() + upper.width() * (t - lo) / (hi - lo)
+                return upper.left() + axis(lo, hi, upper.width()).x(t)
 
             self._header(p, 17 + extra, True)
             self._names(p, upper, px, 26 + extra)
@@ -236,7 +237,7 @@ class DriftPlot(_Graph):
         lo, hi = limits
 
         def py(v):
-            return area.bottom() - area.height() * (v - lo) / (hi - lo)
+            return area.bottom() - axis(lo, hi, area.height()).x(v)
 
         for value in _linear(lo, hi, max(2, area.height() / (32 * self._space))):
             self._y_tick(p, area, py(value), value)

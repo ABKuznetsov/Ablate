@@ -1,33 +1,13 @@
 """Tk browser for the shared GeoReM cache. Only explicit commands make requests."""
-from queue import Empty, SimpleQueue
-import re
-from threading import Thread
+from queue import Empty
 import tkinter as tk
 from tkinter import ttk
 
-from . import georem_online
+from . import georem_cache, georem_online
 from .georem_cache import GeoCache, saved_records
 from .notation import isotope
-from .standards import matched_key, value_info
+from .standards import value_info
 from .tk_calibration import _Dialog, _bar, _button, _panes, _select, _table
-
-
-def _search(text):
-    return re.sub(r"nistsrm(?=\d)", "nist", re.sub(r"[\W_]", "", text.casefold()))
-
-
-def _fetch(queue, kind, names):
-    # Never pass UI objects, paths or project data to the network thread.
-    try:
-        if names is None:
-            result = georem_online.fetch_catalog(kind)
-        else:
-            aqueous = {}
-            records, warnings = georem_online.fetch_records(kind, names, aqueous=aqueous)
-            result = records, warnings, aqueous
-        queue.put((result, ""))
-    except Exception as exc:
-        queue.put((None, str(exc) or type(exc).__name__))
 
 
 class GeoDialog(_Dialog):
@@ -104,28 +84,24 @@ class GeoDialog(_Dialog):
         except (ValueError, OSError) as exc:
             self.error(exc)
         self.date.configure(text=date)
-        for key, docs in self.saved.items():
-            self.names.setdefault(key, docs[0]["name"])
+        self.names, self.rows = georem_cache.catalog_rows(self.names, self.saved)
         self.query.set("")
 
     def filter(self, *_):
         if self.job:
             return
-        term, local = _search(self.query.get()), self.local.get()
+        rows, active = georem_cache.matches(self.rows, self.query.get(), self.local.get(),
+                                             self.cached, self.saved, self.key)
         self.materials.delete(*self.materials.get_children())
         self.keys = []
-        for key, label in self.names.items():
-            if term and term not in _search(label + " " + key):
-                continue
-            if local and key not in self.saved and key not in self.cached:
-                continue
+        for key, label, _ in rows:
             state = (self.t("В библиотеке", "Saved") if key in self.saved else
                      self.t("Скачан", "Cached") if key in self.cached else self.t("Онлайн", "Online"))
             self.materials.insert("", "end", iid=str(len(self.keys)), values=(label, state))
             self.keys.append(key)
         self.count.configure(text=f"{len(self.keys)} / {len(self.names)}")
-        if self.key in self.keys or len(self.keys) == 1:
-            _select(self.materials, [self.keys.index(self.key) if self.key in self.keys else 0])
+        if active >= 0:
+            _select(self.materials, [active])
         self.select(force=True)
 
     def select(self, *_, force=False):
@@ -136,17 +112,10 @@ class GeoDialog(_Dialog):
         if key == self.key and not force:
             return
         self.key = key
-        self.docs, warnings, self.aqueous = [], [], []
-        if key in self.cached:
-            try:
-                self.docs, warnings, self.aqueous = self.cache.preview(self.mode, key)
-            except (ValueError, OSError, TypeError, KeyError) as exc:
-                warnings = [str(exc)]
-        self.docs = self.docs or self.saved.get(key, [])
+        self.docs, warnings, self.aqueous = self.cache.selection(self.mode, key, self.cached, self.saved)
         self.options.delete(*self.options.get_children())
         for i, doc in enumerate(self.docs):
-            n = sum(bool(matched_key(doc["values"], k)) for k in self.channels)
-            covered = f"{n}/{len(self.channels)}" if self.channels else "—"
+            covered = georem_cache.coverage(doc, self.channels)
             self.options.insert("", "end", iid=str(i), values=(doc["name"], len(doc["values"]), covered))
         if self.aqueous:
             self.options.insert("", "end", iid=str(len(self.docs)),
@@ -217,11 +186,9 @@ class GeoDialog(_Dialog):
     def start(self, names, bulk=False):
         if self.job:
             return
-        queue = SimpleQueue()
-        self.job = (queue, names, bulk)
+        self.job = (georem_online.start(self.mode, names), names, bulk)
         self.status.configure(text=self.t("Загрузка GeoReM…", "Loading GeoReM…"))
         self.controls()
-        Thread(target=_fetch, args=(queue, self.mode, names), daemon=True).start()
         self.pending = self.after(60, self.poll)
 
     def poll(self):
@@ -255,8 +222,7 @@ class GeoDialog(_Dialog):
 
     def save_all(self):
         try:
-            records = [doc for k in self.names if k in self.cached and k not in self.saved
-                       for doc in self.cache.preview(self.mode, k)[0]]
+            records = self.cache.pending_records(self.mode, self.names, self.cached, self.saved)
             if records:
                 self.owner.reload(self.store.add_imports(records)[0])
                 self.saved = saved_records(self.mode, self.owner.entries)

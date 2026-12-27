@@ -2,12 +2,12 @@
 import tkinter as tk
 from tkinter import ttk
 
-from . import ui_review
+from . import ui_processing, ui_review
 from .integration import edit_interval
 from .notation import isotope
 from .series import DEFAULT_COUNT_POOL, DEFAULT_DESPIKE_THRESHOLD, require
 from .shell import Shell, period_options
-from .tk_processing import _fmt, _number
+from .tk_processing import TkPreview, _fmt, _number
 from .ui_intervals import INTERVALS
 from .ui_processing import PROCESSING, Controls
 
@@ -261,6 +261,7 @@ class Inspector(ttk.Frame):
                 self.d.status.set(self.t("Проверка видимых измерений завершена.", "Visible measurements reviewed."))
 
     def _processing(self):
+        self.queue = TkPreview(self)
         page, t = self.processing, self.t
         spec = self.proc_controls
         caption = spec.label
@@ -349,22 +350,24 @@ class Inspector(ttk.Frame):
     def compute(self, mode="preview"):
         require(self.snapshot is self.d.session.analysis and self.index == self.d.index)
         contract = self.d.contract
-        options = dict(model=self.model.key(), same_kind=self.same.get())
-        if self.model.key() == "poisson":
-            options["pool"] = self.pool.key()
-        if mode == "bg":
-            draft = contract.background_draft(self.index, self.bg.key(), **options)
-        else:
-            if self.spikes.get():
-                options["despike_threshold"] = self.threshold.key()
-            draft = contract.processing_draft(self.index, self.bg.key(), self.spikes.get(), self.periods.key(), **options)
-        rows = draft.compute()
+        draft = ui_processing.request(
+            contract, self.index, self.bg.key(), self.model.key(), self.pool.key(),
+            same_kind=self.same.get(), background_only=mode == "bg", spikes=self.spikes.get(),
+            threshold=self.threshold.key(), periods=self.periods.key())
+        self.check.configure(text=self.t("Расчёт…", "Calculating…"))
+        self.queue.processing(self.d, draft, lambda r: self._run(lambda: self.finish(draft, mode, r)))
+
+    def finish(self, draft, mode, result):
+        if result.exception() is not None:
+            self.check.configure(text=str(result.exception()))
+            return
         if mode == "preview":
-            self.rows = (self.snapshot.results(self.index), rows)
+            self.rows = (self.snapshot.results(self.index), result.result())
             self._values()
         else:
             pending = self.spikes.get(), self.threshold.key(), self.periods.key(), self.same.get()
-            contract.commit_processing(draft)
+            self.check.configure(text="")
+            self.d.contract.commit_processing(draft)
             self.d.refresh()
             if mode == "bg":
                 spikes, threshold, periods, same = pending
@@ -468,6 +471,7 @@ class Inspector(ttk.Frame):
     def refresh(self):
         d, t = self.d, self.t
         if self.snapshot is not d.session.analysis or self.index != d.index:
+            self.queue.cancel()
             self.process_dirty = True
             self.rows = ({}, {})
         self.snapshot, self.index = a, i = d.session.analysis, d.index

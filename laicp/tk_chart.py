@@ -1,11 +1,13 @@
 """Tk chart controls. Views and exports borrow data from the same headless Shell."""
 from bisect import bisect_left, bisect_right
 from dataclasses import replace
+from itertools import chain
 from math import ceil, log10
 import tkinter as tk
 from tkinter import font, ttk
 
 from . import units
+from .navigation import axis, bound_x, zoom_x
 from .display.series import crop_chart as crop
 from .integration import _nearest
 from .notation import isotope
@@ -200,7 +202,7 @@ class ChartTools:
         if not (LEFT <= event.x <= LEFT+p.width and TOP <= event.y <= TOP+p.height):
             return
         lo, hi = p.xlim
-        point = min(hi, max(lo, lo+(event.x-LEFT)*(hi-lo)/p.width))
+        point = min(hi, max(lo, p.viewport.time_at(event.x-LEFT)))
         i = _nearest(chart.x, point)
         if self.mode.get() == "trend" and i >= len(self.data["rows"]):
             return
@@ -312,9 +314,7 @@ class ChartTools:
 
     def range_x(self, start, span):
         lo, hi = self.chart.x[0], self.chart.x[-1]
-        span = min(span, hi-lo)
-        start = min(max(start, lo), hi-span)
-        self.bounds = (start, min(hi, start+span))
+        self.bounds = bound_x(start, span, (lo, hi))
         self.redraw()
 
     def zoom(self, event):
@@ -330,7 +330,8 @@ class ChartTools:
         lo, hi = self.bounds or self.plan.xlim
         x = self.chart.x
         span = min(x[-1]-x[0], max((x[-1]-x[0])/(len(x)-1), (hi-lo)*factor))
-        self.range_x(lo+ratio*(hi-lo-span), span)
+        left, right = zoom_x((lo, hi), (hi-lo)/span, ratio)
+        self.range_x(left, right-left)
 
     def _hit_region(self, x, y):
         if not self.plan or not (TOP-24 <= y <= TOP+self.plan.height):
@@ -392,7 +393,7 @@ class ChartTools:
         times = self.session.analysis.trace(self.index)["time"]
         lo, hi = self.plan.xlim
         def index(point):
-            stamp = min(hi, max(lo, lo+(point-LEFT)*(hi-lo)/self.plan.width)) - self.region_offset
+            stamp = min(hi, max(lo, self.plan.viewport.time_at(point-LEFT))) - self.region_offset
             return _nearest(times, max(times[0], min(stamp, times[-1])))
         first, last = index(self.drag[1]), index(x)
         if self.drag[0] == "new":
@@ -423,7 +424,8 @@ class ChartTools:
             return
         if self.drag[0] == "pan":
             lo, hi = self.drag[2]
-            self.range_x(lo+(self.drag[1]-event.x)*(hi-lo)/self.plan.width, hi-lo)
+            view = axis(lo, hi, self.plan.width).pan(self.drag[1]-event.x)
+            self.range_x(view.start, hi-lo)
             return
         p = self.plan
         times = self.session.analysis.trace(self.index)["time"]
@@ -610,6 +612,7 @@ class ChartTools:
         c = self.canvas
         step = plan.height/len(plan.curves)
         low, high = plan.ylim
+        intensity = axis(low, high, 1)
         for row, (key, points) in enumerate(plan.curves.items()):
             y = TOP+row*step
             cells = {}
@@ -618,7 +621,7 @@ class ChartTools:
                     x = int(plan.x(point[0])//3)
                     cells[x] = max(cells.get(x, low), point[1])
             for x, value in cells.items():
-                k = max(0, min(1, (value-low)/(high-low)))
+                k = max(0, min(1, intensity.x(value)))
                 color = "#%02x%02x%02x" % (int(246-163*k), int(240-210*k), int(253-111*k))
                 c.create_rectangle(LEFT+3*x, y, LEFT+3*x+3, y+step, fill=color, outline="")
             if step >= 13:
@@ -729,9 +732,9 @@ class Compare(tk.Toplevel):
         for i, plan in series:
             p = replace(plan, xlim=xlim, ylim=ylim)
             line = []
-            for pt in [*p.curves[channel], None]:
+            for pt in chain(p.projected(channel), (None,)):
                 if pt is not None:
-                    line.extend((80+p.x(pt[0]), 30+p.y(pt[1])))
+                    line.extend((80+pt[0], 30+pt[1]))
                 elif line:
                     color = PALETTE[i % len(PALETTE)]
                     if len(line)>2:

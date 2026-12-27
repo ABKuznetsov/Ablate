@@ -5,9 +5,13 @@ for the lifetime of a chart. A None vertex breaks a stroke.
 """
 from collections.abc import Mapping, Sequence
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import math
 from typing import Protocol, TypeVar
+
+from scientific_core.ui_model import PlotFrame, PlotModel, PlotViewport
+from scientific_core.data import TimeSeries
+from ..navigation import axis
 
 
 Point = tuple[float, float]
@@ -24,14 +28,37 @@ class RenderPlan:
     ylim: Limits
     colors: Mapping[str, str]
     fast: bool = False
+    frame: PlotFrame | None = field(default=None, repr=False, compare=False)
+    viewport: PlotViewport = field(init=False, repr=False)
+    _vertical: PlotViewport = field(init=False, repr=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, "viewport", PlotViewport(*self.xlim, self.width, self.height,
+                                                         y_range=tuple(self.ylim)))
+        object.__setattr__(self, "_vertical", axis(*self.ylim, self.height))
+
+    def projected(self, key):
+        """Project Core paths into the padded plot or a shared comparison axis."""
+        frame = self.frame
+        if frame is not None and key in frame.paths and frame.bounds:
+            view = frame.viewport
+            lo, hi = frame.bounds
+            if frame.scale == "log":
+                lo, hi = math.log10(lo), math.log10(hi)
+            left, right = self.x(view.start), self.x(view.end)
+            top, bottom = self.y(hi), self.y(lo)
+            sx, sy = (right - left) / view.width, (bottom - top) / view.height
+            for point in frame.paths[key]:
+                yield None if point is None else (left + point[0]*sx, top + point[1]*sy)
+        else:
+            for point in self.curves[key]:
+                yield None if point is None else (self.x(point[0]), self.y(point[1]))
 
     def x(self, value):
-        left, right = self.xlim
-        return (value-left) * (self.width/(right-left))
+        return self.viewport.x(value)
 
     def y(self, value):
-        low, high = self.ylim
-        return self.height - (value-low) * (self.height/(high-low))
+        return self.height - self._vertical.x(value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,20 +78,53 @@ class Chart:
                 or any(len(row) != len(self.x) for row in self.series.values())):
             raise ValueError("Invalid graph dimensions or time axis.")
         limits = self.x[0], self.x[-1]
-        curves = None
-        if self.joined and not full and len(self.x) > width:
-            # Tk calls the same physical-pixel M4 reducer as the Qt viewport.
-            # Unlike Qt, Tk already supplies cropped data and needs no index.
-            from laicp.display.motion import screen_curves
-            curves = screen_curves(self.x, self.series, self.log, width)
-        if curves is None:
-            curves = {key: curve(self.x, y, 0, len(self.x), 0, self.log)
-                      for key, y in self.series.items()}
-        ranges = [r for points in curves.values() if (r := curve_range(points))]
+        dense = self.joined and not full and len(self.x) > width
+        frame, prepared = prepare_curves(self.x, self.series, width, height, self.log, full=not dense)
+        curves = {key: row[1] for key, row in prepared.items()}
+        ranges = [row[2] for row in prepared.values() if row[2]]
         if not ranges:
             raise ValueError("No visible values on this scale.")
         yrange = auto_y((min(r[0] for r in ranges), max(r[1] for r in ranges)), self.log)
-        return RenderPlan(width, height, curves, limits, yrange, self.colors)
+        return RenderPlan(width, height, curves, limits, yrange, self.colors, frame=frame)
+
+
+def prepare_curves(times, rows, width, height, log, *, full):
+    """Prepare a shared Core frame or read a full-resolution Core window."""
+    from .motion import MappedSeries, _prepared, screen_prepared
+    mapped = not full and all(isinstance(row, MappedSeries) and row.extrema for row in rows.values())
+    if len(times) > 1 and rows and times[0] < times[-1]:
+        # Avoid a second array of projected vertices on large exports.
+        if mapped or (full and len(times) * len(rows) > 100_000):
+            prepared = screen_prepared(times, rows, log, None if full else width)
+            if prepared is not None:
+                return None, prepared
+        else:
+            frame = _frame(times, rows, width, height, log, full=full)
+            if frame is not None:
+                return frame, _prepared(frame.window, log)
+    # Unordered categories, duplicate timestamps or a single observation.
+    prepared = {}
+    for key, values in rows.items():
+        points = _samples(times, values, 0, len(times), log)
+        prepared[key] = None, points, curve_range(points)
+    return None, prepared
+
+
+def _frame(times, rows, width, height, log, *, full):
+    """Use Core for aligned series, preserving raw samples on export."""
+    try:
+        series = TimeSeries(times, rows, cache_points=0)
+    except (TypeError, ValueError):
+        return None
+    try:
+        model = PlotModel(series, scale="log" if log else "linear", aggregation="m4")
+        try:
+            view = PlotViewport(times[0], times[-1], width, height)
+            return model.frame(view, full=full, max_points=2 * len(times) * len(rows))
+        finally:
+            model.close()
+    finally:
+        series.close()
 
 
 def crop_chart(chart, bounds):
@@ -109,46 +169,31 @@ def auto_y(ys, log, *, lanes=False, zero=False):
 
 
 def curve(x, y, start, stop, pixel, log):
-    """Keep ordered extrema per pixel, splitting the path at every missing run."""
+    """Use Core M4 for dense previews. Full-resolution exports keep every point."""
+    if pixel > 0 and stop - start > 1:
+        span = x[stop - 1] - x[start]
+        width = span / pixel
+        if 0 < width < stop - start:
+            from .motion import screen_curves
+            curves = screen_curves(x[start:stop], {"signal": y[start:stop]}, log, max(1, round(width)))
+            if curves is not None:
+                return list(curves["signal"])
+    if stop - start > 1:
+        from .motion import screen_prepared
+        times = x if start == 0 and stop == len(x) else x[start:stop]
+        values = y if start == 0 and stop == len(y) else y[start:stop]
+        exact = screen_prepared(times, {"signal": values}, log, None)
+        if exact is not None:
+            return exact["signal"][1]
+    return _samples(x, y, start, stop, log)
+
+
+def _samples(x, y, start, stop, log):
     points = []
-    if not pixel:
-        for i in range(start, stop):
-            v = y[i]
-            if v is not None and math.isfinite(v) and (not log or v > 0):
-                points.append((x[i], math.log10(v) if log else v))
-            elif points and points[-1] is not None:
-                points.append(None)
-        return points
-    edge = -math.inf
-    low = high = None
     for i in range(start, stop):
         v = y[i]
-        valid = v is not None and math.isfinite(v) and (not log or v > 0)
-        if not valid or x[i] >= edge:
-            if low is not None:
-                # Retain exact endpoints of each trace, even on a flat plateau.
-                if (not points or points[-1] is None) and first < min(low, high):
-                    points.append(first)
-                points.append(min(low, high))
-                if high != low:
-                    points.append(max(low, high))
-                if not valid and i-1 > max(low, high):
-                    points.append(i-1)
-                low = high = None
-            if not valid:
-                if points and points[-1] is not None:
-                    points.append(None)
-                edge = -math.inf
-                continue
-            edge = x[i] + pixel
-            first = low = high = i
-        elif v < y[low]:
-            low = i
-        elif v > y[high]:
-            high = i
-    if low is not None:
-        if (not points or points[-1] is None) and first < min(low, high):
-            points.append(first)
-        points.extend(sorted({low, high, stop - 1}))
-    return [(x[i], math.log10(y[i]) if log else y[i]) if i is not None else None
-            for i in points]
+        if v is not None and math.isfinite(v) and (not log or v > 0):
+            points.append((x[i], math.log10(v) if log else v))
+        elif points and points[-1] is not None:
+            points.append(None)
+    return points

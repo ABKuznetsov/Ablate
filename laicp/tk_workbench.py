@@ -4,6 +4,7 @@ import tkinter as tk
 
 from pathlib import Path
 from tkinter import ttk, filedialog
+from .file_io import write_file
 from . import desktop_api, ui_schema, units
 
 # Aliases for the command names used internally by the Tk dialogs.
@@ -87,11 +88,10 @@ def invoke(d, key):
         if key == "comparison":
             return d.compare()
         if key.endswith(("_csv", "_xlsx")):
-            from .tk_shell import _write
             data = d.session.export(key, d.index, next(iter(d.channels.selection()), ""), unit=d.unit.get())
             path = d.target("." + key.split("_")[-1])
             if path:
-                _write(path, data)
+                write_file(path, data)
                 d.status.set(str(path))
             return
         if key in ("library", "calibration", "bindings"):

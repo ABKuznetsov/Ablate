@@ -2,6 +2,27 @@
 from . import components, extensions, plugin_catalogue, plugin_repositories as repos, qt_plugin, sci_package
 
 
+def scientific(path, expected=None):
+    blob = sci_package.read(path)
+    obj = sci_package.parse(blob)
+    if expected and obj.sha256 != expected:
+        raise ValueError("Контрольная сумма встроенного пакета «Наложения изотопов» не совпадает.")
+    return obj, blob
+
+
+def wheel(path, key=None, digest=None, *, shell_only=False):
+    from hashlib import sha256
+    if path.stat().st_size > components.MAX_BYTES:
+        raise ValueError("Размер пакета превышает 8 МиБ.")
+    key = key or components.plugin_key(path)
+    if digest is None:
+        digest = sha256(path.read_bytes()).hexdigest()
+    pin = components.inspect(key, path, digest)
+    if shell_only and "shell" not in components.recipe(key, path, digest):
+        raise ValueError("Выберите пакет оболочки Ablate.")
+    return key, digest, pin
+
+
 def _install(offer, *, path=None, blob=None, signer=None):
     """Recheck pins after user interaction, including changes while the card was open."""
     manager = extensions.controller()
@@ -31,14 +52,14 @@ def _install(offer, *, path=None, blob=None, signer=None):
     return "installed", None
 
 
-def _fetch(offer, cache):
+def _fetch(offer):
+    from .update_sources import cache_dir
     asset = offer.asset
-    path = plugin_catalogue.download(asset, cache / asset.sha256)
+    path = plugin_catalogue.download(asset, cache_dir() / asset.sha256)
     if not offer.scientific:
         return _install(offer, path=path)
     # Bind the card to the bytes actually displayed and install those same bytes.
-    blob = sci_package.read(path)
-    obj = sci_package.parse(blob)
+    obj, blob = scientific(path)
     if (obj.sha256, obj.manifest["id"], obj.version, obj.fingerprint) != (
             asset.sha256, asset.id, asset.version, asset.signer_sha256):
         raise ValueError("Пакет изменился после проверки.")

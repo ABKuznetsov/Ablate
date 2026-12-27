@@ -1,7 +1,8 @@
 """Read-only scientific checks. Only explicit window adoption edits a project."""
-from laicp.workload import Worker
+from laicp.file_io import write_file
+from .preview_queue import PreviewQueue
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHeaderView, QLineEdit, QScrollArea,
                                QTableView, QTabBar, QWidget)
 
@@ -19,7 +20,6 @@ from .spectrum_picker import SpectrumPicker
 from laicp.workbook import xlsx
 
 
-_WORKER = Worker("foreground")
 MODES = {"quality": "Контроль по эталону", "detection": "Пороги и неопределённость",
          "stability": "Устойчивость и всплески", "longerich": "Longerich 1996"}
 
@@ -66,12 +66,11 @@ class AnalyticsDialog(Dialog):
         available = self.screen().availableGeometry()
         self.resize(min(1200, available.width() - 40), min(730, available.height() - 65))
         self.setSizeGripEnabled(True)
-        self.record = self.report = self.future = None
+        self.record = self.report = None
         self.sample = self.i not in self.a.references and self.a.items[self.i].get("role", "sample") == "sample"
         self.eligible = set(eligible_indices(self.a))
         self.indices = [self.i] if self.i in self.eligible else []
-        self.timer = QTimer(self, interval=35)
-        self.timer.timeout.connect(self.finish)
+        self.queue = PreviewQueue(self, priority="foreground")
         col = lay(self, 15, 9, True)
         self.tabs = QTabBar()
         self.tabs.setExpanding(False)
@@ -143,10 +142,8 @@ class AnalyticsDialog(Dialog):
         return self.tabs.tabData(self.tabs.currentIndex())
 
     def clear(self):
-        self.timer.stop()
-        if self.future:
-            self.future.cancel()
-        self.future = self.report = None
+        self.queue.cancel()
+        self.report = None
         old = self.grid.model()
         self.grid.setModel(None)
         if old is not None:
@@ -240,20 +237,17 @@ class AnalyticsDialog(Dialog):
                 options = dict(channels=keys[self.channel_set.currentData()], duration=number(self.duration, False))
             self.options = options
             worker = self.a.fork(self.a.settings)
-            self.future = _WORKER.submit(worker.analytics, self.i, self.mode, options)
+            self.queue.request(self.finish, worker.analytics, self.i, self.mode, options)
             self.note.setText("Выполняется расчёт…")
             self.calculate.setEnabled(False)
-            self.timer.start()
+
         except ValueError as exc:
             self.note.setText(str(exc))
 
-    def finish(self):
-        if not self.future or not self.future.done():
-            return
-        self.timer.stop()
+    def finish(self, future):
         self.calculate.setEnabled(True)
         try:
-            self.report, self.checkpoint = self.future.result()
+            self.report, self.checkpoint = future.result()
             self.note.setText(notation.channels(self.report["note"]))
             self.sheets.clear()
             for title in self.report["sheets"]:
@@ -308,7 +302,6 @@ class AnalyticsDialog(Dialog):
         w.focus_window("signal")
 
     def export(self, ext):
-        from .window import save_file
         if ext == "zip" and self.owner.a is not self.a:
             self.note.setText("Проект изменился. Откройте аналитику заново перед сохранением пакета.")
             return
@@ -326,14 +319,12 @@ class AnalyticsDialog(Dialog):
                 if ext == "zip":
                     files = {"analytics.xlsx": data, "calculation.json": self.checkpoint}
                     data = package(self.owner.session.history, files, dict(mode=self.mode, index=self.i, **self.options))
-            save_file(path, data)
+            write_file(path, data)
             folders.remember("export", path)
             self.note.setText("Сохранено · " + path)
         except (ValueError, OSError) as exc:
             self.note.setText(str(exc))
 
     def done(self, result):
-        self.timer.stop()
-        if self.future:
-            self.future.cancel()
+        self.queue.cancel()
         super().done(result)

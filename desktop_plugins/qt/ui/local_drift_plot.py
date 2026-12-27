@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QSizePolicy
 from .controls import shown
 from .drift_plot import _CENTER, _INK, _MUTED, _limits
 from laicp.figure import _isotope, _linear
+from laicp.navigation import axis
 from laicp.language import tr
 from .plot import _AXIS, _Graph, _curve, _font, _line
 
@@ -118,10 +119,10 @@ class LocalDriftPlot(_Graph):
         lo, hi = _limits([v for k in _LINES for v in window[k]], 0.09)
 
         def px(t):
-            return area.left() + area.width() * (t - start) / (end - start)
+            return area.left() + axis(start, end, area.width()).x(t)
 
         def py(v):
-            return area.bottom() - area.height() * (v - lo) / (hi - lo)
+            return area.bottom() - axis(lo, hi, area.height()).x(v)
 
         _font(p, 11)
         if window["before"] == window["after"]:
@@ -160,7 +161,7 @@ class LocalDriftPlot(_Graph):
         for key, area in self._areas.items():
             if area.contains(pos):
                 t = self._data[key]["time"]
-                value = t[0] + (pos.x() - area.left()) * (t[-1] - t[0]) / area.width()
+                value = axis(t[0], t[-1], area.width()).time_at(pos.x() - area.left())
                 j = min(len(t) - 1, bisect_left(t, value))
                 if j and value - t[j-1] < t[j] - value:
                     j -= 1

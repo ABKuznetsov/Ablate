@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+<title>Ablate · LA-ICP-MS</title>
+<options customize="allow" require-scripts="true" hostArchitectures="arm64"/>
+<volume-check><allowed-os-versions><os-version min="14.0"/></allowed-os-versions></volume-check>
+<choices-outline><line choice="app"/><line choice="basic"/><line choice="standard"/></choices-outline>
+<choice id="app" title="Ablate" description="Ablate подготовит общее окружение Sci и при необходимости загрузит Qt для анализа и оформления графиков (125 МБ). Без интернета можно работать в Tk." enabled="false" selected="true"><pkg-ref id="org.abkuznetsov.ablate.pkg"/></choice>
+<choice id="basic" title="Запускать в упрощённом интерфейсе Tk" description="Работать без загрузки Qt. Интерфейс можно изменить в приложении." start_selected="false"><pkg-ref id="org.abkuznetsov.ablate.tk"/></choice>
+<choice id="standard" visible="false" selected="!choices['basic'].selected"><pkg-ref id="org.abkuznetsov.ablate.qt"/></choice>
+<pkg-ref id="org.abkuznetsov.ablate.pkg">#Ablate.pkg</pkg-ref>
+<pkg-ref id="org.abkuznetsov.ablate.tk">#tk.pkg</pkg-ref>
+<pkg-ref id="org.abkuznetsov.ablate.qt">#qt.pkg</pkg-ref>
+</installer-gui-script>

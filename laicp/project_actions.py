@@ -26,7 +26,7 @@ def measurement(shell, index):
 
 def _edit(session, settings):
     if settings != session.analysis.settings:
-        session.edit(settings)
+        session._commit_owned(settings)
     return session.history.revision
 
 
@@ -95,8 +95,8 @@ def edit_exclusion(shell, index, position, span):
 def blank_window(shell, index, begin, end, anchor, clear_exclusions):
     session = shell.session
     session.check_index(index)
-    blanks.apply(session, index, begin, end, anchor, clear_masks=clear_exclusions)
-    return session.history.revision
+    settings = blanks.window_settings(session.analysis, index, begin, end, anchor, clear_masks=clear_exclusions)
+    return _edit(session, settings)
 
 
 def averaging(shell, index, periods):

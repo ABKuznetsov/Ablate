@@ -1,7 +1,7 @@
 """Session QA/QC. One metric, channel and comparable group per chart."""
-from laicp.workload import Worker
+from .preview_queue import PreviewQueue
 
-from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QLineEdit,
                                QTableWidgetItem, QToolTip)
@@ -19,7 +19,6 @@ from laicp.quality import eligible_indices
 from .style import isotope
 
 
-_WORKER = Worker("foreground")
 _HINTS = {
     "observed": "Среднее исходного фона до фильтрации. Для бланка используется выбранный участок или вся запись.",
     "applied": "Среднее значение вычтенного фона на участке сигнала.",
@@ -140,11 +139,10 @@ class QualityDashboard(Dialog):
         self.setSizeGripEnabled(True)
         screen = self.screen().availableGeometry()
         self.resize(min(1100, screen.width()-40), min(760, screen.height()-60))
-        self.report = self.current = self.future = None
+        self.report = self.current = None
         self.guides = {}
-        self.timer = QTimer(self, interval=40)
-        self.timer.timeout.connect(self._finish)
-        self.finished.connect(self._stop)
+        self.queue = PreviewQueue(self, priority="foreground")
+        self.finished.connect(self.queue.cancel)
 
         col = lay(self, 14, 8, True)
         self.metric_box = combo(METRICS)
@@ -209,13 +207,8 @@ class QualityDashboard(Dialog):
         self.accept()
         open_inspection(self.owner, "matrix", channel=self.channel.currentData())
 
-    def _stop(self):
-        self.timer.stop()
-        if self.future:
-            self.future.cancel()
-
     def _calculate(self):
-        self._stop()
+        self.queue.cancel()
         self.report = None
         self._channels()
         if not any(item.get("included", True) for item in self.a.items):
@@ -223,15 +216,11 @@ class QualityDashboard(Dialog):
         self.note.setText("Выполняется расчёт…")
         options = dict(indices=self.indices, record=self.record) if self.indices and self.record else {}
         worker = self.a.fork(self.a.settings)
-        self.future = _WORKER.submit(worker.analytics, self.owner.index, "qa_overview", options)
-        self.timer.start()
+        self.queue.request(self._finish, worker.analytics, self.owner.index, "qa_overview", options)
 
-    def _finish(self):
-        if not self.future.done():
-            return
-        self.timer.stop()
+    def _finish(self, future):
         try:
-            self.report, self.checkpoint = self.future.result()
+            self.report, self.checkpoint = future.result()
         except Exception as exc:
             self.note.setText(str(exc))
             return

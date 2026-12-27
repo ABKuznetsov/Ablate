@@ -1,11 +1,12 @@
 """Preview drift corrections across the series or within one measurement."""
 
-from PySide6.QtCore import QIODevice, QSaveFile, QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QGridLayout,
     QScrollArea, QSizePolicy, QStackedWidget, QTabBar, QTableWidgetItem,
 )
 
+from .image_io import save_png
 from .dialogs import Dialog
 from laicp import folders
 from laicp.desktop_api import ActionRequest
@@ -271,12 +272,11 @@ class DriftDialog(Dialog):
         name, _ = QFileDialog.getSaveFileName(self, "Сравнение до и после коррекции", str(suggested), "PNG (*.png)")
         if not name:
             return
-        file = QSaveFile(name if name.lower().endswith(".png") else name+".png")
-        if not (file.open(QIODevice.OpenModeFlag.WriteOnly) and
-                self.stack.currentWidget().grab().save(file, "PNG") and file.commit()):
-            self.summary.setText(f"Не удалось сохранить PNG. {file.errorString()}")
-        else:
+        try:
+            save_png(name if name.lower().endswith(".png") else name+".png", self.stack.currentWidget().grab())
             folders.remember("figures", name)
+        except OSError as exc:
+            self.summary.setText(f"Не удалось сохранить PNG. {exc}")
 
     def apply(self):
         if not self.apply_button.isEnabled() or self.preview != self.config():

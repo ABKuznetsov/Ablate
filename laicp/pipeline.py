@@ -18,6 +18,9 @@ def authorize(manager, result, *extra):
         if "provenance" in stage:
             from .sci_runtime import authorize as authorize_method
             authorize_method(manager, name, *extra)
+            obj = manager.host.scientific[name]
+            if manager.host.store.parameters(obj) != stage["provenance"]["parameters"]:
+                raise ValueError("Параметры изменились. Повторите расчёт.")
         if manager.host.verify(name).sha256 != stage["sha256"]:
             raise ValueError("Изменился пакет плагина. Повторите расчёт.")
 
@@ -109,13 +112,3 @@ def preview(manager, original, index, channel, methods, *, consent=None):
                   stats=[a.results(index)[channel] for a in (current, proposed)])
     authorize(manager, result)
     return result
-
-
-def apply(manager, session, result):
-    if session.analysis is not result["original"]:
-        raise ValueError("Проект изменился. Повторите расчёт на текущей версии.")
-    authorize(manager, result, "project.apply")
-    proposal = result["proposal"]
-    if session.analysis.settings != proposal.settings:
-        session.edit(proposal.settings)
-        session.adopt_revision(proposal)

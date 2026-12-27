@@ -8,9 +8,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from .adapter import article_package
-from .session import Session
-
 
 _PANELS = ("raw", "net", "ratio", "ppm", "spots", "spots_ppm", "fft", "timeline", "trend")
 
@@ -50,6 +47,8 @@ def _parser():
                    help="Выполнить примеры команд из распакованного SDK на демосерии и сравнить ответы.")
     p.add_argument("--example", metavar="COMMAND", help="С --check-examples выполнить сценарий до указанной команды.")
     p.add_argument("--demo", action="store_true", help="Работать с синтетической серией.")
+    p.add_argument("--group-by", choices=("kind", "sample", "time"),
+                   help="Добавить в сводку группы измерений по типу, образцу или времени.")
     p.add_argument("--workflow", type=Path, help="Выполнить команды JSON по порядку. Дефис означает stdin.")
     p.add_argument("--save-project", type=Path, help="Записать результат сценария в новый файл .acf.")
     p.add_argument("--read-only", action="store_true", help="Запретить команды редактирования в сценарии.")
@@ -58,6 +57,7 @@ def _parser():
 
 
 def _load(args):
+    from .session import Session
     from .project_io import project_input
     view_only = args.view and not args.out
     if args.demo:
@@ -109,7 +109,7 @@ def _load(args):
     return session, index, channel
 
 
-def _summary(session, index, channel):
+def _summary(session, index, channel, group_by=None):
     from .application import Application
     app = Application(session=session)
     a = session.analysis
@@ -117,6 +117,10 @@ def _summary(session, index, channel):
     items = []
     report = dict(project=a.settings["name"], revision=session.history.revision, demo=a.raw["demo"],
                   count=len(a.items), counts=counts, selected=None, items=items)
+    if group_by:
+        from .groups import group_rows
+        report["groups"] = [dict(key=key, title=title, indices=[i+1 for i in members])
+                            for key, title, members in group_rows(a, group_by, {}, ())]
     if not a.items:
         return report
     for j, s in enumerate(a.items):
@@ -191,6 +195,7 @@ def _portable_view(session, index, args):
 
 
 def _workflow(args):
+    from .session import Session
     from dataclasses import asdict
     from . import extensions, ui_schema
     from .application import Application
@@ -271,6 +276,8 @@ def main(argv=None):
     parser = _parser()
     args = parser.parse_args(argv)
     try:
+        if args.group_by and (args.workflow or args.describe or args.check_examples or (args.view and not args.out)):
+            parser.error("--group-by доступен для сводки проекта.")
         if args.check_examples:
             if (args.inputs or args.demo or args.describe or args.workflow or args.save_project
                     or args.out or args.view or args.read_only or args.no_plots):
@@ -291,13 +298,14 @@ def main(argv=None):
         if args.out and session.analysis.items[index].get("unmarked"):
             raise ValueError("Для экспорта результатов задайте интервалы фона и сигнала.")
         report = (dict(count=len(session.analysis.items), revision=session.history.revision)
-                  if args.view and not args.out else _summary(session, index, channel))
+                  if args.view and not args.out else _summary(session, index, channel, args.group_by))
         if args.view:
             _portable_view(session, index, args)
             report["view"] = str(args.view)
         if args.out:
             spec = dict(channels=[channel], panels=args.panels, width=args.width, lang=args.lang,
                         title="", log=args.log, distance=True, colors={})
+            from .adapter import article_package
             package = article_package(session, index, channel, spec)
             iolite = session.export("iolite_xlsx", index, channel) if session.raw.get("iolite") else None
             report["files"] = _write(args.out, package, args.force, iolite)

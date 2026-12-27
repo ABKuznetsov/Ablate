@@ -153,10 +153,9 @@ def authorize(manager, proposal, a, *rights):
             "Плагин или его параметры изменились. Повторите расчёт.")
 
 
-def apply_intervals(manager, proposal, session):
+def interval_settings(proposal):
     require(proposal.method == "intervals", "Этот метод предназначен для просмотра.")
-    authorize(manager, proposal, session.analysis, "ui.menu", "project.apply")
-    a = session.analysis
+    a = proposal.original
     settings = deepcopy(a.settings)
     item = settings["items"][proposal.index]
     bounds = proposal.result
@@ -166,7 +165,7 @@ def apply_intervals(manager, proposal, session):
                                ("id", "version", "sha256", "input_sha256", "algorithm_version", "parameters")}
     item["interval_method"].update(bg=item["bg"].copy(), signal=item["signal"].copy())
     validate(a.raw, settings)
-    session.edit(settings)
+    return settings
 
 
 def archive(manager, proposal, a, label):

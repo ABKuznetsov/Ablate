@@ -170,13 +170,19 @@ def _role(a, i):
     return "reference" if i in a.references else a.items[i].get("role", "sample")
 
 
-def _summary(a, samples, selected):
-    if selected:
-        require(type(selected) is list and all(type(i) is int and i in samples for i in selected)
-                and len(selected) == len(set(selected)), "Для сводки выберите только включённые образцы.")
-        samples = selected
+def summary_indices(a, selected):
+    def eligible(i):
+        return a.items[i].get("included", True) and _role(a, i) == "sample"
+    if not selected:
+        return [i for i in range(len(a.items)) if eligible(i)]
+    require(type(selected) is list and all(type(i) is int and 0 <= i < len(a.items) and eligible(i) for i in selected)
+            and len(selected) == len(set(selected)), "Для сводки выберите только включённые образцы.")
+    return selected
+
+
+def _summary(a, selected):
     groups = defaultdict(list)
-    for i in samples:
+    for i in summary_indices(a, selected):
         item = a.items[i]
         name = "Выбранные повторы" if selected else item["name"]
         internal = calibration.selected_internals(a, i)
@@ -201,18 +207,44 @@ def _summary(a, samples, selected):
     return rows, ids
 
 
+def view_options(view, filters, extras):
+    options = {}
+    if view == "ppm":
+        options = {k: list(v) for k, v in filters.items()}
+    elif view == "normalized" and "internal_ids" in filters:
+        options["internal_ids"] = list(filters["internal_ids"])
+    if extras.get(view):
+        options["extras"] = list(extras[view])
+    return options
+
+
+def read_sheet(a, view, options):
+    import json
+    if view == "pairs":
+        view, options = "details", dict(pairs=True)
+    data, checkpoint = a.batch("series_sheet", 0, None, 0, view=view, options=options)
+    return json.loads(data), checkpoint
+
+
+def in_units(report, unit):
+    if unit == "ppm":
+        return report
+    from . import units
+    return dict(report, rows=units.headers_and_rows(report["rows"], unit),
+                note=report["note"].replace("ppm", units.title(unit)))
+
+
 def sheet(a, view, options=None):
     """Keep row membership separate so review labels need no re-computation."""
     if hasattr(a, "batch"):
-        import json
-        return json.loads(a.batch("series_sheet", 0, None, 0, view=view, options=options or {})[0])
+        return read_sheet(a, view, options or {})[0]
     options = options or {}
     require(view in VIEWS and type(options) is dict, "Неизвестный лист результатов.")
-    included = [i for i, item in enumerate(a.items) if item.get("included", True)]
-    samples = [i for i in included if _role(a, i) == "sample"]
+    included = (i for i, item in enumerate(a.items) if item.get("included", True))
     ids, missing, coverage, cell_notes = [], {}, {}, {}
     readiness = {key: [] for key in ("calculated", "partial", "not_calculated", "qc_warning")}
     if view in ("ppm", "net", "normalized"):
+        included = list(included)
         ppm = view == "ppm"
         internals = _selection(options, "internal_ids", a.internals) if view != "net" else None
         external = _selection(options, "reference_ids", a.references) if ppm else None
@@ -226,7 +258,7 @@ def sheet(a, view, options=None):
         last = "Заданные значения" if ppm else "Предупреждение"
         if metric == "lod" and ppm:
             last = "Источник LOD"
-        keys = {i: pair_keys(a, i) for i in samples} if ppm else {}
+        keys = {i: pair_keys(a, i) for i in included if _role(a, i) == "sample"} if ppm else {}
         split = ppm and (filtered or len(a.references) > 1 or len(a.internals) > 1)
         identity = ["№", "Измерение", "Тип", "Роль"]
         if view == "normalized":
@@ -354,7 +386,7 @@ def sheet(a, view, options=None):
                 "Те же интервалы и маски для пробы и эталонов. Размах рассчитан при наличии трёх оценок.")
     elif view == "uncertainty":
         rows = [["№", "Измерение", "Канал", "C, ppm", "Пар", "Статус", "u, ppm", "2u, ppm", "u, %", "Вклады"]]
-        for i in samples:
+        for i in summary_indices(a, None):
             result, _ = longerich_sheets(a, i, [])
             for entry in result["Концентрации"][1:]:
                 rows.append([i + 1, a.items[i]["name"], *entry])
@@ -380,7 +412,7 @@ def sheet(a, view, options=None):
         note = "Для бланков рассчитана статистика фоновых отсчётов. Концентрации не назначаются."
     elif view == "summary":
         selected = options.get("indices")
-        rows, ids = _summary(a, samples, selected)
+        rows, ids = _summary(a, selected)
         note = ("Выбранные повторы разделены по типу измерения. " if selected else
                 "Группы по одинаковому названию и типу измерения. ")
         note += "Показаны расчётные ppm без ВС. Окна одной записи усреднены. Для SD нужны две записи."

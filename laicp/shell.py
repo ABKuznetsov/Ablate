@@ -313,7 +313,7 @@ class Shell:
             return None if commit else current.trend_summary()
         preview = current.preview
         if commit:
-            self.session.edit(params)
+            self.session._commit_owned(params)
             if preview is not None and preview.settings == params:
                 # The SDK preview belongs to exactly this input and validated revision.
                 self.session.adopt_revision(preview)
@@ -414,7 +414,7 @@ class Shell:
             self.session.check_index(index)
             target = settings["items"][index]
         target["name"] = name.strip()
-        self.session.edit(settings)
+        self.session._commit_owned(settings)
         return target["name"]
 
     def duplicate_region(self, index):
@@ -429,7 +429,7 @@ class Shell:
             number += 1
         settings["items"].append({**item, "name": f"{stem} · участок {number}",
                                   "auto": item["auto"] or self.session.lock_intervals})
-        self.session.edit(settings)
+        self.session._commit_owned(settings)
         return len(settings["items"]) - 1
 
     def removal_changes_bindings(self, index):
@@ -442,7 +442,7 @@ class Shell:
         settings = self.session.history.settings
         require(len(settings["items"]) > 1, "Для пустого проекта используйте команду «Новый проект».")
         cal.remove_item(settings, index)
-        self.session.edit(settings, removed=index)
+        self.session._commit_owned(settings, removed=index)
         return min(index, len(settings["items"])-1)
 
     def processing(self, i, background, despike, periods, same_kind=False, commit=False, model=None,
@@ -548,12 +548,12 @@ class Shell:
 
     def intervals(self, i, bg, signal):
         self.session.check_index(i)
-        params = self.session.history.settings
+        params = self.session._interval_settings(i)
         item = params["items"][i]
         set_intervals(item, bg, signal)
         if item.get("periods"):
             self.session.analysis.fork(params).profile(i, item["periods"])
-        self.session.edit(params)
+        self.session._commit_owned(params)
 
     def integrate(self, groups, kind="all", selection=None, commit=False):
         """Preview all selected roles. Apply only the agreed rows in one reversible edit."""
@@ -617,7 +617,7 @@ class Shell:
             item = params["items"][i]
             if not item.get("unmarked") and item.get("included", True) != enabled:
                 item["included"] = enabled
-        self.session.edit(params)
+        self.session._commit_owned(params)
 
     def publish(self, i, channel, spec, *, result_label=None, unit="ppm"):
         self.session.check_index(i)

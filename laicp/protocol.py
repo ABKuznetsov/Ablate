@@ -67,7 +67,7 @@ def validate_saved(saved):
     """Validate metadata for the last application, even when its plugins are gone."""
     require(type(saved) is dict and saved.keys() == {"template", "scope", "count"}
             and saved["scope"] in ("series", "selection")
-            and type(saved["count"]) is int and 1 <= saved["count"] <= 2000, _INVALID)
+            and type(saved["count"]) is int and saved["count"] >= 1, _INVALID)
     _validate(saved["template"])
 
 
@@ -84,7 +84,7 @@ def dumps(doc):
     return data
 
 
-def loads(data):
+def decode(data):
     def unique(pairs):
         result = dict(pairs)
         require(len(result) == len(pairs), _INVALID)
@@ -94,8 +94,38 @@ def loads(data):
         doc = json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique)
     except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise ValueError(_INVALID) from exc
+    require(type(doc) is dict, _INVALID)
+    return doc
+
+
+def loads(data):
+    doc = decode(data)
     _validate(doc)
     return doc
+
+
+def document(extra, *, name, revision, model, reduction, despike, background):
+    """Combine the editors' choices with their optional rules and pinned plugins."""
+    doc = dict(extra, name=name.strip(), revision=revision.strip(), model=model)
+    for stage, mode in zip(STAGES, (despike, background)):
+        require(isinstance(mode, str), _INVALID)
+        if mode == "plugin":
+            require(isinstance(doc.get(stage), dict) and doc[stage].get("mode") == "plugin",
+                    "Загрузите протокол с данными плагина.")
+        else:
+            doc[stage] = dict(mode="hampel", threshold=int(mode)) if mode.isdigit() else dict(mode=mode)
+    if reduction != "keep":
+        doc["reduction"] = reduction
+    else:
+        doc.pop("reduction", None)
+    _validate(doc)
+    return doc
+
+
+def read(path):
+    from pathlib import Path
+    with Path(path).open("rb") as stream:
+        return loads(stream.read(LIMIT + 1))
 
 
 def targets(a, indices=None):
@@ -172,9 +202,10 @@ class Preview:
     rows: list
 
 
-def preview(a, doc, indices=None, manager=None, *, confirmed=False, progress=None, cancel=None):
+def preview(a, doc, indices=None, manager=None, *, confirmed=False, progress=None, cancel=None,
+            checkpoint=None, compare=None):
     """Run on a copy. Inspect all dependent results, including changes outside a selection."""
-    from .analysis import active_stages
+    from .analysis import Analysis, active_stages
     from .pipeline import reduce_channel
     _validate(doc)
     doc = deepcopy(doc)
@@ -192,9 +223,12 @@ def preview(a, doc, indices=None, manager=None, *, confirmed=False, progress=Non
     done = 0
 
     def check():
+        if checkpoint:
+            checkpoint()
         if cancel is not None and cancel.is_set():
             raise CancelledError
 
+    check()
     for i in chosen:
         item = settings["items"][i]
         trace = a.trace(i)
@@ -224,20 +258,21 @@ def preview(a, doc, indices=None, manager=None, *, confirmed=False, progress=Non
                 progress(done, total)
     validate(a.raw, settings)
     check()
-    before = json.loads(a.fork(a.settings).batch("series_results", 0, None, 0)[0])
-    check()
-    after = json.loads(a.fork(settings).batch("series_results", 0, None, 0)[0])
-    check()
-    _authorize(manager, doc)
     selected = set(chosen)
-    rows = [(i, c, old[c], new[c]) for i, (old, new) in enumerate(zip(before, after, strict=True))
-            for c in old if i in selected or old[c] != new[c]]
+    before, after = Analysis(a.raw, a.settings), Analysis(a.raw, settings)
+    pairs = compare(before, after, selected, check) if compare else None
+    if pairs is None:
+        from .public import measurement_result
+        pairs = ((i, measurement_result(before, i), measurement_result(after, i)) for i in range(len(a.items)))
+    rows = []
+    for i, old, new in pairs:
+        check()
+        rows.extend((i, c, old[c], new[c]) for c in old if i in selected or old[c] != new[c])
+    _authorize(manager, doc)
     return Preview(a, settings, chosen, rows)
 
 
-def apply(session, result, manager=None):
-    require(session.analysis is result.original, "Проект изменился. Обновите предпросмотр протокола.")
+def authorize_apply(result, manager):
     saved = result.settings["protocol"]
     validate_saved(saved)
     _authorize(manager, saved["template"], applying=True)
-    session.edit(result.settings)

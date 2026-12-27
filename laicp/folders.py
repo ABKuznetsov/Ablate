@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 import sys
-from tempfile import NamedTemporaryFile
 
 from launcher.fast_start import sci_root
 
@@ -41,7 +40,6 @@ def remember(kind, chosen_file) -> None:
     """Replace one group's setting atomically without interfering with other dialogs."""
     if not chosen_file:
         return
-    temporary = None
     try:
         path = _location(kind)
         chosen = Path(chosen_file)
@@ -49,13 +47,7 @@ def remember(kind, chosen_file) -> None:
         if not chosen.name or not folder.is_dir() or chosen.is_dir():
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-            temporary = Path(stream.name)
-            stream.write(str(folder).encode("utf-8"))
-        temporary.replace(path)
+        from .file_io import write_file
+        write_file(path, str(folder).encode("utf-8"))
     except (OSError, ValueError, TypeError, RuntimeError):
-        if temporary is not None:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+        pass

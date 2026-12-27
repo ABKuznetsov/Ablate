@@ -62,6 +62,14 @@ def database(source, *, create=False, update=False, compact=False):
         raise ValueError(f"Ошибка файла ACF. {error}") from error
 
 
+def read_blocks(db, keys, limit):
+    """Fetch one bounded batch, including repeated digests only once."""
+    marks = ",".join("?" for _ in keys)
+    rows = db.execute(f"SELECT digest, payload FROM blocks WHERE digest IN ({marks}) "
+                      "AND length(payload)<=?", (*keys, limit))
+    return dict(rows)
+
+
 def _digest(previous, revision, command, payload):
     return sha256(previous + str(revision).encode() + b":" + command.encode() + b"\0" + payload).digest()
 

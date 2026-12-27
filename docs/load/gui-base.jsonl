@@ -1,0 +1,40 @@
+{"n": 100, "c": 2, "experimental": false, "stage": "create", "ms": 192.62, "peakMiB": 51.9}
+{"n": 100, "c": 2, "experimental": false, "stage": "save", "ms": 37.97, "peakMiB": 53.2}
+{"n": 100, "c": 2, "experimental": false, "stage": "load", "ms": 8.29, "peakMiB": 53.2}
+{"n": 100, "c": 2, "experimental": false, "stage": "display", "ms": 93.66, "peakMiB": 180.6}
+{"n": 100, "c": 2, "experimental": false, "stage": "refresh", "ms": 16.82, "peakMiB": 186.9, "worst": 25.41}
+{"n": 100, "c": 6, "experimental": false, "stage": "create", "ms": 203.77, "peakMiB": 53.8}
+{"n": 100, "c": 6, "experimental": false, "stage": "save", "ms": 52.56, "peakMiB": 56.1}
+{"n": 100, "c": 6, "experimental": false, "stage": "load", "ms": 13.12, "peakMiB": 56.1}
+{"n": 100, "c": 6, "experimental": false, "stage": "display", "ms": 98.31, "peakMiB": 181.6}
+{"n": 100, "c": 6, "experimental": false, "stage": "refresh", "ms": 22.84, "peakMiB": 188.1, "worst": 29.54}
+{"n": 1000, "c": 2, "experimental": false, "stage": "create", "ms": 542.31, "peakMiB": 55.8}
+{"n": 1000, "c": 2, "experimental": false, "stage": "save", "ms": 233.78, "peakMiB": 55.8}
+{"n": 1000, "c": 2, "experimental": false, "stage": "load", "ms": 89.05, "peakMiB": 66.1}
+{"n": 1000, "c": 2, "experimental": false, "stage": "display", "ms": 223.99, "peakMiB": 184.5}
+{"n": 1000, "c": 2, "experimental": false, "stage": "refresh", "ms": 23.12, "peakMiB": 190.9, "worst": 32.74}
+{"n": 1000, "c": 6, "experimental": false, "stage": "create", "ms": 447.45, "peakMiB": 78.4}
+{"n": 1000, "c": 6, "experimental": false, "stage": "save", "ms": 414.91, "peakMiB": 79.9}
+{"n": 1000, "c": 6, "experimental": false, "stage": "load", "ms": 111.71, "peakMiB": 79.9}
+{"n": 1000, "c": 6, "experimental": false, "stage": "display", "ms": 246.31, "peakMiB": 195.8}
+{"n": 1000, "c": 6, "experimental": false, "stage": "refresh", "ms": 30.64, "peakMiB": 200.2, "worst": 40.83}
+{"n": 2000, "c": 2, "experimental": false, "stage": "create", "ms": 437.07, "peakMiB": 77.6}
+{"n": 2000, "c": 2, "experimental": false, "stage": "save", "ms": 370.35, "peakMiB": 87.0}
+{"n": 2000, "c": 2, "experimental": false, "stage": "load", "ms": 157.23, "peakMiB": 87.0}
+{"n": 2000, "c": 2, "experimental": false, "stage": "display", "ms": 388.2, "peakMiB": 203.5}
+{"n": 2000, "c": 2, "experimental": false, "stage": "refresh", "ms": 30.78, "peakMiB": 210.0, "worst": 48.77}
+{"n": 2000, "c": 6, "experimental": false, "stage": "create", "ms": 649.31, "peakMiB": 107.5}
+{"n": 2000, "c": 6, "experimental": false, "stage": "save", "ms": 669.08, "peakMiB": 107.9}
+{"n": 2000, "c": 6, "experimental": false, "stage": "load", "ms": 238.61, "peakMiB": 107.9}
+{"n": 2000, "c": 6, "experimental": false, "stage": "display", "ms": 395.47, "peakMiB": 217.3}
+{"n": 2000, "c": 6, "experimental": false, "stage": "refresh", "ms": 34.6, "peakMiB": 226.0, "worst": 56.3}
+{"n": 10000, "c": 2, "experimental": true, "stage": "create", "ms": 1112.73, "peakMiB": 185.2}
+{"n": 10000, "c": 2, "experimental": true, "stage": "save", "ms": 1310.73, "peakMiB": 223.4}
+{"n": 10000, "c": 2, "experimental": true, "stage": "load", "ms": 670.73, "peakMiB": 223.4}
+{"n": 10000, "c": 2, "experimental": true, "stage": "display", "ms": 2070.03, "peakMiB": 316.1}
+{"n": 10000, "c": 2, "experimental": true, "stage": "refresh", "ms": 62.83, "peakMiB": 316.1, "worst": 116.04}
+{"n": 10000, "c": 6, "experimental": true, "stage": "create", "ms": 2340.69, "peakMiB": 330.2}
+{"n": 10000, "c": 6, "experimental": true, "stage": "save", "ms": 2853.38, "peakMiB": 333.4}
+{"n": 10000, "c": 6, "experimental": true, "stage": "load", "ms": 970.34, "peakMiB": 333.4}
+{"n": 10000, "c": 6, "experimental": true, "stage": "display", "ms": 2057.86, "peakMiB": 373.3}
+{"n": 10000, "c": 6, "experimental": true, "stage": "refresh", "ms": 70.57, "peakMiB": 374.7, "worst": 125.67}

@@ -1,13 +1,10 @@
 """Review one series protocol before publishing a single project revision."""
 from concurrent.futures import CancelledError
-from pathlib import Path
-from queue import Empty, SimpleQueue
-from threading import Event
-
-from PySide6.QtCore import QAbstractTableModel, QIODevice, QModelIndex, QSaveFile, QTimer, Qt
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QTimer, Qt
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFormLayout,
                                QLineEdit, QProgressBar, QScrollArea, QTableView, QTabWidget, QWidget)
 
+from laicp.file_io import write_file
 from .dialogs import Dialog
 from laicp import calibration, extensions, folders, protocol, units, method, review, notation
 from .method_editor import IntegrationRules, MaterialRules
@@ -16,7 +13,6 @@ from .required_editor import RequiredEditor
 from laicp.ui_review import missing_channel
 from laicp.reduction import MODES
 from .controls import button, combo, frame, label, lay, row, shown
-from .core_dialog import _WORKER
 from laicp.language import tr
 from .columns import columns
 from .panels import split
@@ -110,7 +106,7 @@ class ProtocolDialog(Dialog):
         self.owner = owner
         self.a = owner.session.analysis
         self.indices = None if indices is None else tuple(indices)
-        self.future = self.result = self._model = None
+        self.job = self.result = self._model = None
         self.plugins = {}
         self.unit = getattr(owner, "unit", "ppm")
         self.pinned = {}
@@ -332,19 +328,19 @@ class ProtocolDialog(Dialog):
 
     def document(self):
         doc = protocol.template()
-        doc.update(name=self.name.text().strip(), revision=self.revision.text().strip(),
-                   model=self.model.currentData(), pool=self.pool.currentData())
+        doc["pool"] = self.pool.currentData()
+        modes = {}
         for stage in protocol.STAGES:
             code = getattr(self, stage).currentData()
-            doc[stage] = dict(mode="plugin", plugin=self.plugins[code]) if code in self.plugins else dict(mode=code)
+            modes[stage] = code
             if code in self.plugins:
+                modes[stage] = "plugin"
+                doc[stage] = dict(mode="plugin", plugin=self.plugins[code])
                 obj = self.manager.host.scientific.get(self.plugins[code]["id"])
                 if (stage, code) in self.pinned:
                     doc[stage]["parameters"] = self.pinned[stage, code]
                 elif obj is not None:
                     doc[stage]["parameters"] = self.manager.host.store.parameters(obj)
-        if self.reduction.currentData() != "keep":
-            doc["reduction"] = self.reduction.currentData()
         if self.use_limits.isChecked():
             try:
                 doc["limits"] = self.limits.limits()
@@ -356,13 +352,14 @@ class ProtocolDialog(Dialog):
         for key, editor in (("windows", self.windows), ("materials", self.materials)):
             if rules := editor.rules():
                 doc[key] = rules
-        if doc["despike"]["mode"] == "hampel":
-            doc["despike"]["threshold"] = self.threshold.currentData()
+        if modes["despike"] == "hampel":
+            modes["despike"] = str(self.threshold.currentData())
         for kind, box in self.sensitivity.items():
             code = box.currentData()
             if code != "keep":
                 doc["sensitivity"][kind] = "" if code == "off" else code.removeprefix("material:")
-        return doc
+        return protocol.document(doc, name=self.name.text(), revision=self.revision.text(),
+                                 model=self.model.currentData(), reduction=self.reduction.currentData(), **modes)
 
     def selection(self):
         return self.indices if self.scope.currentData() == "selection" else None
@@ -383,7 +380,6 @@ class ProtocolDialog(Dialog):
         self.pool.setEnabled(self.model.currentData() == "poisson")
         try:
             doc = self.document()
-            protocol.dumps(doc)
             if (self.selection() is not None and "required_analytes" in doc
                     and doc["required_analytes"] != self.a.settings.get("required_analytes", [])):
                 raise ValueError("Список аналитов общий для всей серии. Выберите все измерения.")
@@ -418,41 +414,37 @@ class ProtocolDialog(Dialog):
         self.run_button.setEnabled(bool(chosen))
 
     def start(self):
-        if self.future:
+        if self.job:
             return
         self.invalidate()
         if not self.run_button.isEnabled():
             return
-        self.cancel = Event()
-        self.events = SimpleQueue()
-        events = self.events
-        self.future = _WORKER.submit(protocol.preview, self.a, self.document(), self.selection(), self.manager,
-                                     confirmed=self.confirm.isChecked(), cancel=self.cancel,
-                                     progress=lambda n, total: events.put((n, total)))
+        try:
+            self.job = self.owner.contract.preview_protocol(self.a, self.document(), self.selection(),
+                                                            self.manager, confirmed=self.confirm.isChecked())
+        except (ValueError, OSError) as exc:
+            self.note.setText(tr(str(exc)))
+            return
         self.settings.setEnabled(False)
         self.run_button.setEnabled(False)
-        self.progress.setRange(0, 0)
+        self.progress.setRange(0, self.job.total + 1)
         self.progress.show()
         self.note.setText(tr("Подготовка предпросмотра. Проект не меняется."))
         self.timer.start(60)
 
     def poll(self):
-        try:
-            while True:
-                done, total = self.events.get_nowait()
-                self.progress.setRange(0, total + 1)
-                self.progress.setValue(done)
-        except Empty:
-            pass
-        if not self.future.done():
+        done, _, finished = self.job.progress()
+        self.progress.setValue(done)
+        if not finished:
             return
         self.timer.stop()
-        job, self.future = self.future, None
+        job, self.job = self.job, None
+        job.close()
         self.progress.hide()
         self.settings.setEnabled(True)
         self.run_button.setEnabled(True)
         try:
-            self.result = job.result()
+            self.result = job.future.result()
             self._model = _Rows(self.result, self.unit)
             self.table.setModel(self._model)
             columns(self.table, "protocol.method", (142, 64, 128, 128, 125, 78, 184, 176, 176, 170), (6,))
@@ -486,9 +478,9 @@ class ProtocolDialog(Dialog):
         self.accept()
 
     def reject(self):
-        if self.future:
-            self.cancel.set()
-            self.future.cancel()
+        if self.job:
+            self.job.close()
+            self.job = None
             self.timer.stop()
         super().reject()
 
@@ -502,8 +494,7 @@ class ProtocolDialog(Dialog):
         if name:
             self.invalidate()
             try:
-                with Path(name).open("rb") as stream:
-                    self.set_document(protocol.loads(stream.read(protocol.LIMIT + 1)))
+                self.set_document(protocol.read(name))
                 folders.remember("import", name)
             except (OSError, ValueError) as exc:
                 self.note.setText(tr(str(exc)))
@@ -514,10 +505,7 @@ class ProtocolDialog(Dialog):
             name, _ = QFileDialog.getSaveFileName(self, tr("Сохранить протокол"),
                                                    str(folders.last("export") / "protocol.json"), _JSON)
             if name:
-                dest = QSaveFile(name)
-                if (not dest.open(QIODevice.OpenModeFlag.WriteOnly) or dest.write(data) != len(data)
-                        or not dest.commit()):
-                    raise OSError(dest.errorString())
+                write_file(name, data)
                 folders.remember("export", name)
                 self.note.setText(tr("Протокол сохранён без исходных данных и привязок измерений."))
         except (OSError, ValueError) as exc:

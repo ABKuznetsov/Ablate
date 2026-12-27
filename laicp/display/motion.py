@@ -21,9 +21,9 @@ class MappedSeries:
         size = count * 8
         self._buffer = mmap.mmap(-1, size)
         self.extrema = None
-        for start in range(0, size, 1 << 20):
-            stop = min(size, start + (1 << 20))
-            self._buffer[start:stop] = source.read(stop - start)
+        with memoryview(self._buffer) as buffer:
+            if source.readinto(buffer) != size:
+                raise ValueError("Incomplete samples in layer")
         if source.read(1):
             raise ValueError("Unexpected samples in layer")
         self._values = memoryview(self._buffer).toreadonly().cast("d")
@@ -120,10 +120,15 @@ def _index(times, rows, positive):
 
 
 def screen_curves(times, rows, log, width):
-    """One-shot view for clients which already cropped the source."""
-    if rows and all(isinstance(row, MappedSeries) and row.extrema for row in rows.values()):
-        data = Pyramid(times, rows, log).prepared(times[0], times[-1], width, neighbors=False)
-        return {k: result[1] for k, result in data.items()}
+    prepared = screen_prepared(times, rows, log, width)
+    if prepared is not None:
+        return {key: row[1] for key, row in prepared.items()}
+
+
+def screen_prepared(times, rows, log, width):
+    """Keep the M4 bounds available to clients fitting the vertical axis."""
+    if width is not None and rows and all(isinstance(row, MappedSeries) and row.extrema for row in rows.values()):
+        return Pyramid(times, rows, log).prepared(times[0], times[-1], width, neighbors=False)
     try:
         from scientific_core.data import TimeSeries
     except ImportError:
@@ -131,8 +136,9 @@ def screen_curves(times, rows, log, width):
     try:
         series = TimeSeries(times, rows, cache_points=0)
         try:
-            window = series.window(times[0], times[-1], width=width, positive_only=log, aggregation="m4")
-            return {k: _points(line, log) for k, line in window.curves.items()}
+            window = series.window(times[0], times[-1], width=width, positive_only=log, aggregation="m4",
+                                   max_points=2 * len(times) * len(rows))
+            return _prepared(window, log)
         finally:
             series.close()
     except (MemoryError, TypeError, ValueError):

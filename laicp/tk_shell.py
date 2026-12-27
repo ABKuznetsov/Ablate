@@ -1,13 +1,13 @@
 """Default Ablate desktop and Tk interpreter for declarative shell packages."""
-from itertools import chain
+from itertools import chain, islice
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, font, messagebox, simpledialog, ttk
 
 from .display.web.svg import SvgRenderer
 from .display.axis import ticks
-from . import graph_options
-from .file_io import write_file as _write
+from . import graph_options, ui_auto
+from .file_io import write_file
 from .project_io import project_input
 from .export import csv_bytes
 from .notation import isotope
@@ -217,6 +217,39 @@ class Desktop(ChartTools):
         if paths:
             self.open_paths([Path(p) for p in paths], prompt=True)
 
+    def _import_tables(self, request, options):
+        from .project_io import TableImport
+        return TableImport(self.contract, request, **options).present(lambda job: Desktop._run_job(self, job))
+
+    def _run_job(self, job):
+        dialog = tk.Toplevel(self.root)
+        dialog.title(self.text(*job.title))
+        if self.root.winfo_viewable():
+            dialog.transient(self.root)
+        status = ttk.Label(dialog)
+        status.pack(padx=18, pady=10)
+        bar = ttk.Progressbar(dialog, length=320, maximum=job.total)
+        bar.pack(padx=18)
+        ttk.Button(dialog, text=self.text("Отмена", "Cancel"), command=dialog.destroy).pack(pady=12)
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+        completed = False
+
+        def poll():
+            nonlocal completed
+            n, label, done = job.progress()
+            status.configure(text=self.text(*label))
+            bar.configure(value=n)
+            if done:
+                completed = True
+                dialog.destroy()
+            else:
+                dialog.after(50, poll)
+
+        dialog.grab_set()
+        dialog.after(0, poll)
+        self.root.wait_window(dialog)
+        return job.future.result() if completed else None
+
     def open_paths(self, paths, *, prompt=False):
         if not self.can_leave():
             return False
@@ -228,7 +261,12 @@ class Desktop(ChartTools):
                 options = import_options(self, len(request.paths), archive=request.kind == "iolite")
                 if options is None:
                     return False
-            incoming = self.contract.stage_project(request, **options)
+            if request.kind == "tables" and len(request.paths) > 1:
+                incoming = self._import_tables(request, options)
+                if incoming is None:
+                    return False
+            else:
+                incoming = self.contract.stage_project(request, **options)
         except (ValueError, OSError) as exc:
             return self.error(exc)
         self.session, self.path = self.contract.use_project(incoming), request.project_path
@@ -280,7 +318,7 @@ class Desktop(ChartTools):
             path = self.target(".acf") if copy or not self.path else self.path
             if not path:
                 return False
-            self.contract.save_project(path, _write)
+            self.contract.save_project(path, write_file)
         except (ValueError, OSError) as exc:
             return self.error(exc)
         self.path, self.saved = path, self.session.history.revision
@@ -314,7 +352,7 @@ class Desktop(ChartTools):
             elif op == "raw":
                 rows = zip(chart.x, *chart.series.values())
                 if self.mode.get() == "trend":
-                    rows = list(rows)[:len(self.data["rows"])]
+                    rows = islice(rows, len(self.data["rows"]))
                 suffix = f" ({self.unit_name()})" if self.concentrations else ""
                 data = csv_bytes(chain(([chart.xlabel, *(k + suffix for k in chart.series)],), rows))
             else:
@@ -323,7 +361,7 @@ class Desktop(ChartTools):
                     raise ValueError(self.text("Сначала задайте фон и сигнал.", "Mark background and signal first."))
                 data = self.session.export(op, self.index, next(iter(self.channels.selection()), ""),
                                            unit=self.concentration_unit())
-            _write(path, data)
+            write_file(path, data)
         except (ValueError, OSError) as exc:
             return self.error(exc)
         self.status.set(str(path))
@@ -494,26 +532,10 @@ class Desktop(ChartTools):
             return AutoDialog(self, scope, operation)
 
     def review_spikes(self, indices):
-        try:
-            result = self.contract.auto_intervals(indices, ask_spikes=self.ask_spikes, review=True)
-        except (ValueError, OSError) as exc:
-            return self.error(exc)
-        count, added = result["candidates"], result["exclusions"]
-        if added:
-            self.refresh()
-        self.status.set(self.text("Подозрительные участки", "Suspect ranges") + f" · {count}   " +
-                        self.text("Исключено участков", "Ranges excluded") + f" · {added}" +
-                        ("   ·   Ctrl+Z" if added else ""))
+        ui_auto.run_batch(self, indices, review=True, notify=self.status.set, text=self.text)
 
     def auto_batch(self, indices):
-        try:
-            result = self.contract.auto_intervals(indices, ask_spikes=self.ask_spikes)
-        except (ValueError, OSError) as exc:
-            return self.error(exc)
-        self.refresh()
-        self.status.set(self.text("Предложены интервалы", "Suggested intervals") + f" · {len(result['applied'])}   " +
-                        self.text("Пропущено", "Skipped") + f" · {len(result['skipped'])}")
-        self._show_auto_exclusions(result["exclusions"])
+        ui_auto.run_batch(self, indices, review=False, notify=self.status.set, text=self.text)
 
     def _show_auto_exclusions(self, count):
         if count:
@@ -525,10 +547,9 @@ class Desktop(ChartTools):
         if op == "auto" and items[self.index].get("role") == "blank":
             return self.review_spikes([self.index])
         if op in ("batch", "selected", "all"):
-            from .ui_auto import unmarked
             if op == "selected":
                 return self.auto_batch([int(x) for x in self.samples.selection() if x.isdigit()])
-            return self.auto_batch(range(len(items)) if op == "all" else unmarked(items))
+            return self.auto_batch(range(len(items)) if op == "all" else ui_auto.unmarked(items))
         try:
             if op == "auto":
                 result = self.contract.auto_intervals([self.index], ask_spikes=self.ask_spikes, current=True)
@@ -696,9 +717,9 @@ class Desktop(ChartTools):
             color = plan.colors[key]
             path = []
             run = 0
-            for pt in chain(points, (None,)):
+            for pt in chain(plan.projected(key), (None,)):
                 if pt is not None:
-                    path.extend((x0+plan.x(pt[0]), y0+plan.y(pt[1])))
+                    path.extend((x0+pt[0], y0+pt[1]))
                 elif path:
                     self._path((key, run), path, color)
                     run += 1
@@ -712,6 +733,11 @@ def run(spec, paths, *, reset, lang):
     root.withdraw()
     try:
         ui = Desktop(root, spec, reset, lang)
+        if root.tk.call("tk", "windowingsystem") == "aqua":
+            def open_documents(*names):
+                for name in names:
+                    root.after_idle(ui.open_paths, [Path(name)])
+            root.createcommand("::tk::mac::OpenDocument", open_documents)
         if paths:
             ui.open_paths(paths, prompt=True)
         if spec.get("fallback"):

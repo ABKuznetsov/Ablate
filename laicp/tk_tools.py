@@ -1,15 +1,11 @@
 """Native plugin inventory for the base desktop. No PySide imports or pip on startup."""
-from hashlib import sha256
 from pathlib import Path
-from queue import Empty, SimpleQueue
-from threading import Thread
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from launcher import sci
-from launcher.fast_start import sci_root
-from . import components, extensions, plugin_catalogue, plugin_install, plugin_repositories as repos
-from . import plugin_storage, plugin_ui, qt_plugin, sci_package, shell_plugins
+from . import extensions, plugin_catalogue, plugin_install, plugin_repositories as repos
+from . import plugin_storage, plugin_ui, qt_plugin, shell_plugins, update_sources
 from .tk_updates import check_updates
 
 _QT = qt_plugin.ID
@@ -284,39 +280,26 @@ class PluginCenter(tk.Toplevel):
             self.dismiss.configure(state="disabled")
             self.progress.pack(side="right", padx=8)
             self.progress.start(12)
-        queue = SimpleQueue()
-        def job():
-            try:
-                queue.put((True, fn()))
-            except Exception as exc:
-                queue.put((False, str(exc)))
+        submit = update_sources.background_check if checking else update_sources.installer.submit
+        future = submit(fn)
+
         def poll():
             if checking and self.generation != generation:
                 return
-            try:
-                ok, value = queue.get_nowait()
-            except Empty:
+            if not future.done() or checking and (self.busy or self.review is not None):
                 self.after(80, poll)
-                return
-            if checking and (self.busy or self.review is not None):
-                queue.put((ok, value))
-                self.after(200, poll)
                 return
             self.busy = False
             self.progress.stop()
             self.progress.pack_forget()
             for control in (self.add, self.repositories, self.dismiss, self.check_button):
                 control.configure(state="normal")
-            if not ok:
-                self.status.set(value)
+            try:
+                finished(future.result())
+            except Exception as exc:
+                self.status.set(str(exc))
                 if not checking:
                     self.refresh()
-                return
-            try:
-                finished(value)
-            except (OSError, ValueError, KeyError) as exc:
-                self.status.set(str(exc))
-        Thread(target=job, daemon=checking, name="AblatePluginOperation").start()
         self.after(60, poll)
 
     def display_offers(self, offers):
@@ -471,19 +454,15 @@ class PluginCenter(tk.Toplevel):
         path = Path(name)
         try:
             if path.suffix.lower() == ".sciplugin":
-                blob = sci_package.read(path)
-                obj = sci_package.parse(blob)
+                obj, blob = plugin_install.scientific(path)
                 key = obj.manifest["id"]
                 if not extensions.is_trusted_update(self.manager, obj) and not self.trust(obj):
                     return
                 def install():
                     extensions.install_scientific(extensions.controller(), blob, obj.fingerprint)
             else:
-                key = components.plugin_key(path)[7:]
-                if path.stat().st_size > components.MAX_BYTES:
-                    raise ValueError("Размер пакета превышает 8 МиБ.")
-                digest = sha256(path.read_bytes()).hexdigest()
-                components.inspect("plugin:" + key, path, digest)
+                component, digest, _ = plugin_install.wheel(path)
+                key = component[7:]
                 def install():
                     extensions.controller().change(key, "install", path, digest)
             previous = self.manager.center.inventory().get(key)
@@ -509,6 +488,5 @@ class PluginCenter(tk.Toplevel):
                     self.status.set(self.text("Пропущено", "Skipped"))
             else:
                 self.status.set(str(data))
-        cache = sci_root() / "updates" / "ablate"
-        self.worker(lambda: plugin_install._fetch(offer, cache),
+        self.worker(lambda: plugin_install._fetch(offer),
                     done, self.text("Загрузка…", "Downloading…"))

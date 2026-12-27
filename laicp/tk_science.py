@@ -1,12 +1,14 @@
 """Permission-checked Tk views of passive packs and hosted scientific methods."""
-from decimal import Decimal
 from queue import Empty, SimpleQueue
-from threading import Event, Thread
+from threading import Event
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from .file_io import write_file
 from .notation import channels, isotope, species
 from .series import require
+from . import plugin_ui
+from .plugin_ui import authorize as _check, menu as plugin_menu
 
 
 def _guard(d, action):
@@ -14,20 +16,6 @@ def _guard(d, action):
         return action()
     except (ValueError, KeyError, OSError, ArithmeticError, RuntimeError) as exc:
         d.error(exc)
-
-
-def _check(manager, name, method, *extra):
-    from . import sci_runtime
-    if method in ("guide", "periodic"):
-        manager.require(name, "ui." + method)
-    elif name in manager.host.scientific:
-        obj = manager.host.scientific[name]
-        require(obj.manifest["method"] == method)
-        sci_runtime.authorize(manager, name, "ui.menu", *extra)
-    else:
-        require(method in manager.host.details[name]["methods"])
-        manager.require(name, "ui.menu", *manager.schema["methods"][method]["requires"], *extra)
-    manager.host.verify(name)
 
 
 def attach(d):
@@ -39,35 +27,26 @@ def attach(d):
 
 
 def _populate(d, menu, start):
-    from . import extensions, sci_runtime
+    from . import extensions
     if menu.index("end") is not None and menu.index("end") >= start:
         menu.delete(start, "end")
     try:
         manager = extensions.controller()
-        for name in manager.center.inventory():
-            spec = manager.host.details[name]
-            allowed = manager.center.allowed
-            if "guide" in spec and allowed(name, "ui.guide"):
-                actions = [("guide", d.text("Гид по обработке", "Processing guide"))]
-            elif "periodic" in spec and allowed(name, "ui.periodic"):
-                actions = [("periodic", d.text("Таблица Менделеева с изотопами", "Periodic table and isotopes"))]
-            elif menu is d.plugins and allowed(name, "ui.menu"):
-                actions = []
-                obj = manager.host.scientific.get(name)
-                for code in spec.get("methods", {}):
-                    rights = sci_runtime.rights(obj) if obj else manager.schema["methods"][code]["requires"]
-                    if all(allowed(name, key) for key in rights):
-                        title = spec["title"]
-                        if not obj:
-                            title += " · " + (manager.schema["methods"][code]["label"] if d.lang == "ru" else code)
-                        actions.append((code, title))
+        for name, code, details, title, scientific in plugin_menu(manager):
+            if code == "guide":
+                label = d.text("Гид по обработке", "Processing guide")
+            elif code == "periodic":
+                label = d.text("Таблица Менделеева с изотопами", "Periodic table and isotopes")
+            elif title and menu is d.plugins:
+                label = details["title"]
+                if not scientific:
+                    label += " · " + (title if d.lang == "ru" else code)
             else:
                 continue
-            for code, label in actions:
-                if menu.index("end") == start-1:
-                    menu.add_separator()
-                menu.add_command(label=label + "…", command=lambda name=name, code=code:
-                                 _guard(d, lambda: open_plugin(d, manager, name, code)))
+            if menu.index("end") == start-1:
+                menu.add_separator()
+            menu.add_command(label=label + "…", command=lambda name=name, code=code:
+                             _guard(d, lambda: open_plugin(d, manager, name, code)))
     except (OSError, KeyError, ValueError) as exc:
         d.status.set(str(exc))
 
@@ -80,31 +59,6 @@ def open_plugin(d, manager, name, code):
         return _Guide(d, manager, name)
     d.session.check_index(d.index)
     return _Method(d, manager, name, code)
-
-
-def _position(z):
-    if 57 <= z <= 71:
-        return 8, z-54
-    if 89 <= z <= 103:
-        return 9, z-86
-    last = 0
-    for row, end in enumerate((2, 10, 18, 36, 54, 86, 118), 1):
-        if z <= end:
-            column = z-last
-            return row, column if column <= (1 if row == 1 else 2) else 18-(end-z)
-        last = end
-    raise ValueError(z)
-
-
-def _percent(value):
-    if value.startswith("["):
-        return " – ".join(format(Decimal(v).scaleb(2), "f") for v in value[1:-1].split(","))
-    number, _, spread = value.partition("(")
-    result = format(Decimal(number).scaleb(2), "f")
-    if spread:
-        error = Decimal(spread[:-1]).scaleb(2 - len(number.partition(".")[2]))
-        result += " ± " + format(error, "f")
-    return result
 
 
 class _Periodic(tk.Toplevel):
@@ -130,7 +84,7 @@ class _Periodic(tk.Toplevel):
             grid.columnconfigure(col, weight=1, uniform="element")
         self.buttons = {}
         for z, entry in enumerate(self.elements, 1):
-            r, c = _position(z)
+            r, c = plugin_ui.position(z)
             grid.rowconfigure(r, weight=1)
             color = "#e7d8f6" if r > 7 else "#eee7fa" if c in (1, 2, 18) else "#f9f7fe"
             button = tk.Button(grid, text=f"{z}\n{entry[0]}", relief="flat", background=color,
@@ -155,7 +109,7 @@ class _Periodic(tk.Toplevel):
         self.card.configure(text=f"{row[0]}   ·   {row[self.lang]}\nZ = {z}      Aᵣ = {row[3]}")
         self.masses.delete(*self.masses.get_children())
         for mass, value in sorted(row[4].items(), key=lambda pair: int(pair[0])):
-            self.masses.insert("", "end", values=(isotope(row[0]+mass), _percent(value)))
+            self.masses.insert("", "end", values=(isotope(row[0]+mass), plugin_ui.percent(value)))
         if not row[4]:
             self.masses.insert("", "end", values=("—", self.t("Нет данных в источнике", "No reported abundances")))
 
@@ -291,30 +245,17 @@ class _Guide(tk.Toplevel):
             invoke(self.d, routes[key])
 
 
-def _worker(manager, name, method, analysis, index, keys, events, stop):
-    """Keep Tk objects on the main thread, including the per-request network prompt."""
-    from . import pipeline, sci_analysis, sci_contracts
-
-    def consent(obj, n, size, params, digest):
+def _consent(events, stop):
+    def confirm(obj, n, size, params, digest):
         answer = SimpleQueue()
-        events.put(("consent", (obj.url, n, size, params, digest, answer)))
+        events.put((obj.url, n, size, params, digest, answer))
         while not stop.is_set():
             try:
-                return answer.get(timeout=.1)
+                return answer.get(timeout=.1) and not stop.is_set()
             except Empty:
                 pass
         return False
-
-    try:
-        _check(manager, name, method)
-        if method in sci_contracts.CONTRACTS:
-            proposal = sci_analysis.preview(manager, analysis, index, name, method, keys, menu=True)
-        else:
-            proposal = pipeline.preview(manager, analysis, index, keys[0], {method: name}, consent=consent)
-    except Exception as exc:
-        events.put(("error", str(exc) or type(exc).__name__))
-    else:
-        events.put(("result", proposal))
+    return confirm
 
 
 class _Method(tk.Toplevel):
@@ -397,11 +338,6 @@ class _Method(tk.Toplevel):
         if self.proposal is not None:
             if self.stage:
                 pipeline.authorize(self.manager, self.proposal, "ui.menu", *permissions)
-                obj = self.manager.host.scientific.get(self.name)
-                if obj:
-                    prior = self.proposal["stages"][self.method]["provenance"]["parameters"]
-                    require(self.manager.host.store.parameters(obj) == prior,
-                            self.t("Параметры изменились.", "Parameters changed."))
             else:
                 sci_analysis.authorize(self.manager, self.proposal, self.snapshot, "ui.menu", *permissions)
 
@@ -417,18 +353,17 @@ class _Method(tk.Toplevel):
         self.run.configure(state="disabled")
         self.note.set(self.t("Идёт расчёт…", "Calculating…"))
         self.events = SimpleQueue()
-        Thread(target=_worker, args=(self.manager, self.name, self.method, self.snapshot, self.index,
-                                      self.selected, self.events, self.stop), daemon=True).start()
+        self.job = plugin_ui.worker.submit(plugin_ui.preview, self.manager, self.snapshot, self.index,
+                                           self.name, self.method, self.selected, consent=_consent(self.events, self.stop))
         self.after(80, self.poll)
 
     def poll(self):
-        try:
-            kind, value = self.events.get_nowait()
-        except Empty:
-            self.after(80, self.poll)
-            return
-        if kind == "consent":
-            url, n, size, params, digest, answer = value
+        if not self.job.done():
+            try:
+                url, n, size, params, digest, answer = self.events.get_nowait()
+            except Empty:
+                self.after(80, self.poll)
+                return
             approved = False
             try:
                 self.authorize()
@@ -445,14 +380,11 @@ class _Method(tk.Toplevel):
         self.events = None
         self.list.configure(state="normal")
         self.run.configure(state="normal")
-        if kind == "error":
-            self.note.set(value)
-            return
-        self.proposal = value
         try:
+            self.proposal = self.job.result()
             self.authorize()
             self.present()
-        except (ValueError, KeyError, OSError) as exc:
+        except Exception as exc:
             self.reset()
             self.note.set(str(exc))
 
@@ -539,7 +471,6 @@ class _Method(tk.Toplevel):
     def export(self):
         from . import sci_analysis
         from .export import csv_bytes
-        from .tk_shell import _write
         if self.proposal is None:
             return
         self.authorize("export.csv")
@@ -552,7 +483,7 @@ class _Method(tk.Toplevel):
             else:
                 payload = sci_analysis.archive(self.manager, self.proposal, self.snapshot,
                                                self.t("Предварительные результаты", "Preliminary results"))
-            _write(path, payload)
+            write_file(path, payload)
             self.note.set(str(path))
 
 
@@ -611,9 +542,8 @@ class _Contribution(tk.Toplevel):
 
     def export(self, result):
         from .overlap import archive
-        from .tk_shell import _write
         self.check("export.csv")
         path = self.owner.d.target(".zip")
         if path:
             self.check("export.csv")
-            _write(path, archive(result))
+            write_file(path, archive(result))

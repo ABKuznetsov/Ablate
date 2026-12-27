@@ -1,7 +1,5 @@
 """Export selected worksheets or an entire acquisition series for Origin."""
-import json
 from pathlib import Path
-import re
 
 from PySide6.QtCore import QBuffer, QIODevice, QSizeF, QTimer
 from PySide6.QtSvg import QSvgRenderer
@@ -9,7 +7,7 @@ from PySide6.QtWidgets import QCheckBox, QFileDialog, QGridLayout, QProgressBar,
 
 from laicp import folders, origin_export, units
 from .controls import button, combo, frame, label, lay, row
-from .core_dialog import _WORKER
+from laicp.file_io import export_stem, write_file
 from .dialogs import Dialog, settings
 from laicp.language import tr
 
@@ -23,11 +21,6 @@ _HELP = {
     "book": "Книга без запуска Origin. Нужна совместимая OrgLab. Рисунки сохраняются отдельно.",
     "ascii": "Для работы без Origin. Таблицы TXT в ZIP с названиями столбцов, единицами и комментариями.",
 }
-_MODES = {"raw": "Исходный сигнал, CPS", "net": "Чистый сигнал, CPS", "ratio": "Отношение к ВС",
-          "ppm": "Концентрации в сигнале", "profile": "Профиль по расстоянию", "series": "Ряд всей серии, CPS",
-          "results": "Результаты серии"}
-
-
 available = origin_export.available
 
 
@@ -41,16 +34,6 @@ def _render(svg, kind):
     output.open(QIODevice.OpenModeFlag.WriteOnly)
     _render_to(output, renderer, QSizeF(180, 180 * view.height() / view.width()), kind, dpi=300)
     return bytes(output.data())
-
-
-def _prepare(a, index, options, kind, formats, rows):
-    if rows is not None:
-        from laicp.origin_data import table_sheet
-        sheets = [table_sheet(rows, options["label"])]
-    else:
-        data, _ = a.batch("origin_sheets", index, None, 0, **options)
-        sheets = json.loads(data)
-    return origin_export.package(sheets, kind, formats, _render)
 
 
 class OriginDialog(Dialog):
@@ -91,10 +74,10 @@ class OriginDialog(Dialog):
             card = frame()
             grid = QGridLayout(card)
             initial = {0: "series", 1: owner.mode.currentData(), 2: "results"}.get(owner.tabs.currentIndex())
-            if initial not in _MODES or owner.blank:
+            if initial not in origin_export.enabled_modes(self.a, self.index, False) or owner.blank:
                 initial = "raw"
-            for j, (key, title) in enumerate(_MODES.items()):
-                box = self.modes[key] = QCheckBox(title)
+            for j, (key, titles) in enumerate(origin_export.MODES.items()):
+                box = self.modes[key] = QCheckBox(titles[0])
                 grid.addWidget(box, j//2, j%2)
                 box.setChecked(key == initial)
                 box.toggled.connect(self.update_options)
@@ -144,17 +127,9 @@ class OriginDialog(Dialog):
         else:
             self.info.setText(tr(_HELP[kind]))
         if self.rows is None and self.snapshot is None:
-            all_items = self.scope.currentData() == "all"
-            items = self.a.items if all_items else [self.a.items[self.index]]
-            for key in ("net", "profile", "ppm", "ratio"):
-                ready = any(s.get("role") != "blank" for s in items)
-                if key == "profile":
-                    ready = any(s["kind"] == "profile" and s.get("speed") for s in items)
-                if key in ("ppm", "ratio"):
-                    ready = ready and bool(self.a.internals) and (key == "ratio" or bool(self.a.references))
-                    if key == "ppm" and not all_items:
-                        ready = ready and self.index not in self.a.references and items[0].get("role", "sample") == "sample"
-                self.modes[key].setEnabled(ready)
+            enabled = origin_export.enabled_modes(self.a, self.index, self.scope.currentData() == "all")
+            for key, box in self.modes.items():
+                box.setEnabled(key in enabled)
         formats = self.checked(self.formats)
         self.save.setEnabled(self.rows is not None or self.snapshot is not None or bool(self.checked(self.modes)))
         self.note.setText(tr("Проект и рисунки сохранятся вместе в ZIP.") if formats and kind != "ascii"
@@ -166,9 +141,7 @@ class OriginDialog(Dialog):
             return
         kind, formats = self.kind.currentData(), self.checked(self.formats)
         ext = suffix(kind, formats)
-        clean = re.sub(r'[\\/:*?"<>|]', "-", self.a.settings["name"])
-        if self.a.raw.get("demo"):
-            clean = "DEMO-" + clean
+        clean = export_stem(self.a.settings["name"], self.a.raw.get("demo"))
         path, _ = QFileDialog.getSaveFileName(self, tr("Экспорт в OriginPro"),
                                               str(folders.last("export") / (clean + "-Origin" + ext)),
                                               f"Origin (*{ext})")
@@ -195,14 +168,14 @@ class OriginDialog(Dialog):
         self.note.setText(tr("Подготовка данных для Origin…"))
         self.progress.show()
         if self.snapshot is None:
-            self.job = _WORKER.submit(_prepare, self.a.fork(self.a.settings), self.index,
-                                      options, kind, formats, self.rows)
+            analysis = self.a.fork(self.a.settings) if self.rows is None else None
+            self.job = origin_export.exports.submit(origin_export.prepare, analysis, self.index,
+                                                    options, kind, formats, self.rows, _render)
         else:
-            self.job = _WORKER.submit(origin_export.graph, self.snapshot, kind)
+            self.job = origin_export.exports.submit(origin_export.graph, self.snapshot, kind)
         self.timer.start(100)
 
     def finish(self):
-        from .window import save_file
         if not self.job.done():
             return
         self.timer.stop()
@@ -212,7 +185,7 @@ class OriginDialog(Dialog):
             data = task.result()
             if self.a is not self.owner.a or self.owner.result_label() != self.status:
                 raise ValueError("Проект изменился. Повторите экспорт.")
-            save_file(self.dest, data)
+            write_file(self.dest, data)
         except Exception as exc:
             self.controls.setEnabled(True)
             self.save.setEnabled(True)

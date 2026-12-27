@@ -146,47 +146,70 @@ def draw_tree(d, spark, force=False):
         if d.inspection is None or d.inspection[:2] != (a, step.states):
             d.inspection = (a, step.states, ui_review.inspection_indices(a, step.states, d.inspection_options))
         flagged = d.inspection[2]
-    opened = {k: tree.item(k, "open") for k in tree.get_children()}
-    selected = tree.selection()
-    tree.delete(*tree.get_children())
-    d.visible_ids, d.tips = [], {}
-    counts = dict.fromkeys(d.navigation["filters"], 0)
-    for kind, title, members in groups.group_rows(a, group, d.marks, step.states):
-        group_id = "group/" + kind
-        visible = []
-        for i in members:
+    rows = groups.group_rows(a, group, d.marks, step.states)
+    descriptions = {}
+    unit = d.unit.get()
+
+    def describe(i):
+        if i not in descriptions:
             marks = d.marks.get(str(a.items[i]["trace"]), {})
-            state = step.states[i]
-            desc, tip = ui_review.describe(d.review, i, marks, d.unit.get())
-            if not ui_review.matches(query, d.favorites.get(), marks, f"{i+1} {tip}"):
-                continue
-            keys = tuple(ui_review.filters(a.items[i], state, i in flagged))
-            for k in keys:
-                counts[k] += 1
-            if code in keys:
-                d.tips[str(i)] = desc.replace("\n", "   ·   ")
-                visible.append(i)
+            descriptions[i] = ui_review.describe(d.review, i, marks, unit)
+        return descriptions[i]
+
+    shown, counts = ui_review.visible_rows(a, rows, d.marks, step.states, flagged, query,
+                                           d.favorites.get(), code, lambda i: describe(i)[1])
+    if code != "all" and counts["all"] and not counts[code] and getattr(d, "applied_filter", None) == code:
+        d.filter_type.current(0)
+        return draw_tree(d, spark, True)
+
+    selected = tree.selection()
+    previous = getattr(tree, "_rows", {})
+    current = tree._rows = {}
+    d.visible_ids, d.tips = [], {}
+
+    def put(key, parent, text, tag, image=None):
+        current[key] = (text, tag, image)
+        if previous.get(key) == current[key]:
+            return
+        options = dict(text=text, tags=(tag,))
+        if image is not None:
+            options["image"] = image
+        if key in previous:
+            tree.item(key, **options)
+        else:
+            tree.insert(parent, "end", iid=key, open=not parent, **options)
+
+    sections = []
+    for (kind, title, _), visible in zip(rows, shown):
         if not visible:
             continue
-        tree.insert("", "end", iid=group_id, text=f"{tr(title)}   {len(visible)}", tags=("section",),
-                    open=bool(query) or code != "all" or opened.get(group_id, True))
+        group_id = "group/" + kind
+        sections.append(group_id)
+        put(group_id, "", f"{tr(title)}   {len(visible)}", "section")
+        if query or code != "all" or d.favorites.get():
+            tree.item(group_id, open=True)
         for i in visible:
             d.visible_ids.append(i)
+            d.tips[str(i)] = describe(i)[0].replace("\n", "   ·   ")
             trace = a.items[i]["trace"]
             if trace not in d.sparks:
                 d.sparks[trace] = spark(d, trace)
             state = step.states[i]
             name = ui_review.title(a, i, d.marks.get(str(trace), {}))
             badge = d.navigation["badges"][state]
-            tree.insert(group_id, "end", iid=str(i), text=f" {badge}  {name}", image=d.sparks[trace], tags=(state,))
-    if code != "all" and counts["all"] and not counts[code] and getattr(d, "applied_filter", None) == code:
-        d.filter_type.current(0)
-        return draw_tree(d, spark, True)
+            put(str(i), group_id, f" {badge}  {name}", state, d.sparks[trace])
+        children = tuple(map(str, visible))
+        if tree.get_children(group_id) != children:
+            tree.set_children(group_id, *children)
+    if stale := previous.keys() - current.keys():
+        tree.delete(*stale)
+    if tree.get_children() != tuple(sections):
+        tree.set_children("", *sections)
     d.applied_filter = code if counts[code] else None
     labels = [tr(v) + (f"  ({counts[k]})" if k != "warnings" and k != "all" else "")
               for k, v in d.navigation["filters"].items()]
     d.filter_type.configure(values=labels)
-    d.filter_type.current(list(counts).index(code))
+    d.filter_type.current(list(d.navigation["filters"]).index(code))
     current = str(d.index)
     if tree.exists(current):
         keep = [k for k in selected if tree.exists(k)] if current in selected else []

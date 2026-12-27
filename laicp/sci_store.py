@@ -1,8 +1,6 @@
 """Per-user, content-addressed scientific packages. A scan never runs a method."""
 from pathlib import Path
-import os
 import re
-from tempfile import NamedTemporaryFile
 
 from . import sci_package as pkg
 from .sci_package import require
@@ -19,16 +17,8 @@ def _version(obj):
 
 def _write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        try:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-            f.close()
-            os.replace(f.name, path)
-        finally:
-            f.close()
-            Path(f.name).unlink(missing_ok=True)
+    from .file_io import write_file
+    write_file(path, data)
 
 
 class Store:

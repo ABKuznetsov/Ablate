@@ -1,6 +1,26 @@
 """Screen-independent viewport math. Bounds on Y are already log-scaled when needed."""
 
 from math import isfinite
+from functools import lru_cache
+
+from scientific_core.ui_model import PlotViewport
+
+
+@lru_cache(maxsize=64)
+def axis(start, end, size):
+    """One Core coordinate axis in logical pixels, also used for inverted Y."""
+    return PlotViewport(start, end, size if size > 0 else 1., 1.)
+
+
+def zoom_x(limits, factor, fraction):
+    view = axis(*limits, 1.)
+    try:
+        zoomed = view.zoom(factor, anchor=min(1., max(0., fraction)))
+    except ValueError:
+        # A further zoom can collapse adjacent floating-point timestamps.
+        return limits
+    return zoomed.start, zoomed.end
+
 
 
 def bound_x(left, span, extent):
@@ -38,9 +58,6 @@ def bound_y(view, visible):
 
 def pan(start, limits, extent, dx, dy, width, height):
     """Translate by dx/dy pixels. Y is constrained once the new X slice is known."""
-    x0, x1 = start
-    y0, y1 = limits
-    span = x1 - x0
-    horizontal = bound_x(x0 - dx * span / width, span, extent)
-    offset = dy * (y1 - y0) / height
-    return horizontal, (y0 + offset, y1 + offset)
+    view = PlotViewport(*start, width, height, y_range=tuple(limits))
+    moved = view.pan(-dx, -dy)
+    return bound_x(moved.start, view.end - view.start, extent), moved.y_range

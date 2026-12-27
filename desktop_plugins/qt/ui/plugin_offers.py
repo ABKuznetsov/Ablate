@@ -4,7 +4,7 @@ from collections import Counter, deque
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import QCheckBox, QPlainTextEdit, QTableWidgetItem
 
-from . import sci_dialog, update_dialog
+from . import sci_dialog
 from .controls import button, label, lay, row, table
 from .core_dialog import _WORKER
 from .dialogs import Dialog
@@ -133,7 +133,7 @@ class PluginOffers(Dialog):
             done = sum(self.counts.values())
             self.note.setText(f"{done+1} / {done+1+len(self.queue)}  ·  {offer.asset.id}")
             self.table.item(self.current, 6).setText(tr("Проверка…"))
-            self.future = _WORKER.submit(_fetch, offer, update_dialog.CACHE)
+            self.future = _WORKER.submit(_fetch, offer)
             self.timer.start()
             return
         self.current = None

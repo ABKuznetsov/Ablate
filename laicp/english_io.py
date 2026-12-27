@@ -337,7 +337,10 @@ EN = {
     "Параметры экспорта должны быть словарём JSON.": "Export settings must be a JSON object.",
     # session
     "Некорректная структура проекта.": "Invalid project structure.",
-    "Выберите до 500 файлов одной серии.": "Select up to 500 files from one series.",
+    "Выберите файлы одной серии.": "Select files from one series.",
+    "Выберите проект Ablate, эксперимент Iolite или таблицы CSV, TSV и TXT.": "Select an Ablate project, Iolite experiment or CSV, TSV and TXT tables.",
+    "Загрузка таблиц": "Loading tables",
+    "Подготовка проекта…": "Preparing project…",
     "В проекте нет измерений. Сначала импортируйте данные.": "This project has no measurements. Import data first.",
     "Выберите анализ.": "Select an analysis.",
     "Неизвестный формат экспорта.": "Unknown export format.",

@@ -154,44 +154,92 @@ class Application:
         if self.shell.session.analysis is not original:
             raise ActionError("version_conflict", tr("Данные изменились. Обновите состояние перед выполнением команды."))
 
+    def preview_protocol(self, original, doc, indices=None, manager=None, *, confirmed=False):
+        from . import protocol
+        from .project_io import BatchJob
+        self._check_revision(original)
+        indices = None if indices is None else tuple(indices)
+        chosen = protocol.targets(original, indices)
+        total = sum(len(original.trace(i)["channels"]) for i in chosen)
+        if not total:
+            raise ValueError("Выберите включённые образцы или стандарты.")
+        snapshot = deepcopy(doc)
+
+        def calculate(*, progress, checkpoint):
+            return protocol.preview(original, snapshot, indices, manager, confirmed=confirmed,
+                                    progress=lambda n, _: progress(n), checkpoint=checkpoint,
+                                    compare=original.graph.compare if original.graph else None)
+
+        job = BatchJob(total, calculate)
+        job.title = ("Предпросмотр протокола", "Protocol preview")
+        return job
+
     def apply_protocol(self, result, manager):
-        from .protocol import apply
-        self._local_edit(apply, self.shell.session, result, manager)
+        from .protocol import authorize_apply
+        self._check_revision(result.original)
+        authorize_apply(result, manager)
+        self._local_edit(self.shell.session.edit, result.settings)
 
     def apply_refinement(self, preview, indices):
-        from .refinement import apply
-        self._local_edit(apply, self.shell.session, preview, indices)
+        from .refinement import proposed_settings
+        self._check_revision(preview.original)
+        self._local_edit(self.shell.session._commit_owned, proposed_settings(preview, indices))
 
     def apply_plugin_processing(self, manager, proposal):
-        from .pipeline import apply
-        self._local_edit(apply, manager, self.shell.session, proposal)
+        from .pipeline import authorize
+        self._check_revision(proposal["original"])
+        authorize(manager, proposal, "project.apply")
+        session = self.shell.session
+        draft = proposal["proposal"]
+
+        def commit():
+            if session.analysis.settings != draft.settings:
+                session.edit(draft.settings)
+                session.adopt_revision(draft)
+        self._local_edit(commit)
 
     def apply_plugin_intervals(self, manager, proposal):
-        from .sci_analysis import apply_intervals
-        self._local_edit(apply_intervals, manager, proposal, self.shell.session)
+        from .sci_analysis import authorize, interval_settings
+        authorize(manager, proposal, self.shell.session.analysis, "ui.menu", "project.apply")
+        self._local_edit(self.shell.session._commit_owned, interval_settings(proposal))
 
-    def auto_intervals(self, indices, *, ask_spikes=None, current=False, review=False):
+    def auto_intervals(self, indices, *, ask_spikes=None, current=False, review=False, run_job=None):
         """Run automatic marking or spike review with a local confirmation callback."""
         if review and ask_spikes is None:
             raise ValueError(tr("Для проверки выбросов нужен выбор пользователя."))
         session = self.shell.session
-        revision = session.history.revision
+        history = session.history
+        revision = history.revision
+        policy = session.lock_intervals, session.limit_spots
+
+        def checked(result):
+            if (self.shell.session is not session or session.history is not history or history.revision != revision
+                    or policy != (session.lock_intervals, session.limit_spots)):
+                raise ActionError("version_conflict", tr("Данные изменились. Обновите состояние перед выполнением команды."))
+            return result
 
         def decide(rows):
-            decision = ask_spikes(rows)
-            if self.shell.session is not session or session.history.revision != revision:
-                raise ActionError("version_conflict", tr("Данные изменились. Обновите состояние перед выполнением команды."))
-            return decision
+            return checked(ask_spikes(rows))
 
+        def run(total, work):
+            from .project_io import BatchJob
+            return checked(BatchJob(total, work).present(run_job))
+
+        batch = run if run_job is not None else None
         ask = decide if ask_spikes is not None else None
         if review:
-            count = self._local_edit(session.review_spikes, indices, ask_spikes=ask)
+            count = self._local_edit(session.review_spikes, indices, ask_spikes=ask, batch=batch)
+            if count is None:
+                return None
             return dict(candidates=count, exclusions=session.last_auto_exclusions)
         if current:
             index, = indices
             self._local_edit(session.auto, index, ask_spikes=ask)
             return dict(exclusions=session.last_auto_exclusions)
-        applied, skipped = self._local_edit(session.auto_many, indices, ask_spikes=ask)
+        result = self._local_edit(session.auto_many, indices, ask_spikes=ask, batch=batch)
+        if result is None:
+            return None
+        applied, skipped = result
         return dict(applied=applied, skipped=skipped, exclusions=session.last_auto_exclusions)
 
     def subscribe(self, callback, *, initial=True):
@@ -280,7 +328,8 @@ class Application:
         session, i = self.shell.session, self.index
         a = session.analysis
         if key == "list_methods":
-            return list(_methods(self._extensions()))
+            from .plugin_ui import methods
+            return list(methods(self._extensions()))
         if key in ("help_catalog", "help_topic"):
             from . import help_model
             if key == "help_catalog":
@@ -375,40 +424,23 @@ class Application:
                       manager=self._extension_manager)
 
     def _preview_method(self, plugin, method, channels):
-        from . import pipeline, sci_analysis
+        from . import pipeline, plugin_ui, sci_analysis
         manager = self._extensions()
-        target = next((m for m in _methods(manager) if m["plugin"] == plugin and m["method"] == method), None)
+        target = next((m for m in plugin_ui.methods(manager) if m["plugin"] == plugin and m["method"] == method), None)
         if not target or not target["enabled"]:
             raise ValueError("Метод недоступен. Проверьте плагин и его разрешения.")
         a = self.shell.session.analysis
         manager.require(plugin, *target["requires"])
+        proposal = plugin_ui.preview(manager, a, self.index, plugin, method, channels, desktop=False)
         if method in manager.schema["scientific"]:
-            proposal = sci_analysis.preview(manager, a, self.index, plugin, method, channels)
             sci_analysis.authorize(manager, proposal, a, "export.csv")
             header, *rows = proposal.rows
         else:
-            if len(channels) != 1 or channels[0] not in a.trace(self.index)["channels"]:
-                raise ValueError("Выберите один канал текущего измерения.")
-            result = pipeline.preview(manager, a, self.index, channels[0], {method: plugin})
-            pipeline.authorize(manager, result, "export.csv")
+            pipeline.authorize(manager, proposal, "export.csv")
             header = ["time_s", "raw_cps", "ablate_net_cps", "plugin_net_cps", "plugin_background_cps"]
-            rows = result["rows"]
+            rows = proposal["rows"]
         return dict(present(self.capabilities, target["title"], header, rows),
                     plugin=plugin, method=method, version=target["version"], channels=list(channels))
-
-
-def _methods(manager):
-    """Enumerate installed local calculations without executing them or changing grants."""
-    catalog = {**manager.schema["methods"], **manager.schema["scientific"]}
-    for key, info in manager.center.inventory().items():
-        package = manager.host.scientific.get(key)
-        if package and package.url:
-            continue
-        for method in manager.host.details[key].get("methods", {}):
-            if method in catalog:
-                requires = [*catalog[method]["requires"], "export.csv"]
-                yield dict(plugin=key, version=info["version"], method=method, title=catalog[method]["label"],
-                           requires=requires, enabled=all(manager.center.allowed(key, f) for f in requires))
 
 
 def report(action, shell, tracker, lang, *, manager=None):

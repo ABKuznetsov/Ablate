@@ -1,7 +1,5 @@
 """On-demand GeoReM browser. No implicit composition changes on refresh."""
-from queue import Empty, SimpleQueue
-import re
-from threading import Thread
+from queue import Empty
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -9,7 +7,7 @@ from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QLineEdit, QTableVie
 
 from .rendering.models import RowTableModel
 
-from laicp import georem_online
+from laicp import georem_cache, georem_online
 from .columns import columns
 from .controls import button, combo, label, lay, row, shown, table
 from .dialogs import Dialog
@@ -18,29 +16,11 @@ from laicp.language import tr
 from laicp.notation import isotope
 from .panels import split
 from laicp.standard_library import GEOREM_URL
-from laicp.standards import matched_key, value_info
-
-
-def _search(text):
-    return re.sub(r"nistsrm(?=\d)", "nist", re.sub(r"[\W_]", "", text.casefold()))
+from laicp.standards import value_info
 
 
 def _material_key(material, column):
     return material[0] if column == 0 else None
-
-
-def _worker(queue, fn, args):
-    # No QObject, user data or project path is passed to the network thread.
-    try:
-        queue.put((fn(*args), ""))
-    except Exception as exc:
-        queue.put((None, str(exc) or type(exc).__name__))
-
-
-def _download(kind, names):
-    aqueous = {}
-    docs, warnings = georem_online.fetch_records(kind, names, aqueous=aqueous)
-    return docs, warnings, aqueous
 
 
 def _grid(headers, name, widths, expand):
@@ -157,16 +137,14 @@ class GeoDialog(Dialog):
         self.job = None
         super().done(result)
 
-    def start(self, message, fn, args, handler):
+    def start(self, message, names, handler):
         if self.job:
             return
-        queue = SimpleQueue()
-        self.job = (queue, handler)
+        self.job = (georem_online.start(self.mode, names), handler)
         for w in (self.kind, self.refresh, self.query, self.local, self.materials, self.options,
                   self.bulk, self.apply, self.refresh_one):
             w.setEnabled(False)
         self.status.setText(tr(message))
-        Thread(target=_worker, args=(queue, fn, args), daemon=True).start()
         self.timer.start()
 
     def poll(self):
@@ -212,7 +190,7 @@ class GeoDialog(Dialog):
             self.refresh_catalog()
 
     def refresh_catalog(self):
-        self.start("Загрузка списка GeoReM…", georem_online.fetch_catalog, (self.mode,), self.received_names)
+        self.start("Загрузка списка GeoReM…", None, self.received_names)
 
     def received_names(self, names):
         date = self.cache.save_catalog(self.mode, names)
@@ -220,10 +198,7 @@ class GeoDialog(Dialog):
 
     def show_catalog(self, names, date):
         self.date.setText(date)
-        self.names = dict(names)
-        for key, docs in self.saved.items():
-            self.names.setdefault(key, docs[0]["name"])
-        self.rows = [(key, title, _search(title + " " + key)) for key, title in self.names.items()]
+        self.names, self.rows = georem_cache.catalog_rows(names, self.saved)
         self.filter(refresh=True)
 
     def _material_text(self, material, column):
@@ -238,15 +213,10 @@ class GeoDialog(Dialog):
     def filter(self, *_, refresh=False):
         if self.job:
             return
-        q = _search(self.query.text())
-        local = self.local.isChecked()
-        rows = self.rows if not q and not local else [
-            row for row in self.rows if q in row[2] and (not local or row[0] in self.cached or row[0] in self.saved)]
+        rows, active = georem_cache.matches(self.rows, self.query.text(), self.local.isChecked(),
+                                             self.cached, self.saved, self._selected_key)
         self.count.setText(f"{len(rows)} / {len(self.rows)}")
         model = self.material_model
-        active = 0 if len(rows) == 1 else -1
-        if self._selected_key and len(rows) > 1:
-            active = next((i for i, row in enumerate(rows) if row[0] == self._selected_key), -1)
         if rows != model.rows:
             with QSignalBlocker(self.materials.selectionModel()):
                 model.set_rows(rows)
@@ -268,13 +238,7 @@ class GeoDialog(Dialog):
         self.explain.setText(tr("Для калибровки используются массовые доли элементов. Составы можно скачать по одному или все сразу."
                                 if self.mode == "preferred" else
                                 "Выберите состав из публикации или сводную карточку. Диапазоны не усредняются."))
-        docs, warnings, self.aqueous = [], [], []
-        if key in self.cached:
-            try:
-                docs, warnings, self.aqueous = self.cache.preview(self.mode, key)
-            except (ValueError, KeyError, TypeError, OSError) as exc:
-                warnings = [str(exc)]
-        docs = docs or self.saved.get(key, [])
+        docs, warnings, self.aqueous = self.cache.selection(self.mode, key, self.cached, self.saved)
         if self.aqueous:
             warnings.insert(0, "Для пересчёта мкг/л в ppm нужна плотность. Значения не пересчитаны.")
         self.show_docs(docs, warnings)
@@ -287,8 +251,7 @@ class GeoDialog(Dialog):
             self.options.clearContents()
             self.options.setRowCount(len(docs) + bool(self.aqueous))
             for i, doc in enumerate(docs):
-                matched = sum(bool(matched_key(doc["values"], c)) for c in self.channels)
-                coverage = f"{matched}/{len(self.channels)}" if self.channels else "—"
+                coverage = georem_cache.coverage(doc, self.channels)
                 for j, txt in enumerate((doc["name"], str(len(doc["values"])), coverage)):
                     item = QTableWidgetItem(txt)
                     item.setToolTip(doc["source"])
@@ -365,7 +328,7 @@ class GeoDialog(Dialog):
         key = self._selected_key
         if key:
             names = {key: self.names[key]}
-            self.start("Загрузка данных GeoReM…", _download, (self.mode, names),
+            self.start("Загрузка данных GeoReM…", names,
                        lambda result: self.received(names, result, assign))
 
     def received(self, names, result, assign):
@@ -403,14 +366,13 @@ class GeoDialog(Dialog):
 
     def bulk_download(self):
         try:
-            local = [doc for k in self.names if k in self.cached and k not in self.saved
-                     for doc in self.cache.preview(self.mode, k)[0]]
+            local = self.cache.pending_records(self.mode, self.names, self.cached, self.saved)
         except (ValueError, KeyError, TypeError, OSError) as exc:
             self.status.setText(tr(str(exc)))
             return
         names = {k: v for k, v in self.names.items() if k not in self.cached and k not in self.saved}
         if names:
-            self.start("Загрузка рекомендованных составов GeoReM…", _download, (self.mode, names),
+            self.start("Загрузка рекомендованных составов GeoReM…", names,
                        lambda result: self.received_all(names, local, result))
         else:
             try:

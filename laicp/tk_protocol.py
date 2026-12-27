@@ -1,9 +1,9 @@
 """Edit, preview and restore processing rules using the same snapshots as other adapters."""
 from copy import deepcopy
-from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+from .file_io import write_file
 from . import inspection_data, protocol as rules, reduction, units
 from .notation import isotope
 from .tk_results import table
@@ -70,7 +70,6 @@ def history(d):
 
 def protocol(d):
     from .extensions import controller
-    from .tk_shell import _write
     s, t = d.session, d.text
     original = s.analysis
     win = tk.Toplevel(d.root)
@@ -128,39 +127,23 @@ def protocol(d):
         extra.insert("end", json.dumps(doc, ensure_ascii=False, indent=2))
 
     def document():
-        import json
-        doc = json.loads(extra.get("1.0", "end"))
-        if not isinstance(doc, dict):
-            raise ValueError(t("Нужен объект JSON.", "Expected a JSON object."))
-        for key, field in values.items():
-            if key not in choices:
-                doc[key] = field.get().strip()
-                continue
-            mode = list(choices[key][1])[field.current()]
-            if mode == "plugin":
-                if not isinstance(doc.get(key), dict) or doc[key].get("mode") != "plugin":
-                    raise ValueError(t("Загрузите протокол с данными плагина.", "Load a protocol with a plugin."))
-            elif key in ("despike", "background"):
-                doc[key] = dict(mode="hampel", threshold=int(mode)) if mode.isdigit() else dict(mode=mode)
-            elif key == "reduction" and mode == "keep":
-                doc.pop(key, None)
-            else:
-                doc[key] = mode
-        return rules.loads(rules.dumps(doc))
+        extra_rules = rules.decode(extra.get("1.0", "end").encode("utf-8"))
+        options = {k: list(choices[k][1])[field.current()] if k in choices else field.get()
+                   for k, field in values.items()}
+        return rules.document(extra_rules, **options)
 
     def action(op):
         try:
             if op == "open":
                 path = filedialog.askopenfilename(parent=win, filetypes=[("JSON", "*.json")])
                 if path:
-                    with Path(path).open("rb") as f:
-                        load(rules.loads(f.read(rules.LIMIT+1)))
+                    load(rules.read(path))
                 return
             doc = document()
             if op == "save":
                 path = d.target(".json")
                 if path:
-                    _write(path, rules.dumps(doc))
+                    write_file(path, rules.dumps(doc))
                 return
             if s is not d.session or s.analysis is not original:
                 raise ValueError(t("Проект изменился. Откройте методику снова.", "Project changed. Reopen this dialog."))
@@ -169,7 +152,11 @@ def protocol(d):
                                 "Confirm sensitivity reference material?") + "\n" +
                     "\n".join(doc["sensitivity"].values()), parent=win):
                 return
-            result = rules.preview(original, doc, None if scope.get() else [d.index], controller(), confirmed=True)
+            job = d.contract.preview_protocol(original, doc, None if scope.get() else [d.index],
+                                              controller(), confirmed=True)
+            result = job.present(d._run_job)
+            if result is None or not win.winfo_exists():
+                return
             data = [["№", "Измерение", "Канал", "Фон до", "Фон после", "Чистый до", "Чистый после",
                      "До, ppm", "После, ppm"]]
             for i, c, before, after in result.rows:

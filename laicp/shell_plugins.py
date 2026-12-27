@@ -5,7 +5,6 @@ from typing import Callable
 import json
 import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from launcher.fast_start import sci_root
 
@@ -150,15 +149,8 @@ def select(identifier):
         raise ValueError(_UNAVAILABLE)
     folder = _profile()
     folder.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=folder, delete=False, mode="w", encoding="utf-8") as file:
-        path = Path(file.name)
-        try:
-            json.dump({"id": identifier}, file)
-            file.close()
-            os.replace(path, folder / "shell.json")
-        finally:
-            file.close()
-            path.unlink(missing_ok=True)
+    from .file_io import write_file
+    write_file(folder / "shell.json", json.dumps({"id": identifier}).encode())
 
 
 def configure_desktop(qt):

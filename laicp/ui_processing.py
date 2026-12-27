@@ -2,6 +2,19 @@
 from .series import COUNT_POOLS, DESPIKE_THRESHOLDS
 
 
+def request(contract, index, background, model, pool, *, targets=None, same_kind=False,
+            spikes=False, threshold=None, periods=0, background_only=False):
+    """Freeze only active options. A background edit ignores pending filter changes."""
+    options = dict(targets=targets, same_kind=same_kind)
+    if model == "poisson":
+        options["pool"] = pool
+    if background_only:
+        return contract.background_draft(index, background, model, **options)
+    if spikes and threshold is not None:
+        options["despike_threshold"] = threshold
+    return contract.processing_draft(index, background, spikes, periods, model=model, **options)
+
+
 def _control(key, kind, ru, en, **extra):
     return dict(id=key, kind=kind, label=dict(ru=ru, en=en), **extra)
 

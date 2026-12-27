@@ -1,7 +1,5 @@
 """One explicit decision per release. The workbench stays usable during downloads."""
-from concurrent.futures import Future
 import os
-from threading import Thread
 from time import monotonic
 
 from PySide6.QtCore import Qt, QTimer
@@ -9,8 +7,8 @@ from PySide6.QtWidgets import QPlainTextEdit, QProgressBar
 
 from .dialogs import Dialog
 from laicp.language import tr
-from laicp import CORE_VERSION, component_updates, components, core_manager
-from . import startup_updates, update_dialog
+from laicp import CORE_VERSION, component_updates, components, update_sources
+from . import startup_updates
 from .controls import button, label, lay, row
 from .core_dialog import _WORKER, _version, restart_notice
 
@@ -47,26 +45,6 @@ def show_changes(owner, *, automatic=False):
     except OSError:
         pass
     return dialog
-
-
-def _lookup(source, future):
-    try:
-        future.set_result(startup_updates.lookup(source))
-    except Exception as exc:
-        future.set_exception(exc)
-
-
-def _install(source, release):
-    """Run only after the user clicks Install. All verification stays in the normal installers."""
-    if source == "core":
-        core_manager.install(release)
-        return
-    if release.component != source or source not in ("shell", "app"):
-        raise ValueError("Пакет не соответствует выбранному компоненту.")
-    path = update_dialog._download(release)
-    if source == "app":
-        return path
-    components.change("shell", "install", path, release.sha256)
 
 
 def check_now(owner, source=None):
@@ -185,22 +163,12 @@ class UpdateNotice(Dialog):
             self.checker = startup_updates.check_all(self.owner, self)
             return
         self.deadline = monotonic() + 30
-        self.future = Future()
-        # A blocked DNS resolver should not keep the application alive.
-        Thread(target=_lookup, args=(source, self.future), daemon=True, name="ablate-manual-check").start()
+        self.future = update_sources.background_check(update_sources.lookup, source)
         self.poll.start()
 
     def checked(self, shell, core, core_notes, app, failed=(), *, plugins=None):
         self.checker = None
-        if shell is not None:
-            self.pending.append(("shell", shell, shell.summary))
-        if core is not None:
-            self.pending.append(("core", core, core_notes))
-        if plugins is not None:
-            self.pending.append(("plugins", plugins, plugins.summary))
-        if app is not None:
-            # Accepting an installer closes the workbench. Offer the Core first.
-            self.pending.append(("app", app, app.summary))
+        self.pending.extend(update_sources.offers(shell, core, core_notes, app, plugins))
         if failed:
             names = ", ".join(tr(name) for key, name in _TITLES.items() if key in failed)
             message = tr("Не удалось проверить обновления.") + " " + names
@@ -264,7 +232,7 @@ class UpdateNotice(Dialog):
         self.installing = True
         self._status("Загружаем и проверяем пакет. Дождитесь завершения установки.", working=True)
         try:
-            self.future = _WORKER.submit(_install, self.source, self.release)
+            self.future = _WORKER.submit(update_sources.install, self.source, self.release)
             self.poll.start()
         except RuntimeError as exc:
             self.installing = False

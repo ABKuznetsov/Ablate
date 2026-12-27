@@ -88,18 +88,21 @@ class ReviewActions:
         self.next_action.setVisible(bool(snapshot.count))
         self.accept_next.setText(tr("Принять и далее" if self.item.get("auto") else "Далее"))
         self.accept_next.setEnabled(self.item.get("included", True))
+        previous = getattr(self, "_state_palette", None)
         self.state_icons()
         for i, node in self._nodes.items():
             status = states[i]
-            node.setData(0, Qt.ItemDataRole.UserRole + 2, status)
-            node.setIcon(0, self._state_icons[status])
-            font = node.font(0)
-            font.setStrikeOut(status == "excluded")
-            node.setFont(0, font)
+            if previous != self._state_palette or node.data(0, Qt.ItemDataRole.UserRole + 2) != status:
+                node.setData(0, Qt.ItemDataRole.UserRole + 2, status)
+                node.setIcon(0, self._state_icons[status])
+                font = node.font(0)
+                font.setStrikeOut(status == "excluded")
+                node.setFont(0, font)
             description, tip = ui_review.describe(self.review, i, self.tags_for(i), self.unit)
-            node.setToolTip(0, tip)
-            node.setToolTip(1, tip)
-            node.setData(0, Qt.ItemDataRole.AccessibleDescriptionRole, description)
+            if node.toolTip(0) != tip:
+                node.setToolTip(0, tip)
+                node.setToolTip(1, tip)
+                node.setData(0, Qt.ItemDataRole.AccessibleDescriptionRole, description)
         self.filter(after_review=True)
 
     def state_icons(self):
@@ -161,6 +164,14 @@ class ReviewActions:
                 self.state_filter.setCurrentIndex(0)
 
     def selected_indices(self):
+        selected = self.tree.selectedItems()
+        if not selected:
+            return []
+        if len(selected) == 1:
+            node = selected[0]
+            i = node.data(0, Qt.ItemDataRole.UserRole)
+            return [i] if self._nodes.get(i) is node and not node.isHidden() else []
+        # Preserve grouped tree order for batch operations.
         return [i for i, node in self._nodes.items() if node.isSelected() and not node.isHidden()]
 
     def sync_selection(self):

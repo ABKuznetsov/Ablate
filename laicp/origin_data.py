@@ -3,6 +3,7 @@ from math import isfinite
 import re
 
 from . import units
+from .project_arrays import BlockError
 from .series import require
 from .series_results import display_rows, sheet
 from .timeline import timeline
@@ -106,10 +107,12 @@ def _results(a, channels, unit, context):
 
 def _curve(mode, title, x, data, channels, context, unit="CPS"):
     xunit = "µm" if mode == "profile" else "s"
-    columns = [_column(title, xunit, context, list(x), "X")]
+    # The SDK encodes these columns immediately. Borrow native lists and
+    # read-only ACF vectors until serialization instead of cloning each curve.
+    columns = [_column(title, xunit, context, x, "X")]
     for c in channels:
         if c in data and any(v is not None for v in data[c]):
-            columns.append(_column(c, unit, context, list(data[c]), "Y"))
+            columns.append(_column(c, unit, context, data[c], "Y"))
     if len(columns) == 1:
         messages = {
             "ratio": "Нет отношений к ВС. Проверьте выбор ВС и положительный сигнал.",
@@ -208,6 +211,8 @@ def sheets(a, index, channels, modes, unit, label, periods=0, all_measurements=F
                     if all_measurements:
                         curve["name"] += str(i+1)
                     result.append(curve)
+            except BlockError:
+                raise
             except ValueError as exc:
                 # Preserve requested raw sheets when processing is unavailable
                 # because the selected acquisition is not marked yet.

@@ -106,33 +106,27 @@ class AutoDialog(Dialog):
         self.update_count()
 
     def update_count(self):
-        operation, scope = self.operation.currentData(), self.scope.currentData()
-        search = self.search_spikes.isChecked()
-        self.level.setEnabled(operation == "review" or (search and not self.plan.plugin))
-        self.policy.setEnabled(operation == "mark" and search and not self.plan.plugin)
-        selection = self.plan.scope(operation, scope, self.protect.isChecked(), search)
-        note = self.plan.note(operation, scope, search)
-        self.note.setText(self.text(note) if note else "")
-        self.note.setVisible(bool(note))
-        self.status.setText(self.text(("Подходит {0} из {1}", "{0} of {1} eligible"))
-                            .format(selection.eligible, len(selection.indices)))
-        self.run.setEnabled(bool(selection.eligible))
+        state = self.plan.state(self.operation.currentData(), self.scope.currentData(),
+                                self.protect.isChecked(), self.search_spikes.isChecked())
+        self.level.setEnabled(state.level)
+        self.policy.setEnabled(state.policy)
+        self.note.setText(self.text(state.note) if state.note else "")
+        self.note.setVisible(bool(state.note))
+        self.status.setText(self.text(state.status))
+        self.run.setEnabled(state.enabled)
 
     def submit(self, execute):
-        operation, scope = self.operation.currentData(), self.scope.currentData()
-        search = self.search_spikes.isChecked()
-        selection = self.plan.scope(operation, scope, self.protect.isChecked(), search)
-        if execute and not selection.eligible:
-            return
         try:
-            margins = ui_auto.parse_margins([[edit.text() for edit in pair] for pair in self.margins])
-            self.lock_changed = self.plan.save(self.level.currentData(), self.policy.currentData(),
-                                               self.protect.isChecked(), self.limit.isChecked(),
-                                               search_spikes=search, margins=margins)
+            result = self.plan.submit(
+                self.operation.currentData(), self.scope.currentData(), execute,
+                self.protect.isChecked(), self.search_spikes.isChecked(), self.level.currentData(),
+                self.policy.currentData(), self.limit.isChecked(),
+                [[edit.text() for edit in pair] for pair in self.margins])
+            if result is None:
+                return
+            self.lock_changed, self.request = result
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, self.windowTitle(), str(exc))
             return
-        if execute:
-            self.request = operation, scope, selection.indices
         super().accept()
 

@@ -1,13 +1,14 @@
 """Series results and links back to the existing single-measurement inspector."""
-from laicp.workload import Worker
+from laicp.file_io import write_file
+from .preview_queue import PreviewQueue
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QEvent, QModelIndex, QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QAbstractTableModel, QEvent, QModelIndex, QSignalBlocker, Qt
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFileDialog,
                                QStackedWidget, QTabBar, QTableView, QWidget, QListWidget, QListWidgetItem)
 
-from laicp import folders, language, notation, units, result_columns
+from laicp import folders, language, notation, units, result_columns, series_results
 from .controls import Dialog, button, combo, label, lay, row, shown
 from .columns import columns
 from laicp.export import csv_bytes
@@ -15,14 +16,6 @@ from laicp.quality import eligible_indices
 from .result_tools import ResultProxy, ResultTools, copy_rows
 from laicp.series_results import VIEWS, PRIMARY_VIEWS, EXTRA_VIEWS, filter_choices, display_rows, marked_rows
 from laicp.workbook import xlsx
-
-
-_WORKER = Worker("foreground")
-
-
-def _compute(a, view, options):
-    data, checkpoint = a.batch("series_sheet", 0, None, 0, view=view, options=options)
-    return json.loads(data), checkpoint
 
 
 class _Grid(QAbstractTableModel):
@@ -194,14 +187,13 @@ class ResultsPanel(QWidget):
     def __init__(self, owner):
         super().__init__(owner)
         self.owner = owner
-        self.a = self.report = self.raw_report = self.future = self.checkpoint = None
+        self.a = self.report = self.raw_report = self.checkpoint = None
         self.cache = {}
         self.indices = []
         self._return_cell = None
         self.group = []
         self.record = None
-        self.timer = QTimer(self, interval=40)
-        self.timer.timeout.connect(self._finish)
+        self.queue = PreviewQueue(self, priority="foreground")
         col = lay(self, 0, 8, True)
         self._extra_view = None
         self.views = QTabBar()
@@ -478,7 +470,7 @@ class ResultsPanel(QWidget):
             self.group, self.indices, self.record = state["group"].copy(), state["indices"].copy(), state["record"]
         self.refresh()
         self._return_cell = state
-        if not self.future:
+        if self.queue.callback is None:
             self._restore_ready()
 
     def _restore_ready(self):
@@ -542,11 +534,9 @@ class ResultsPanel(QWidget):
             self.note.setText(str(exc))
 
     def _clear(self):
-        self.timer.stop()
+        self.queue.cancel()
         self._return_cell = None
-        if self.future:
-            self.future.cancel()
-        self.future = self.report = self.raw_report = self.checkpoint = None
+        self.report = self.raw_report = self.checkpoint = None
         self.exports.setEnabled(False)
         self.group_button.setEnabled(False)
         old = self.grid.model()
@@ -620,15 +610,9 @@ class ResultsPanel(QWidget):
             self._clear()
             self.tools.bind()
             return
-        options = {}
+        options = series_results.view_options(view, self.filters, self.extras)
         if view in ("ppm", "net", "normalized"):
-            if view == "ppm":
-                options.update(self.filters)
-            elif view == "normalized" and "internal_ids" in self.filters:
-                options["internal_ids"] = self.filters["internal_ids"]
-            extras = self.extras.get(view, [])
-            if extras:
-                options["extras"] = extras
+            extras = options.get("extras", [])
             self.metric_box.setText(result_columns.caption(view, extras, getattr(self.owner, "ui_language", "ru")))
         elif view == "quality":
             self.pick.setText(f"Выбрано измерений · {len(self.indices)}" if self.indices else "Выбрать измерения…")
@@ -643,7 +627,7 @@ class ResultsPanel(QWidget):
         elif view == "summary":
             options = dict(indices=self.group)
         key = (view, json.dumps(options, sort_keys=True))
-        if self.future and key == self.key:
+        if self.queue.callback is not None and key == self.key:
             return
         if self.report and key == self.key:
             if self.grid.model():
@@ -658,18 +642,13 @@ class ResultsPanel(QWidget):
             self._show(*self.cache[view][1:])
         else:
             self.note.setText("Расчёт по всей серии…")
-            self.future = _WORKER.submit(_compute, a, view, options)
-            self.timer.start()
+            self.queue.request(self._finish, series_results.read_sheet, a, view, options)
 
     def _statuses(self):
         from laicp.review import LABELS
         return [LABELS[state] for state in self.owner.review_status()]
 
-    def _finish(self):
-        if not self.future or not self.future.done():
-            return
-        self.timer.stop()
-        future, self.future = self.future, None
+    def _finish(self, future):
         if self.a is not self.owner.a:
             self.refresh()
             return
@@ -687,9 +666,7 @@ class ResultsPanel(QWidget):
     def _show(self, report, checkpoint):
         self.raw_report = report
         unit = getattr(self.owner, "unit", "ppm")
-        if unit != "ppm":
-            report = dict(report, rows=units.headers_and_rows(report["rows"], unit),
-                          note=report["note"].replace("ppm", units.title(unit)))
+        report = series_results.in_units(report, unit)
         self.report, self.checkpoint = report, checkpoint
         hint = language.tr(notation.channels(report["note"]))
         if report.get("coverage") and "Внешний эталон" not in report["rows"][0]:
@@ -772,7 +749,6 @@ class ResultsPanel(QWidget):
                 copy_rows(rows)
                 self.note.setText("Лист скопирован.")
             else:
-                from .window import save_file
                 path = Path(name)
                 if path.suffix.casefold() != "." + kind:
                     path = Path(name + "." + kind)
@@ -780,7 +756,7 @@ class ResultsPanel(QWidget):
                         raise ValueError("Файл уже существует. Выберите полное имя с расширением.")
                 title = VIEWS[view].replace("ppm", units.title(getattr(self.owner, "unit", "ppm"))).replace("/", "-")
                 data = xlsx({title: rows}) if kind == "xlsx" else csv_bytes(rows)
-                save_file(path, data)
+                write_file(path, data)
                 folders.remember("export", path)
                 self.note.setText("Сохранено · " + str(path))
         except (ValueError, OSError) as exc:

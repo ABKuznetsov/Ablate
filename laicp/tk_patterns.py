@@ -1,11 +1,10 @@
 """Tk adapter for the same element plot and numeric series as Qt."""
-from dataclasses import replace
 from pathlib import Path
 import tkinter as tk
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
 from . import element_patterns as ep, folders, notation, pattern_style as fmt
-from .tk_processing import _Choice, _line
+from .tk_processing import TkPreview, _Choice, _line
 
 
 def _button(parent, text, cmd, side="left"):
@@ -165,8 +164,8 @@ class PatternDialog(tk.Toplevel):
         self.geometry(f"{min(1200,self.winfo_screenwidth()-60)}x{min(800,self.winfo_screenheight()-96)}")
         self.minsize(750, 520)
         self.bind("<Escape>", lambda _: self.destroy())
-        self.delay = self.poll = self.future = self.fig = None
-        self.bind("<Destroy>", self.closed)
+        self.fig = None
+        self.preview_queue = TkPreview(self, "foreground", delay=110)
         self.enabled = set(b.channels)
         self.order = b.channels.copy()
         top = _line(self)
@@ -257,20 +256,13 @@ class PatternDialog(tk.Toplevel):
         else:
             self.panes.add(self.appearance, weight=0)
 
-    def closed(self, event):
-        if event.widget is self:
-            for timer in (self.delay, self.poll):
-                if timer:
-                    self.after_cancel(timer)
-            self.book.close()
-
     def sample_text(self, i):
         line = self.book.styles[i]
         key = str(i)
         if key not in self.swatches:
             self.swatches[key] = tk.PhotoImage(master=self, width=10, height=10)
         self.swatches[key].put(line.color, to=(0,0,10,10))
-        text = ("☑" if i in self.book.selected else "☐") + f"  {ep.SHAPES[line.shape]}  №{i+1}   {line.name}"
+        text = ("☑" if i in self.book.selected else "☐") + "  " + line.caption()
         self.samples.item(key, image=self.swatches[key], text=text)
 
     def populate_samples(self):
@@ -292,8 +284,7 @@ class PatternDialog(tk.Toplevel):
     def change(self, **fields):
         for key in self.samples.selection():
             i = int(key)
-            line = replace(self.book.styles[i], **fields)
-            self.book.styles[i] = line if line.name.strip() else replace(line, name=self.book.names[i])
+            self.book.change(i, **fields)
             self.sample_text(i)
         self.queue()
 
@@ -378,7 +369,8 @@ class PatternDialog(tk.Toplevel):
                               self.legend_position, fmt.style(self.appearance.values))
 
     def queue(self, *_):
-        spec = self.spec()
+        self.book.current = spec = self.spec()
+        self.fig = None
         self.ratio_box.pack_forget()
         self.pair_box.pack_forget()
         if spec.mode in ep.RATIOS:
@@ -397,34 +389,18 @@ class PatternDialog(tk.Toplevel):
             self.channels.focus(current[0])
         if scroll:
             self.channels.yview_moveto(scroll[0])
-        if self.delay:
-            self.after_cancel(self.delay)
-        if self.poll:
-            self.after_cancel(self.poll)
-            self.poll = None
-        if self.future:
-            self.future.cancel()
         for button in self.downloads:
             button.configure(state="disabled")
         if self.appearance.error:
             self.status.set(self.appearance.error)
-            self.delay = None
+            self.preview_queue.cancel()
             return
         self.status.set(self.t("Построение…", "Preparing plot…"))
-        self.delay = self.after(110, self.calculate)
+        self.preview_queue.request(self.finish, self.book.compute, spec)
 
-    def calculate(self):
-        self.delay = None
-        self.future = self.book.pool.submit(self.book.compute, self.spec())
-        self.finish()
-
-    def finish(self):
-        self.poll = None
-        if not self.future.done():
-            self.poll = self.after(40, self.finish)
-            return
+    def finish(self, job):
         try:
-            self.fig = self.future.result()
+            self.fig = job.result()
             self.status.set(self.fig.status(self.book.lang))
             for button in self.downloads:
                 button.configure(state="normal")
@@ -439,15 +415,14 @@ class PatternDialog(tk.Toplevel):
         if kind == "origin":
             from .tk_publish import graph
             return graph(self.d, self.fig.origin(), self)
-        from .tk_shell import _write
-        stem = "elements-" + (self.spec().denominator or self.mode.key()) + ("-log" if self.log.get() else "")
+        stem = self.book.current.stem()
         path = filedialog.asksaveasfilename(parent=self, initialdir=str(folders.last("figures")),
                     initialfile=stem+"."+kind, defaultextension="."+kind, filetypes=[(kind.upper(),"*."+kind)])
         if path:
             try:
                 if Path(path).suffix.lower() != "."+kind:
                     raise ValueError(self.t("Ожидается расширение ", "Expected extension ")+"."+kind)
-                _write(Path(path), self.fig.csv if kind == "csv" else self.fig.svg())
+                self.fig.write(path, kind)
                 folders.remember("figures", Path(path))
                 self.status.set(self.t("Сохранено — ", "Saved — ") + Path(path).name)
             except (OSError, ValueError) as exc:

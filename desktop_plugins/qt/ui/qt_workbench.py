@@ -81,8 +81,9 @@ def show_report(w, action):
 
 
 def bindings(w):
-    from .inspection_ui import open_inspection
-    from .origin_dialog import open_export
+    def origin():
+        from .origin_dialog import open_export
+        open_export(w)
 
     def patterns():
         from .pattern_dialog import PatternDialog
@@ -113,12 +114,12 @@ def bindings(w):
         "help": w.help, "about": lambda: w.open_preferences("about"), "updates": w.check_updates,
         "demo": w.demo, "measurement": w.parameters, "processing": w.processing,
         "protocol": w.open_protocol, "quality": w.open_dashboard,
-        "overview": lambda: open_inspection(w, "matrix"), "history": lambda: open_inspection(w, "history"),
+        "overview": lambda: w.open_inspection("matrix"), "history": lambda: w.open_inspection("history"),
         "comparison": lambda: w.analysis_tool("compare"), "profile": lambda: w.inspect("profile"),
         "fft": lambda: w.inspect("fft"), "drift": w.drift, "integrate_series": w.integration,
         "standards_read": w.library, "longerich": lambda: w.analytics("longerich"),
         "detection": lambda: w.analytics("detection"), "stability": lambda: w.analytics("stability"),
-        "bind_standards": w.bind_standards, "origin": lambda: open_export(w), "figure": w.publish,
+        "bind_standards": w.bind_standards, "origin": origin, "figure": w.publish,
     }
     for key in ("csv", "xlsx", "iolite_xlsx", "fft_csv", "profile_csv", "drift_csv", "pairs_csv"):
         commands[key] = lambda op=key: w.export(op)
@@ -143,10 +144,9 @@ def create(w, toolbar, layout, spec):
                 w.commands[key] = action
             else:
                 menu.addAction(w.commands[key])
-    from .update_notice import show_changes
     changes = spec["help"].get("release_notes")
     if changes:
-        w.action(w.menus["help"], ui_schema.label(changes, w.ui_language), lambda: show_changes(w))
+        w.action(w.menus["help"], ui_schema.label(changes, w.ui_language), w.show_changes)
     w.commands["toggle_sidebar"].setCheckable(True)
     w.commands["toggle_sidebar"].setChecked(True)
     w.commands["demo"].setCheckable(True)

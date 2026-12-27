@@ -1,7 +1,7 @@
 """Batch proposals for signal windows and masks. Nothing is adopted during preview."""
-from laicp.workload import Worker
+from .preview_queue import PreviewQueue
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (QAbstractItemView, QGridLayout, QLineEdit,
                                QScrollArea, QTableWidgetItem, QWidget)
 
@@ -13,7 +13,6 @@ from .panels import split
 from .style import isotope
 
 
-_WORKER = Worker("batch")
 _MODES = {"stable": "Самый устойчивый участок", "threshold": "Порог по исходным CPS",
           "ratio": "Устойчивость отношения", "events": "Подозрение на включение"}
 _HINTS = {
@@ -31,7 +30,7 @@ class _PreviewDialog(Dialog):
         self.indices = list(dict.fromkeys(indices))
         self.channels = {c: isotope(c) for i in self.indices for c in self.a.trace(i)["channels"]}
         self.active = owner.channel if owner.channel in self.channels else next(iter(self.channels), "")
-        self.preview = self.future = None
+        self.preview = None
         self.setWindowTitle(title)
         self.setSizeGripEnabled(True)
         area = self.screen().availableGeometry()
@@ -60,14 +59,11 @@ class _PreviewDialog(Dialog):
         layout.addWidget(row(button("Отметить все", lambda: self.mark(Qt.Checked)),
                              button("Снять все", lambda: self.mark(Qt.Unchecked)),
                              None, button("Отмена", self.reject), self.apply_button))
-        self.timer = QTimer(self, interval=45)
-        self.timer.timeout.connect(self.finish)
+        self.queue = PreviewQueue(self)
 
     def invalidate(self):
-        self.timer.stop()
-        if self.future:
-            self.future.cancel()
-        self.future = self.preview = None
+        self.queue.cancel()
+        self.preview = None
         self.grid.setRowCount(0)
         self.run.setEnabled(True)
         self.apply_button.setEnabled(False)
@@ -80,24 +76,18 @@ class _PreviewDialog(Dialog):
             return
         try:
             fn, options = self.parameters()
-            self.future = _WORKER.submit(fn, self.a, self.indices, **options)
+            self.queue.request(self.finish, fn, self.a, self.indices, **options)
             self.note.setText("Поиск участков…")
             self.run.setEnabled(False)
-            self.timer.start()
         except ValueError as exc:
             self.note.setText(str(exc))
 
-    def finish(self):
-        if not self.future or not self.future.done():
-            return
-        self.timer.stop()
-        job, self.future = self.future, None
+    def finish(self, result):
         self.run.setEnabled(True)
-        try:
-            self.preview = job.result()
-        except Exception as exc:
-            self.note.setText(str(exc))
+        if result.error is not None:
+            self.note.setText(result.error)
             return
+        self.preview = result.value
         if self.a is not self.owner.a:
             self.preview = None
             self.note.setText("Серия изменилась. Заново откройте предпросмотр.")
@@ -152,9 +142,7 @@ class _PreviewDialog(Dialog):
         self.owner.refresh()
 
     def done(self, result):
-        self.timer.stop()
-        if self.future:
-            self.future.cancel()
+        self.queue.cancel()
         super().done(result)
 
 

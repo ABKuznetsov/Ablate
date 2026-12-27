@@ -1,0 +1,56 @@
+{"n": 100, "c": 2, "experimental": false, "stage": "create", "ms": 155.45, "peakMiB": 51.7}
+{"n": 100, "c": 2, "experimental": false, "stage": "save", "ms": 36.44, "peakMiB": 53.0}
+{"n": 100, "c": 2, "experimental": false, "stage": "load", "ms": 8.01, "peakMiB": 53.0}
+{"n": 100, "c": 2, "experimental": false, "stage": "cold", "ms": 100.75, "peakMiB": 53.7, "executed": 100, "digest": "03479499f85112ac53d2df21719353f542ff6f0addc99ce929d2f2e34fb89274"}
+{"n": 100, "c": 2, "experimental": false, "stage": "warm", "ms": 4.42, "peakMiB": 53.7, "executed": 0, "digest": "03479499f85112ac53d2df21719353f542ff6f0addc99ce929d2f2e34fb89274"}
+{"n": 100, "c": 2, "experimental": false, "stage": "edit", "ms": 1.99, "peakMiB": 53.7}
+{"n": 100, "c": 2, "experimental": false, "stage": "recalc", "ms": 5.4, "peakMiB": 53.8, "executed": 1, "digest": "509609c740c7d3bc8ae475bf2436097ebc07987cab2fe6014f59b03a538987b5"}
+{"n": 100, "c": 6, "experimental": false, "stage": "create", "ms": 170.43, "peakMiB": 52.5}
+{"n": 100, "c": 6, "experimental": false, "stage": "save", "ms": 43.81, "peakMiB": 55.2}
+{"n": 100, "c": 6, "experimental": false, "stage": "load", "ms": 10.3, "peakMiB": 55.2}
+{"n": 100, "c": 6, "experimental": false, "stage": "cold", "ms": 129.41, "peakMiB": 56.1, "executed": 100, "digest": "e667039a3c28d80c99d2a9076f921a58b6f5f59543a7bf9de467ebb49f75fcad"}
+{"n": 100, "c": 6, "experimental": false, "stage": "warm", "ms": 4.92, "peakMiB": 56.1, "executed": 0, "digest": "e667039a3c28d80c99d2a9076f921a58b6f5f59543a7bf9de467ebb49f75fcad"}
+{"n": 100, "c": 6, "experimental": false, "stage": "edit", "ms": 1.96, "peakMiB": 56.1}
+{"n": 100, "c": 6, "experimental": false, "stage": "recalc", "ms": 6.56, "peakMiB": 56.2, "executed": 1, "digest": "9c5180bed27d90c939c75f25c8d3b2b5a943554e39c1db3395f69ddce2ad7a35"}
+{"n": 1000, "c": 2, "experimental": false, "stage": "create", "ms": 236.18, "peakMiB": 62.7}
+{"n": 1000, "c": 2, "experimental": false, "stage": "save", "ms": 142.03, "peakMiB": 70.0}
+{"n": 1000, "c": 2, "experimental": false, "stage": "load", "ms": 66.77, "peakMiB": 70.0}
+{"n": 1000, "c": 2, "experimental": false, "stage": "cold", "ms": 870.58, "peakMiB": 72.3, "executed": 1000, "digest": "8ae19523a1e73552a1bb2841f7d5dfb781b100cee4ee3f34d94a4803d7e4e2b1"}
+{"n": 1000, "c": 2, "experimental": false, "stage": "warm", "ms": 28.71, "peakMiB": 73.3, "executed": 0, "digest": "8ae19523a1e73552a1bb2841f7d5dfb781b100cee4ee3f34d94a4803d7e4e2b1"}
+{"n": 1000, "c": 2, "experimental": false, "stage": "edit", "ms": 17.66, "peakMiB": 73.3}
+{"n": 1000, "c": 2, "experimental": false, "stage": "recalc", "ms": 30.95, "peakMiB": 74.7, "executed": 1, "digest": "5024c8d70a41d4280fee381e06449656134fe4743f63e47c4e4ddb788374f0fc"}
+{"n": 1000, "c": 6, "experimental": false, "stage": "create", "ms": 343.61, "peakMiB": 78.2}
+{"n": 1000, "c": 6, "experimental": false, "stage": "save", "ms": 298.52, "peakMiB": 79.3}
+{"n": 1000, "c": 6, "experimental": false, "stage": "load", "ms": 94.68, "peakMiB": 79.3}
+{"n": 1000, "c": 6, "experimental": false, "stage": "cold", "ms": 1183.23, "peakMiB": 88.2, "executed": 1000, "digest": "4d0bb59021bda394e26917e80d3f1022f986c5784d02f7a56bb7e37d6d10a01d"}
+{"n": 1000, "c": 6, "experimental": false, "stage": "warm", "ms": 37.11, "peakMiB": 93.1, "executed": 0, "digest": "4d0bb59021bda394e26917e80d3f1022f986c5784d02f7a56bb7e37d6d10a01d"}
+{"n": 1000, "c": 6, "experimental": false, "stage": "edit", "ms": 17.64, "peakMiB": 93.1}
+{"n": 1000, "c": 6, "experimental": false, "stage": "recalc", "ms": 38.98, "peakMiB": 94.4, "executed": 1, "digest": "a8c4b21641d164186f9bd9c1e1fba299db57110616c7eec2db1851407945bc7f"}
+{"n": 2000, "c": 2, "experimental": false, "stage": "create", "ms": 334.4, "peakMiB": 75.4}
+{"n": 2000, "c": 2, "experimental": false, "stage": "save", "ms": 282.56, "peakMiB": 84.1}
+{"n": 2000, "c": 2, "experimental": false, "stage": "load", "ms": 130.74, "peakMiB": 84.1}
+{"n": 2000, "c": 2, "experimental": false, "stage": "cold", "ms": 1782.17, "peakMiB": 93.0, "executed": 2000, "digest": "f147c21c82b4a0fc8d52fbcf2ae7aa7adb087df5c71584581e1ace75840b06c6"}
+{"n": 2000, "c": 2, "experimental": false, "stage": "warm", "ms": 59.82, "peakMiB": 95.8, "executed": 0, "digest": "f147c21c82b4a0fc8d52fbcf2ae7aa7adb087df5c71584581e1ace75840b06c6"}
+{"n": 2000, "c": 2, "experimental": false, "stage": "edit", "ms": 38.17, "peakMiB": 95.8}
+{"n": 2000, "c": 2, "experimental": false, "stage": "recalc", "ms": 59.84, "peakMiB": 100.8, "executed": 1, "digest": "969e3ebe2f85624906a89d2302dc885515fc2f3ffde358d7c9ec45f0e310dcc8"}
+{"n": 2000, "c": 6, "experimental": false, "stage": "create", "ms": 536.41, "peakMiB": 107.0}
+{"n": 2000, "c": 6, "experimental": false, "stage": "save", "ms": 552.73, "peakMiB": 108.1}
+{"n": 2000, "c": 6, "experimental": false, "stage": "load", "ms": 194.21, "peakMiB": 108.1}
+{"n": 2000, "c": 6, "experimental": false, "stage": "cold", "ms": 2368.5, "peakMiB": 116.5, "executed": 2000, "digest": "184d5b1828a9d9b48e9399d635603c74a54491d1faac06b0c2f8c97a4c5e7cae"}
+{"n": 2000, "c": 6, "experimental": false, "stage": "warm", "ms": 69.95, "peakMiB": 123.6, "executed": 0, "digest": "184d5b1828a9d9b48e9399d635603c74a54491d1faac06b0c2f8c97a4c5e7cae"}
+{"n": 2000, "c": 6, "experimental": false, "stage": "edit", "ms": 34.89, "peakMiB": 123.6}
+{"n": 2000, "c": 6, "experimental": false, "stage": "recalc", "ms": 71.85, "peakMiB": 135.4, "executed": 1, "digest": "1bfa8768a674cdb9d943b04009847c29c6f2971a4d96d8787a2a8dbbce05961b"}
+{"n": 10000, "c": 2, "experimental": false, "stage": "create", "ms": 1091.8, "peakMiB": 184.4}
+{"n": 10000, "c": 2, "experimental": false, "stage": "save", "ms": 1300.04, "peakMiB": 227.1}
+{"n": 10000, "c": 2, "experimental": false, "stage": "load", "ms": 664.32, "peakMiB": 227.1}
+{"n": 10000, "c": 2, "experimental": false, "stage": "cold", "ms": 8838.1, "peakMiB": 227.1, "executed": 10000, "digest": "6f76eb473d1248e1a8910dab2ca33d4e79315886d200e7b4191a00f20ce7429a"}
+{"n": 10000, "c": 2, "experimental": false, "stage": "warm", "ms": 281.86, "peakMiB": 236.6, "executed": 0, "digest": "6f76eb473d1248e1a8910dab2ca33d4e79315886d200e7b4191a00f20ce7429a"}
+{"n": 10000, "c": 2, "experimental": false, "stage": "edit", "ms": 177.02, "peakMiB": 245.7}
+{"n": 10000, "c": 2, "experimental": false, "stage": "recalc", "ms": 279.43, "peakMiB": 270.8, "executed": 1, "digest": "85e3a20d7074f2dbf7765c7abb5293ea2046540888404adf4bccd4bb3e971b6c"}
+{"n": 10000, "c": 6, "experimental": false, "stage": "create", "ms": 2235.48, "peakMiB": 319.7}
+{"n": 10000, "c": 6, "experimental": false, "stage": "save", "ms": 2633.87, "peakMiB": 345.2}
+{"n": 10000, "c": 6, "experimental": false, "stage": "load", "ms": 937.41, "peakMiB": 345.2}
+{"n": 10000, "c": 6, "experimental": false, "stage": "cold", "ms": 11583.64, "peakMiB": 345.2, "executed": 10000, "digest": "5c1864365de531230cc4bfb45dd10f81102cfabc211601b31517a219353d500d"}
+{"n": 10000, "c": 6, "experimental": false, "stage": "warm", "ms": 346.24, "peakMiB": 345.2, "executed": 0, "digest": "5c1864365de531230cc4bfb45dd10f81102cfabc211601b31517a219353d500d"}
+{"n": 10000, "c": 6, "experimental": false, "stage": "edit", "ms": 176.84, "peakMiB": 346.1}
+{"n": 10000, "c": 6, "experimental": false, "stage": "recalc", "ms": 341.49, "peakMiB": 406.2, "executed": 1, "digest": "c5e78682d38c9d64b38e0d26dba9c314486e373f769a70ff8a7ecda9769636c9"}

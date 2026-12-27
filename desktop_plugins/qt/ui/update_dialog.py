@@ -1,19 +1,16 @@
 """Independent application, SDK and plugin updates. Plugin catalogs are requested explicitly."""
-from hashlib import sha256
 from pathlib import Path
 import os
 
 from PySide6.QtCore import QTimer, QUrl, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QDialog, QFileDialog, QInputDialog, QMessageBox, QTabWidget, QWidget
-from launcher.fast_start import sci_root
 
-from laicp import component_updates as releases, components, folders, plugin_storage
+from laicp.file_io import write_file
+from laicp import component_updates as releases, components, folders, plugin_install, plugin_storage, update_sources
 from .controls import button, frame, label, lay, row
 from .core_dialog import CoreDialog, _WORKER, restart_notice
 from laicp.language import tr
-
-CACHE = sci_root() / "updates" / "ablate"
 
 
 def _confirmed(parent, text):
@@ -28,16 +25,11 @@ def _confirmed(parent, text):
 
 
 def _save(parent, name, data):
-    from .window import save_file
     kind = "export" if Path(name).suffix == ".csv" else "plugins"
     filename, _ = QFileDialog.getSaveFileName(parent, "Сохранить файл", str(folders.last(kind) / name))
     if filename:
-        save_file(Path(filename), data)
+        write_file(Path(filename), data)
         folders.remember(kind, filename)
-
-
-def _download(asset):
-    return releases.download(asset, CACHE / asset.sha256)
 
 
 class LayerActions:
@@ -86,7 +78,7 @@ class LayerActions:
         if not _confirmed(self, f"Загрузить {asset.name} с GitHub Releases?\n\n{asset.summary[:550]}\n\n"
                                 f"SHA-256\n{asset.sha256}"):
             return
-        self.start_job(lambda: _download(asset), lambda p: self.received(asset, p), "Загружаем и проверяем файл…")
+        self.start_job(lambda: update_sources.download(asset), lambda p: self.received(asset, p), "Загружаем и проверяем файл…")
 
     def received(self, asset, path):
         if asset.component == "app":
@@ -105,8 +97,8 @@ class LayerActions:
         else:
             self.install_file(asset.component, path, asset.sha256)
 
-    def install_file(self, key, path, digest):
-        pin = components.inspect(key, path, digest)
+    def install_file(self, key, path, digest=None, *, shell_only=False):
+        key, digest, pin = plugin_install.wheel(path, key, digest, shell_only=shell_only)
         info = ("Код Shell выполняется с правами вашей учётной записи. Выбирайте доверенные пакеты."
                 if key == "shell" else tr("После установки выберите разрешения.")
                 if key[7:] not in self.manager.center.inventory() else tr("Новые права останутся выключенными."))
@@ -120,14 +112,7 @@ class LayerActions:
             return
         folders.remember("plugins", selected)
         try:
-            path = Path(selected)
-            if path.stat().st_size > components.MAX_BYTES:
-                raise ValueError("Размер пакета превышает 8 МиБ.")
-            key = key or components.plugin_key(path)
-            digest = sha256(path.read_bytes()).hexdigest()
-            if shell_only and "shell" not in components.recipe(key, path, digest):
-                raise ValueError(tr("Выберите пакет оболочки Ablate."))
-            self.install_file(key, path, digest)
+            self.install_file(key, Path(selected), shell_only=shell_only)
         except Exception as exc:
             self.note.setText(str(exc))
 

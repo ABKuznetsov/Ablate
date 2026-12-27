@@ -334,3 +334,26 @@ def topic(target="start", lang="ru", actions=None):
 def article_text(article):
     return "\n\n".join("\n".join(filter(None, (part["title"], part["text"]))) for part in article["sections"])
 
+
+class ContextActions:
+    """Shared article selection and recovery when a calculation cannot be explained."""
+
+    def invoke(self, section, **request):
+        spec = self.contract.ui["help"]
+        command = spec["calculation"]["readings"] if section == "readings" else spec[section]["command"]
+        return self.contract.dispatch(command, **request)
+
+    def inspect(self, target, parent=None, *, anchor=None, point=None, caption="", note=""):
+        article = self.invoke("inspect", target=str(target)[:256])
+        return self._card(parent, anchor, point).article(article, caption, note)
+
+    def explain(self, selection, parent=None, *, anchor=None, point=None):
+        target = selection.get("target")
+        caption, note = selection.get("caption", ""), selection.get("note", "")
+        if target is None:
+            return self.inspect(selection["topic"], parent, anchor=anchor, point=point, caption=caption, note=note)
+        try:
+            report = self.invoke("calculation", target=target)
+        except (ValueError, KeyError, OSError, RuntimeError, ArithmeticError) as exc:
+            return self.inspect(selection["topic"], parent, anchor=anchor, point=point, caption=caption, note=str(exc))
+        return self._card(parent, anchor, point).calculation(report, note)

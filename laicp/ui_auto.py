@@ -45,6 +45,43 @@ NOTES = {
 }
 
 
+def apply_request(owner, lock_changed, request, current):
+    if lock_changed:
+        owner.refresh()
+    if request is not None:
+        operation, scope, indices = request
+        if operation == "review":
+            owner.review_spikes(indices)
+        elif scope == "current":
+            current()
+        else:
+            owner.auto_batch(indices)
+
+
+def run_batch(owner, indices, *, review, notify, text):
+    """Apply one validated result on the UI thread, ignoring cancelled jobs."""
+    try:
+        result = owner.contract.auto_intervals(indices, ask_spikes=owner.ask_spikes, review=review,
+                                               run_job=owner._run_job)
+    except (ValueError, OSError) as exc:
+        return owner.error(exc)
+    if result is None:
+        return
+    added = result["exclusions"]
+    if review:
+        fields = [(text("Подозрительные участки", "Suspect ranges"), result["candidates"])]
+    else:
+        fields = [(text("Предложены интервалы", "Suggested intervals"), len(result["applied"])),
+                  (text("Пропущено", "Skipped"), len(result["skipped"]))]
+    if review or added:
+        fields.append((text("Исключено участков", "Ranges excluded"), added))
+    status = "   ·   ".join(f"{label} · {value}" for label, value in fields)
+    if added or result.get("applied"):
+        owner.refresh()
+        status += "   ·   " + text("Отмена", "Undo") + " Ctrl+Z"
+    notify(status)
+
+
 def unmarked(items):
     return [i for i, item in enumerate(items) if item.get("unmarked") and not item["bg"] and not item["signal"]]
 
@@ -67,12 +104,37 @@ class Scope:
     eligible: int
 
 
+@dataclass(frozen=True)
+class IntervalState:
+    level: bool
+    policy: bool
+    note: tuple | None
+    status: tuple
+    enabled: bool
+
+
 class AutoIntervals:
     def __init__(self, contract, current, selected, *, plugin=False):
         self.contract = contract
         self.current = current
         self.selected = tuple(dict.fromkeys(selected))
         self.plugin = plugin
+
+    def state(self, operation, scope, protect, search):
+        selection = self.scope(operation, scope, protect, search)
+        active = search and not self.plugin
+        counts = selection.eligible, len(selection.indices)
+        return IntervalState(operation == "review" or active, operation == "mark" and active,
+                             self.note(operation, scope, search),
+                             ("Подходит {0} из {1}".format(*counts), "{0} of {1} eligible".format(*counts)),
+                             bool(selection.eligible))
+
+    def submit(self, operation, scope, execute, protect, search, level, policy, limit, margins):
+        selection = self.scope(operation, scope, protect, search) if execute else None
+        if selection is not None and not selection.eligible:
+            return None
+        changed = self.save(level, policy, protect, limit, search_spikes=search, margins=parse_margins(margins))
+        return changed, (operation, scope, selection.indices) if execute else None
 
     def initial_operation(self, scope):
         item = self.contract.snapshot().changes["measurement"]

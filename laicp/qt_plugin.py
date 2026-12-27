@@ -124,6 +124,10 @@ def bundled_approval_history(pin):
 
 
 def verified_path(pin):
+    return _verified_archive(pin)[0]
+
+
+def _verified_archive(pin):
     if pin is None:
         raise ValueError("Интерфейс Qt не установлен.")
     base = pin == bundled_pin()
@@ -131,8 +135,7 @@ def verified_path(pin):
     path = directory / "plugin.zip"
     if directory.resolve() != directory.parent.resolve() / directory.name or path.is_symlink():
         raise ValueError("Проверьте папку интерфейса Qt.")
-    _read(path, pin)
-    return path
+    return path, _read(path, pin)
 
 
 def _read(path, pin):
@@ -232,7 +235,7 @@ def revert(action):
 
 def entry_point(pin):
     """Mount a single immutable revision under its own package, never on sys.path."""
-    path = verified_path(pin)
+    path, data = _verified_archive(pin)
     namespace = "_ablate_qt_" + pin.sha256
     if namespace not in sys.modules:
         # Developers run the editable sources. Installations and updates use zipimport.
@@ -242,7 +245,7 @@ def entry_point(pin):
             _metadata(sci_package.decode((location / "plugin.json").read_bytes()),
                       sci_package.decode((location / "update.json").read_bytes()), pin.version, host_version())
         else:
-            validate(_read(path, pin), pin.version, host_version())
+            validate(data, pin.version, host_version())
         package = ModuleType(namespace)
         package.__package__ = namespace
         package.__path__ = [str(location)]

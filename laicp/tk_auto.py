@@ -96,40 +96,26 @@ class AutoDialog(_Dialog):
 
     def update_count(self, _event=None):
         operation, scope = self.operation_key(), self.scope_keys[self.scope.current()]
-        search = self.search_spikes.get()
-        self.level.configure(state="readonly" if operation == "review" or search else "disabled")
-        self.policy.configure(state="readonly" if operation == "mark" and search else "disabled")
-        selection = self.plan.scope(operation, scope, self.protect.get(), search)
-        note = self.plan.note(operation, scope, search)
-        self.note.configure(text=self.t(*note) if note else "")
-        self.status.configure(text=self.t("Подходит {0} из {1}", "{0} of {1} eligible")
-                              .format(selection.eligible, len(selection.indices)))
-        self.run.state(["!disabled" if selection.eligible else "disabled"])
+        state = self.plan.state(operation, scope, self.protect.get(), self.search_spikes.get())
+        self.level.configure(state="readonly" if state.level else "disabled")
+        self.policy.configure(state="readonly" if state.policy else "disabled")
+        self.note.configure(text=self.t(*state.note) if state.note else "")
+        self.status.configure(text=self.t(*state.status))
+        self.run.state(["!disabled" if state.enabled else "disabled"])
 
     def submit(self, execute):
-        operation, scope = self.operation_key(), self.scope_keys[self.scope.current()]
-        search = self.search_spikes.get()
-        selection = self.plan.scope(operation, scope, self.protect.get(), search)
-        if execute and not selection.eligible:
-            return
         try:
-            margins = ui_auto.parse_margins([[edit.get() for edit in pair] for pair in self.margins])
-            lock_changed = self.plan.save(tuple(auto_spikes.LEVELS)[self.level.current()],
-                                          tuple(auto_spikes.CHOICES)[self.policy.current()],
-                                          self.protect.get(), self.limit.get(),
-                                          search_spikes=search, margins=margins)
+            result = self.plan.submit(
+                self.operation_key(), self.scope_keys[self.scope.current()], execute,
+                self.protect.get(), self.search_spikes.get(), tuple(auto_spikes.LEVELS)[self.level.current()],
+                tuple(auto_spikes.CHOICES)[self.policy.current()], self.limit.get(),
+                [[edit.get() for edit in pair] for pair in self.margins])
+            if result is None:
+                return
+            lock_changed, request = result
         except (OSError, ValueError) as exc:
             self.error(exc)
             return
         desktop = self.d
         self.destroy()
-        if lock_changed:
-            desktop.refresh()
-        if execute:
-            if operation == "review":
-                desktop.review_spikes(selection.indices)
-            elif scope == "current":
-                desktop.edit("auto")
-            else:
-                desktop.auto_batch(selection.indices)
-
+        ui_auto.apply_request(desktop, lock_changed, request, lambda: desktop.edit("auto"))

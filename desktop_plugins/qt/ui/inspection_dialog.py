@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt
 from .dialogs import Dialog
 from .controls import button, combo, label, lay, row, table, shown, number
 from laicp import ui_inspection as spec
+from .preview_queue import PreviewQueue
 from laicp.desktop_api import ActionRequest
 from laicp.ui_review import inspection_options
 from .style import isotope
@@ -231,8 +232,6 @@ class InspectionDialog(Dialog):
 class BackgroundComparison(Dialog):
     def __init__(self, owner):
         super().__init__(owner)
-        from .processing_panel import _WORKER
-        from PySide6.QtCore import QTimer
         from laicp import units
         self.setWindowTitle("Сравнение моделей фона")
         self.resize(1060, 435)
@@ -249,19 +248,15 @@ class BackgroundComparison(Dialog):
         layout.addWidget(self.grid, 1)
         self.info = label("Выполняется расчёт…", "sub", True)
         layout.addWidget(row(self.info, None, button("Закрыть", self.reject)))
-        self.job = _WORKER.submit(owner.a.batch, "background_comparison", owner.index, owner.channel, 0)
-        self.timer = QTimer(self, interval=40)
-        self.timer.timeout.connect(self.finish)
-        self.timer.start()
+        self.queue = PreviewQueue(self, priority="interactive")
+        self.finished.connect(self.queue.cancel)
+        self.queue.request(self.finish, owner.a.batch, "background_comparison", owner.index, owner.channel, 0)
 
-    def finish(self):
+    def finish(self, job):
         import json
         from laicp import units
-        if not self.job.done():
-            return
-        self.timer.stop()
         try:
-            data, _ = self.job.result()
+            data, _ = job.result()
             rows = json.loads(data)
         except Exception as exc:
             self.info.setText(str(exc))

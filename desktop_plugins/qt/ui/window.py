@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 
 
-from PySide6.QtCore import QBuffer, QEvent, QTimer, QIODevice, QSignalBlocker, QSize, Qt
+from PySide6.QtCore import QEvent, QTimer, QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut, QTransform
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QFileDialog, QGridLayout, QHBoxLayout,
@@ -15,10 +14,11 @@ from PySide6.QtWidgets import (
     QWidget, QHeaderView, QStyle, QStyledItemDelegate,
 )
 
+from .image_io import save_png
 from .dialogs import Dialog
 from . import command_palette, workspaces
 from .controls import Calibration, ImportOptions, button, combo, frame, label, lay, menu_action, number, row, shown, table, select_rows
-from laicp import review, units, ui_review
+from laicp import review, units, ui_auto, ui_review
 from .review_ui import ReviewActions
 from laicp import groups
 from .groups_ui import GroupActions
@@ -32,15 +32,15 @@ from .drift_plot import DriftPlot
 from .plot import Plot
 from .plot_workspace import PlotWorkspace, add_plot_menu
 from .processing_panel import ProcessingPanel, configure_periods
-from .publication import PublicationDialog
 from .regions import Regions
 from laicp.session import LOCKED_INTERVALS, Session
 from laicp import folders
+from laicp.navigation import axis as plot_axis
 from . import appearance
 from .display_options import graph_settings
 from laicp.shell import PERIODS, Shell, View, period_options, SIGNAL_STAGES, FULL_SIGNAL_STAGES
 from laicp.application import Application
-from laicp.file_io import write_file as save_file
+from laicp.file_io import export_stem, write_file
 from laicp.project_io import project_input
 from .style import PALETTE, icon, isotope, theme, colors, set_symbol, channel_style
 
@@ -84,10 +84,13 @@ class TracePreviews(QStyledItemDelegate):
         if key not in self.paths:
             values = self.plots[key]
             low = min(values)
-            span = max(values) - low or 1
+            horizontal = plot_axis(0, max(1, len(values) - 1), 1)
+            high = max(values)
+            vertical = plot_axis(low, high, 1) if high > low else None
             path = QPainterPath()
             for j, value in enumerate(values):
-                (path.lineTo if j else path.moveTo)(j / (len(values) - 1), 1 - (value - low) / span)
+                y = 1 - vertical.x(value) if vertical else 1.
+                (path.lineTo if j else path.moveTo)(horizontal.x(j), y)
             self.paths[key] = path
         box = option.rect.adjusted(3, 6, -3, -6)
         if box.isEmpty():
@@ -107,6 +110,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self._before_demo = None
         self.review = review.Review()
         self._nodes = {}
+        self._group_rows = []
         self.inspection_indices = set()
         self._tree_analysis = None
         self.unit = appearance.concentration_unit()
@@ -308,9 +312,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                 if path.is_file():
                     self.action(samples, name, lambda path=path: self.example(path))
         edit_menu.addSeparator()
-        from .inspection_ui import open_inspection
         for mode, text in (("channel", "Аналит по серии…"), ("calculation", "Показать расчёт…")):
-            self.action(edit_menu, text, lambda m=mode: open_inspection(self, m))
+            self.action(edit_menu, text, lambda m=mode: self.open_inspection(m))
         self.action(edit_menu, "Проверка серии…", lambda: self.analysis_tool("inspect"))
         self.action(edit_menu, "Уточнить интервалы…", lambda: self.analysis_tool("refine"))
         self.action(edit_menu, "Фильтр по каналам…", lambda: self.analysis_tool("filter"))
@@ -431,6 +434,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         col.addWidget(self.state_filter)
         col.addWidget(self.grouping_controls())
         self.tree = QTreeWidget()
+        self.tree.setUniformRowHeights(True)
         self.tree.setProperty("helpTopic", "project")
         self.tree.setColumnCount(2)
         self.tree.setHeaderHidden(True)
@@ -1095,7 +1099,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.processor.stop()
         self.results_dialog.hide()
         self.review = review.Review()
-        self._tree_analysis = None
+        self._tree_analysis = self._target_index = None
+        self._group_rows = []
+        self.processor.targets.clear()
         self._nodes.clear()
         self.inspection_indices.clear()
         self.state_filter.setCurrentIndex(0)
@@ -1183,12 +1189,18 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             if self._comparison:
                 self._comparison.sync_project()
             if not a.items:
+                self._navigation_analysis = None
+                self._areas_by_trace = {}
                 self.show_empty()
                 return
             self.index = min(self.index, len(a.items)-1)
             s = self.item
             self.setWindowTitle(f"Ablate   ·   LA-ICP-MS   —   {a.settings['name']}" + (" *" if self.dirty else ""))
-            keys = list(dict.fromkeys(c for tr in a.raw["traces"] for c in tr["channels"]))
+            if getattr(self, "_navigation_analysis", None) is not a:
+                self._channel_keys = list(dict.fromkeys(c for tr in a.raw["traces"] for c in tr["channels"]))
+                self._areas_by_trace = groups.trace_regions(a.items)
+                self._navigation_analysis = a
+            keys = self._channel_keys
             from laicp.graph_options import load as graph_options, palette
             self.colors = palette(keys, PALETTE, graph_options()["colors"])
             self.bind_groups()
@@ -1221,16 +1233,19 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                 from laicp.language import tr
                 self.blank_note.setText(caption(self.a, self.index, tr))
             self.window_list.clear()
-            related = [(i, area) for i, area in enumerate(a.items)
-                       if area["trace"] == s["trace"] and area.get("role") != "blank"]
-            for n, (index, area) in enumerate(related, 1):
+            if self._areas_by_trace is None:
+                related = () if self.blank else (self.index,)
+            else:
+                related = self._areas_by_trace.get(s["trace"], ())
+            for n, index in enumerate(related, 1):
+                area = a.items[index]
                 span = "–".join(f"{self.trace['time'][k]:.2f}" for k in area["signal"])
                 self.window_list.addItem(f"Участок {n} из {len(related)}  ·  " + (span + " с" if span else "—"), index)
                 self.window_list.setItemData(n-1, area["name"], Qt.ItemDataRole.ToolTipRole)
             self.window_list.setCurrentIndex(self.window_list.findData(self.index))
             self.window_list.setVisible(len(related) > 1)
-            self.same_signal.setVisible(any(i != self.index and area["signal"] == s["signal"]
-                                            for i, area in related))
+            self.same_signal.setVisible(any(i != self.index and a.items[i]["signal"] == s["signal"]
+                                            for i in related))
             self.show_intervals()
             ready = not (self.blank or self.unmarked)
             self.add_b.setEnabled(ready)
@@ -1296,8 +1311,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                     self.tree.setCurrentItem(self._nodes[self.index])
             self.sync_selection()
             return
-        selected = self.selected_indices() if (self._tree_analysis is not None
-                   and self._tree_analysis.raw is self.a.raw and len(self._nodes) == len(self.a.items)) else []
+        same_series = (self._tree_analysis is not None and self._tree_analysis.raw is self.a.raw
+                       and len(self._nodes) == len(self.a.items))
+        selected = self.selected_indices() if same_series else []
         if self._tree_analysis is not self.a:
             self.inspection_indices.clear()
             if self.state_filter.currentData() == "warnings" and self._check_options:
@@ -1307,40 +1323,40 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             else:
                 self._check_options = {}
         self._tree_analysis, self._tree_groups = self.a, groups_key
-        blocker = QSignalBlocker(self.tree)
-        self._nodes.clear()
-        state = {self.tree.topLevelItem(i).data(0, USER+1): self.tree.topLevelItem(i).isExpanded()
-                 for i in range(self.tree.topLevelItemCount())}
+        self._target_index = groups.TargetIndex(self.a, self._marks)
+        rows = groups.group_rows(self.a, mode, self._marks, groups_key[1])
+        rebuild = not same_series or self._group_rows != rows
+        self._group_rows = rows
         scroll = self.tree.verticalScrollBar().value()
-        self.tree.clear()
-        self.previews.bind(self.session.plots)
-        for kind, title, members in groups.group_rows(self.a, mode, self._marks, groups_key[1]):
-            group = QTreeWidgetItem([title])
-            group.setData(0, USER+1, kind)
-            group.setFlags(group.flags() & ~Qt.ItemFlag.ItemIsSelectable)
-            font = group.font(0)
-            font.setBold(True)
-            group.setFont(0, font)
-            current = None
-            for i in members:
-                s = self.a.items[i]
-                node = QTreeWidgetItem(group, [ui_review.title(self.a, i, self.tags_for(i))])
-                self._nodes[i] = node
-                node.setData(0, USER, i)
-                node.setData(1, USER, s["trace"])
-                if i == self.index:
-                    current = node
-            if group.childCount():
-                self.tree.addTopLevelItem(group)
-                group.setText(0, title+"   "+str(group.childCount()))
-                group.setExpanded(state.get(kind, True) or current is not None)
-                if current is not None:
-                    self.tree.setCurrentItem(current)
-        if len(selected) > 1:
-            with QSignalBlocker(self.tree):
-                for i in selected:
-                    self._nodes[i].setSelected(True)
-        blocker.unblock()
+        with QSignalBlocker(self.tree):
+            if rebuild:
+                root = self.tree.invisibleRootItem()
+                state = {root.child(i).data(0, USER+1): root.child(i).isExpanded() for i in range(root.childCount())}
+                self._nodes.clear()
+                self.tree.clear()
+                self.previews.bind(self.session.plots)
+                for kind, title, members in rows:
+                    group = QTreeWidgetItem(self.tree, [f"{title}   {len(members)}"])
+                    group.setData(0, USER+1, kind)
+                    group.setFlags(group.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+                    font = group.font(0)
+                    font.setBold(True)
+                    group.setFont(0, font)
+                    for i in members:
+                        node = self._nodes[i] = QTreeWidgetItem(group)
+                        node.setData(0, USER, i)
+                    group.setExpanded(state.get(kind, True) or self.index in members)
+            for i, node in self._nodes.items():
+                title = ui_review.title(self.a, i, self.tags_for(i))
+                if node.text(0) != title:
+                    node.setText(0, title)
+                if node.data(1, USER) != self.a.items[i]["trace"]:
+                    node.setData(1, USER, self.a.items[i]["trace"])
+            if self.tree.currentItem() is not self._nodes[self.index]:
+                self.tree.setCurrentItem(self._nodes[self.index])
+                if len(selected) > 1:
+                    for i in selected:
+                        self._nodes[i].setSelected(True)
         self.sync_review()
         self.tree.verticalScrollBar().setValue(scroll)
 
@@ -1359,30 +1375,25 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self._check_options = ui_review.inspection_options(self.a)
             self.inspection_indices = ui_review.inspection_indices(self.a, self.review_status(), self._check_options)
         favorites = self.favorites_button.isChecked()
-        counts = {"all": 0, "warnings": 0}
-        blocker = QSignalBlocker(self.tree)
+        shown, counts = ui_review.visible_rows(
+            self.a, self._group_rows, self._marks, self.review_status(), self.inspection_indices,
+            q, favorites, status, lambda i: self._nodes[i].toolTip(0))
         visible = 0
-        for i in range(self.tree.topLevelItemCount()):
-            group = self.tree.topLevelItem(i)
-            total = 0
-            for j in range(group.childCount()):
-                node = group.child(j)
-                index = node.data(0, USER)
-                state = node.data(0, USER+2)
-                flagged = index in self.inspection_indices
-                marks = self.tags_for(index)
-                match = ui_review.matches(q, favorites, marks, f"{index+1} {node.toolTip(0)}")
-                keys = tuple(ui_review.filters(self.a.items[index], state, flagged))
-                if match:
-                    for key in keys:
-                        counts[key] = counts.get(key, 0) + 1
-                node.setHidden(not (match and status in keys))
-                total += not node.isHidden()
-            group.setHidden(not total)
-            visible += total
-            if q or status != "all" or favorites:
-                group.setExpanded(True)
-        blocker.unblock()
+        with QSignalBlocker(self.tree):
+            for j, ((_, _, members), ids) in enumerate(zip(self._group_rows, shown)):
+                group = self.tree.topLevelItem(j)
+                matches = set(ids)
+                for i in members:
+                    node = self._nodes[i]
+                    hidden = i not in matches
+                    if node.isHidden() != hidden:
+                        node.setHidden(hidden)
+                self._target_index.set_group(members, ids)
+                if group.isHidden() == bool(ids):
+                    group.setHidden(not ids)
+                visible += len(ids)
+                if q or status != "all" or favorites:
+                    group.setExpanded(True)
         if after_review and self.state_filter.exhausted(counts):
             # Changing the state triggers a second pass with search and favorites intact.
             self.state_filter.setCurrentIndex(0)
@@ -1971,12 +1982,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.error(exc)
         self.refresh()
 
-    def _auto_spikes(self, rows):
+    def ask_spikes(self, rows):
         from laicp.auto_spikes import CHOICES
-        # A series operation uses the wait cursor only while computing.
-        waiting = QApplication.overrideCursor() is not None
-        if waiting:
-            QApplication.restoreOverrideCursor()
         dlg = Dialog(self, layout_key="auto.spikes")
         dlg.setWindowTitle("Выбросы сигнала")
         dlg.resize(750, 555)
@@ -2039,8 +2046,6 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             return policy.currentData(), persist.isChecked()
         finally:
             dlg.deleteLater()
-            if waiting:
-                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
 
     def open_auto(self, scope="current", operation=None):
         if not self.a.items:
@@ -2053,57 +2058,21 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             request, lock_changed = dialog.request, dialog.lock_changed
         finally:
             dialog.deleteLater()
-        if lock_changed:
-            self.refresh()
-        if request is None:
-            return
-        operation, scope, indices = request
-        if operation == "review":
-            self.review_spikes(indices)
-        elif scope == "current":
-            self.auto()
-        else:
-            self.auto_batch(indices)
+        ui_auto.apply_request(self, lock_changed, request, self.auto)
+
+    def _batch_text(self, ru, en):
+        from laicp.language import tr
+        return tr(ru)
 
     def review_spikes(self, indices):
-        from laicp.language import tr
-        try:
-            result = self.contract.auto_intervals(indices, ask_spikes=self._auto_spikes, review=True)
-        except (ValueError, OSError) as exc:
-            self.error(exc)
-            return
-        count, added = result["candidates"], result["exclusions"]
-        if added:
-            self.refresh()
-        self.message(tr("Подозрительные участки") + f" · {count}   " +
-                     tr("Исключено участков") + f" · {added}" + ("   ·   Ctrl+Z" if added else ""))
+        ui_auto.run_batch(self, indices, review=True, notify=self.message, text=self._batch_text)
 
     def auto_batch(self, indices):
         from .dialogs import settings
-        from laicp.language import tr
         if settings().value("commands/intervals", "", type=str):
             self.message("Плагин разметки работает с одной записью. Выберите текущее измерение или встроенный метод.")
             return
-        try:
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-            try:
-                result = self.contract.auto_intervals(indices, ask_spikes=self._auto_spikes)
-            finally:
-                QApplication.restoreOverrideCursor()
-        except (ValueError, OSError) as exc:
-            self.error(exc)
-            return
-        applied, skipped = result["applied"], result["skipped"]
-        if applied:
-            self.refresh()
-        message = tr("Предложены интервалы") + f" · {len(applied)}"
-        if result["exclusions"]:
-            message += "   ·   " + tr("Исключено участков") + f" · {result['exclusions']}"
-        if skipped:
-            message += "   ·   " + tr("Пропущено") + f" · {len(skipped)}"
-        if applied:
-            message += "   ·   " + tr("Отмена") + " Ctrl+Z"
-        self.message(message)
+        ui_auto.run_batch(self, indices, review=False, notify=self.message, text=self._batch_text)
 
     def auto(self):
         if self.blank:
@@ -2115,7 +2084,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         if dispatch(self, "intervals"):
             return
         try:
-            result = self.contract.auto_intervals([self.index], ask_spikes=self._auto_spikes, current=True)
+            result = self.contract.auto_intervals([self.index], ask_spikes=self.ask_spikes, current=True)
         except (ValueError, OSError) as exc:
             self.error(exc)
             return
@@ -2172,6 +2141,10 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         if dialog.exec():
             self.refresh()
         dialog.deleteLater()
+
+    def open_inspection(self, mode):
+        from .inspection_ui import open_inspection
+        open_inspection(self, mode)
 
     def inspect(self, mode):
         if self.unmarked:
@@ -2232,6 +2205,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.refresh()
 
     def publication_dialog(self):
+        from .publication import PublicationDialog
         mode = ["timeline", self.mode.currentData(), "trend"][self.tabs.currentIndex()]
         if mode in ("filtered", "background_net", "raw_net"):
             self.message("Для снимка этой стадии используйте экспорт текущего вида в PNG.")
@@ -2269,9 +2243,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         numerical = op not in ("save", "iolite_xlsx")
         if path is None:
             name = self.a.settings["name"] if op in ("xlsx","save","csv","iolite_xlsx","pairs_csv","drift_csv") else self.item["name"]
-            clean = re.sub(r'[\\/:*?"<>|]', "-", name)
-            if self.a.raw["demo"]:
-                clean = "DEMO-"+clean
+            clean = export_stem(name, self.a.raw["demo"])
             directory = self.path.parent if self.path else folders.last("project", folders.last("import", self.data_dir()))
             if op != "save":
                 directory = folders.last("export", directory)
@@ -2294,9 +2266,9 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             periods = self.item.get("periods", 0) if self.a.items else 0
             options = dict(result_label=self.result_label(), unit=self.unit) if numerical else {}
             if op == "save":
-                self.contract.save_project(path, save_file)
+                self.contract.save_project(path, write_file)
             else:
-                save_file(path, self.session.export(op, self.index, self.channel, periods, **options))
+                write_file(path, self.session.export(op, self.index, self.channel, periods, **options))
         except (ValueError, OSError) as exc:
             self.error(exc)
             return False
@@ -2333,10 +2305,8 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         QMessageBox.information(self, title, f"{before/1048576:.2f} → {after/1048576:.2f} {unit}")
 
     def save_plot(self):
-        stem = re.sub(r'[\\/:*?"<>|]', "-", self.item["name"])
         view = ("timeline", self.mode.currentData(), "trend")[self.tabs.currentIndex()]
-        if view in ("timeline", "trend"):
-            stem = re.sub(r'[\\/:*?"<>|]', "-", self.a.settings["name"])
+        stem = export_stem((self.a.settings if view in ("timeline", "trend") else self.item)["name"])
         directory = folders.last("figures", self.path.parent if self.path else self.data_dir())
         name, _ = QFileDialog.getSaveFileName(self, "Текущий вид графика", str(directory / f"{stem}-{view}.png"), "PNG (*.png)")
         if not name:
@@ -2357,11 +2327,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                 if self.a.raw["demo"]:
                     title += "   ·   Демо"
                 image = self.plots.snapshot(title)
-            buf = QBuffer()
-            buf.open(QIODevice.OpenModeFlag.WriteOnly)
-            if not image.save(buf, "PNG"):
-                raise OSError("Не удалось создать PNG.")
-            save_file(path, bytes(buf.data()))
+            save_png(path, image)
             folders.remember("figures", path)
             self.message("График сохранён   " + str(path))
         except (OSError, ValueError) as exc:
@@ -2511,6 +2477,47 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             self.tabs.setCurrentIndex(0)
             self.separate.setChecked(True)
 
+    def _import_tables(self, request, options):
+        from laicp.project_io import TableImport
+        return TableImport(self.contract, request, **options).present(self._run_job)
+
+    def _run_job(self, job):
+        from PySide6.QtWidgets import QDialog, QVBoxLayout, QLabel, QProgressBar
+        from laicp.language import tr
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle(job.title[0 if self.ui_language == "ru" else 1])
+        dialog.setMinimumWidth(360)
+        layout = QVBoxLayout(dialog)
+        status = QLabel()
+        bar = QProgressBar()
+        cancel = QPushButton(tr("Отмена"))
+        cancel.clicked.connect(dialog.reject)
+        for widget in (status, bar, cancel):
+            layout.addWidget(widget)
+        timer = QTimer(dialog)
+        dialog.finished.connect(timer.stop)
+        bar.setRange(0, job.total)
+
+        def poll():
+            n, label, done = job.progress()
+            status.setText(label[0 if self.ui_language == "ru" else 1])
+            bar.setValue(n)
+            if done:
+                dialog.accept()
+
+        try:
+            status.setText(f"0 / {job.total}")
+            bar.setValue(0)
+            timer.timeout.connect(poll)
+            timer.start(50)
+            if not dialog.exec():
+                return None
+            return job.future.result()
+        finally:
+            timer.stop()
+            dialog.deleteLater()
+
     def load_paths(self, paths, options=None, *, example=False):
         if self._before_demo is not None and not self.end_demo():
             return False
@@ -2530,7 +2537,12 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
                     options = dlg.options
                 finally:
                     dlg.deleteLater()
-            if archive:
+            if request.kind == "tables" and len(request.paths) > 1:
+                incoming = self._import_tables(request, {"auto_mark": example, **(options or {})})
+                if incoming is None:
+                    return False
+                incoming.history.start_draft()
+            elif archive:
                 QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
                 try:
                     incoming = self.contract.stage_project(request, draft=not project or example,
@@ -2655,35 +2667,25 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         separator.setVisible(False)
         try:
             manager = controller()
-            for name in manager.center.inventory():
-                if manager.center.allowed(name, "ui.guide"):
-                    guides[name] = manager.host.details[name]
-                    continue
-                if manager.center.allowed(name, "ui.periodic"):
+            from laicp.plugin_ui import menu
+            for name, code, details, label, scientific in menu(manager):
+                if code == "guide":
+                    guides[name] = details
+                elif code == "periodic":
                     if periodic is None or name == "periodic-table":
                         periodic = (name, manager.host.pins[name].sha256)
-                    continue
-                if manager.center.allowed(name, "ui.language"):
-                    pack = manager.host.details[name]
-                    packs.setdefault(pack["language"], pack)
-                    continue
-                if not manager.center.allowed(name, "ui.menu"):
-                    continue
-                from laicp.sci_runtime import rights
-                obj = manager.host.scientific.get(name)
-                for code in manager.host.details[name]["methods"]:
-                    spec = (manager.schema["methods"].get(code) or manager.schema["scientific"][code])
-                    required = rights(obj) if obj else spec["requires"]
-                    if all(manager.center.allowed(name, feature) for feature in required):
-                        separator.setVisible(True)
-                        title = manager.host.details[name]["title"].replace("&", "&&")
-                        command = title if title == spec["label"] else title + " · " + spec["label"]
-                        action = self.plugin_menu.addAction(command)
-                        action.setProperty("commandKey", f"plugin:{name}:{code}")
-                        action.setEnabled(bool(self.a.items))
-                        action.triggered.connect(lambda checked=False, key=name, m=code: self.run_extension(key, m))
-                        if obj and manager.center.allowed(name, "ui.button"):
-                            buttons.append((name, code, title, spec["label"]))
+                elif code == "language":
+                    packs.setdefault(details["language"], details)
+                else:
+                    separator.setVisible(True)
+                    title = details["title"].replace("&", "&&")
+                    command = title if title == label else title + " · " + label
+                    action = self.plugin_menu.addAction(command)
+                    action.setProperty("commandKey", f"plugin:{name}:{code}")
+                    action.setEnabled(bool(self.a.items))
+                    action.triggered.connect(lambda checked=False, key=name, m=code: self.run_extension(key, m))
+                    if scientific and manager.center.allowed(name, "ui.button"):
+                        buttons.append((name, code, title, label))
         except (ValueError, OSError):
             pass
         if guides:
@@ -2781,6 +2783,14 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         if self.unmarked and method not in CONTRACTS:
             self.message("Сначала задайте фон и сигнал.")
             return
+        if identifier and method:
+            from laicp.extensions import controller
+            from laicp.plugin_ui import authorize
+            try:
+                authorize(controller(), identifier, method)
+            except (OSError, ValueError, KeyError) as exc:
+                self.error(exc)
+                return
         if method in CONTRACTS:
             from .sci_analysis_dialog import AnalysisPlugin
             dlg = AnalysisPlugin(self, identifier, method)
@@ -2789,6 +2799,10 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             return
         from .plugin_dialog import Preview
         self.show_tool("_preview_dialog", lambda: Preview(self, identifier, method, parent), modal=True)
+
+    def show_changes(self, *, automatic=False):
+        from .update_notice import show_changes
+        show_changes(self, automatic=automatic)
 
     def check_updates(self, source=None):
         from .update_notice import check_now
@@ -2849,7 +2863,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             return
         path = Path(name)
         try:
-            save_file(path, self.shell.publish(self.index, dlg.fft_channel.currentData(), dlg.spec,
+            write_file(path, self.shell.publish(self.index, dlg.fft_channel.currentData(), dlg.spec,
                                                result_label=self.result_label(), unit=self.unit))
             folders.remember("export", path)
             dlg.status.setText("Сохранено — "+path.name)

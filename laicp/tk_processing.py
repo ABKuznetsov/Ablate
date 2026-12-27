@@ -3,6 +3,8 @@ from math import isfinite
 import tkinter as tk
 from tkinter import ttk
 
+from . import ui_processing
+from .ui_preview import PreviewQueue
 from .integration import _nearest
 from .notation import isotope
 from .series import (COUNT_POOLS, DEFAULT_COUNT_POOL, DEFAULT_DESPIKE_THRESHOLD,
@@ -279,6 +281,35 @@ class _Parameters(_Dialog):
         self.done()
 
 
+class TkPreview(PreviewQueue):
+    """Processing jobs use Worker, which releases its own grants after cancellation."""
+    def __init__(self, owner, priority="interactive", delay=30):
+        super().__init__(priority=priority)
+        self.delay = delay
+        self.owner, self.timer = owner, None
+        owner.bind("<Destroy>", self.destroy, add="+")
+
+    def arm(self):
+        if self.timer is not None:
+            self.owner.after_cancel(self.timer)
+        if not self.disposed:
+            self.timer = self.owner.after(self.delay, self.tick)
+
+    def tick(self):
+        self.timer = None
+        self.poll()
+        if self.busy:
+            self.arm()
+
+    def destroy(self, event):
+        if event.widget is self.owner:
+            if self.timer is not None:
+                self.owner.after_cancel(self.timer)
+            self.cancel()
+            self.disposed = True
+            self.close()
+
+
 class _Processing(_Dialog):
     def __init__(self, d):
         t = d.text
@@ -322,6 +353,7 @@ class _Processing(_Dialog):
         self.button(row, t("Предпросмотр", "Preview"), lambda: self.compute("all"))
         self.button(row, t("Только фон", "Background only"), lambda: self.compute("bg", True))
         self.button(row, t("Применить всё", "Apply all"), lambda: self.compute("all", True), True)
+        self.queue = TkPreview(self)
         self.show(self.session.analysis.results(self.i))
 
     def show(self, rows):
@@ -336,26 +368,28 @@ class _Processing(_Dialog):
         self.table.selection_set([key for key in chosen if key in rows])
 
     def compute(self, mode, commit=False):
-        targets = [i for i, item in enumerate(self.session.analysis.items)
-                   if item.get("role") != "blank" and (i == self.i or self.scope.key() == "all"
-                      or self.scope.key() == "same" and item["kind"] == self.item["kind"])]
         if mode == "local":
             draft = self.contract.local_background_draft(self.i, self.table.selection(), self.local.key())
-        elif mode == "bg":
-            draft = self.contract.background_draft(self.i, self.bg.key(), self.model.key(), targets=targets,
-                                                   **self.pool_args())
         else:
-            options = self.pool_args()
-            if self.spikes.get():
-                options["despike_threshold"] = self.threshold.key()
-            draft = self.contract.processing_draft(self.i, self.bg.key(), self.spikes.get(), self.periods.key(),
-                                                  model=self.model.key(), targets=targets, **options)
-        rows = draft.compute()
+            scope = self.scope.key()
+            targets = ([i for i, item in enumerate(self.session.analysis.items) if item.get("role") != "blank"]
+                       if scope == "all" else None)
+            draft = ui_processing.request(
+                self.contract, self.i, self.bg.key(), self.model.key(), self.pool.key(),
+                targets=targets, same_kind=scope == "same", background_only=mode == "bg",
+                spikes=self.spikes.get(), threshold=self.threshold.key(), periods=self.periods.key())
+        self.note.set(self.t("Расчёт…", "Calculating…"))
+        self.queue.processing(self.d, draft, lambda r: self.run(lambda: self.finish(draft, commit, r)))
+
+    def finish(self, draft, commit, result):
+        if result.exception() is not None:
+            self.note.set(str(result.exception()))
+            return
         if commit:
             self.contract.commit_processing(draft)
             self.done()
         else:
-            self.show(rows)
+            self.show(result.result())
             self.note.set(self.t("Предпросмотр, записей", "Preview, measurements") + f" · {len(draft.targets)}")
 
 

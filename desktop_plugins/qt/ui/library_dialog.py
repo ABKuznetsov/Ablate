@@ -1,11 +1,11 @@
 """Reference manager. Editing never mutates a certificate or a project snapshot."""
-from pathlib import Path
 
-from PySide6.QtCore import QIODevice, QSaveFile, QSignalBlocker, Qt, QUrl
+from PySide6.QtCore import QSignalBlocker, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QHeaderView, QInputDialog, QLineEdit,
                                QMenu, QMessageBox, QPlainTextEdit, QScrollArea, QTableWidgetItem, QWidget)
 
+from laicp.file_io import write_file
 from .dialogs import Dialog
 from laicp import folders
 from .controls import button, combo, frame, label, lay, row, table
@@ -477,10 +477,7 @@ class LibraryDialog(Dialog):
             suggested = folders.last("standards") / "standard.json"
             path, _ = QFileDialog.getSaveFileName(self, "Экспорт карточки", str(suggested), "Ablate (*.json)")
             if path:
-                data = pack([doc])
-                f = QSaveFile(str(Path(path)))
-                if not f.open(QIODevice.OpenModeFlag.WriteOnly) or f.write(data) != len(data) or not f.commit():
-                    raise OSError(f.errorString())
+                write_file(path, pack([doc]))
                 folders.remember("standards", path)
         except (OSError, ValueError) as exc:
             self.warn(exc)

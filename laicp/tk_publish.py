@@ -1,14 +1,12 @@
 """Publication figures and Origin worksheets for the Tk shell, including Python-only installs."""
-from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-import json
 from pathlib import Path
-import re
 import tkinter as tk
 from tkinter import filedialog, ttk
 
 from . import folders, origin_export
 from .export import SEPARABLE
+from .file_io import export_stem, write_file
 from .notation import isotope
 from .presentation import PALETTE
 from .shell import Shell
@@ -19,11 +17,6 @@ from .tk_chart import display_unit
 def _available():
     supported = origin_export.available()
     return [k for k in ("ascii", "opju", "opj", "book") if k in supported]
-
-
-def _origin_file(a, index, options, kind, formats):
-    data, _ = a.batch("origin_sheets", index, None, 0, **options)
-    return origin_export.package(json.loads(data), kind, formats)
 
 
 def _article_file(session, index, channel, spec, label, package):
@@ -72,9 +65,7 @@ class _Export(_Dialog):
             return
         if hasattr(self.d, "confirm_export") and not self.d.confirm_export():
             return
-        stem = re.sub(r'[\\/:*?"<>|]', "-", self.a.settings["name"] or "Ablate")
-        if self.a.raw.get("demo"):
-            stem = "DEMO-" + stem
+        stem = export_stem(self.a.settings["name"], self.a.raw.get("demo"))
         stem += "-Origin" if location == "export" else "-Figure"
         target = filedialog.asksaveasfilename(
             parent=self, title=self.title(), initialdir=str(folders.last(location)),
@@ -93,11 +84,7 @@ class _Export(_Dialog):
             button.state(["disabled"])
         self.progress.pack(side="left", padx=12)
         self.progress.start()
-        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="AblateExport")
-        try:
-            self.job = pool.submit(produce)
-        finally:
-            pool.shutdown(wait=False)
+        self.job = origin_export.exports.submit(produce)
         self.finish(path, location)
 
     def finish(self, path, location):
@@ -113,8 +100,7 @@ class _Export(_Dialog):
             data = job.result()
             if self.a is not self.d.session.analysis:
                 raise ValueError(self.t("Проект изменился. Повторите экспорт.", "Project changed. Repeat export."))
-            from .tk_shell import _write
-            _write(path, data)
+            write_file(path, data)
         except Exception as exc:
             self.error(exc)
             return
@@ -252,16 +238,9 @@ class _Origin(_Export):
         data = ttk.LabelFrame(self.wrapper, text=t("Таблицы", "Worksheets"), padding=8)
         data.pack(fill="x", pady=6)
         start = {"series": "series", "trend": "results", "profile": "profile"}.get(d.mode.get(), d.stage_key)
-        for n, (key, title) in enumerate((
-                ("raw", t("Исходный сигнал, CPS", "Raw signal, CPS")),
-                ("net", t("Чистый сигнал, CPS", "Net signal, CPS")),
-                ("ratio", t("Отношение к ВС", "Ratio to IS")),
-                ("ppm", t("Концентрации", "Concentrations")),
-                ("profile", t("Профиль по расстоянию", "Distance profile")),
-                ("series", t("Серия, CPS", "Series, CPS")),
-                ("results", t("Результаты серии", "Series results")))):
+        for n, (key, titles) in enumerate(origin_export.MODES.items()):
             self.modes[key] = tk.BooleanVar(self, key == start)
-            box = self.checks[key] = ttk.Checkbutton(data, text=title, variable=self.modes[key])
+            box = self.checks[key] = ttk.Checkbutton(data, text=t(*titles), variable=self.modes[key])
             box.grid(row=n//2, column=n%2, sticky="w", padx=6, pady=3)
             data.columnconfigure(n%2, weight=1)
         _button(_bar(self.wrapper), t("Выбрать всё", "Select all"), self.all)
@@ -276,18 +255,10 @@ class _Origin(_Export):
             self.modes["raw"].set(True)
 
     def options(self, *_):
-        indices = list(range(len(self.a.items))) if self.scope.current() else [self.index]
-        marked = [j for j in indices if self.a.items[j].get("role") != "blank"
-                  and not self.a.items[j].get("unmarked")]
-        available = dict(net=bool(marked), ratio=bool(marked and self.a.internals),
-                         ppm=bool(self.a.internals and self.a.references and any(
-                             j not in self.a.references and self.a.items[j].get("role", "sample") == "sample"
-                             for j in marked)),
-                         profile=any(self.a.items[j]["kind"] == "profile" and self.a.items[j].get("speed")
-                                     for j in marked))
-        for key, enabled in available.items():
-            self.checks[key].state(["!disabled" if enabled else "disabled"])
-            if not enabled:
+        enabled = origin_export.enabled_modes(self.a, self.index, self.scope.current())
+        for key, box in self.checks.items():
+            box.state(["!disabled" if key in enabled else "disabled"])
+            if key not in enabled:
                 self.modes[key].set(False)
         kind = self.kinds[self.kind.current()]
         ext = origin_export.suffix(kind, self.svg.get())
@@ -314,7 +285,7 @@ class _Origin(_Export):
             return
         params = dict(modes=modes, channels=channels, unit=self.unit, label=self.label,
                       all_measurements=bool(self.scope.current()))
-        build = partial(_origin_file, self.a.fork(self.a.settings), self.index, params, kind, formats)
+        build = partial(origin_export.prepare, self.a.fork(self.a.settings), self.index, params, kind, formats)
         self.start(origin_export.suffix(kind, formats), build)
 
 

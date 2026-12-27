@@ -4,7 +4,7 @@ import math
 from functools import partial
 from time import monotonic, thread_time_ns
 
-from laicp.display.series import Chart, RenderPlan, curve as _curve, auto_y as _auto_y, curve_range
+from laicp.display.series import Chart, RenderPlan, curve as _curve, auto_y as _auto_y, prepare_curves
 from laicp.display.motion import MotionPreview
 from laicp.display.axis import number, positions, timeline_labels
 from laicp.workload import Worker
@@ -18,14 +18,14 @@ from PySide6.QtWidgets import QApplication, QSizePolicy, QToolTip, QWidget
 
 from laicp.figure import _isotope, _linear, _tick
 from laicp.language import tr
-from laicp.navigation import bound_x, bound_y, pan
+from laicp.navigation import axis, bound_x, bound_y, pan, zoom_x
 
 
 _ZONES = {"bg": ("Фон", "#707db0"), "signal": ("Сигнал", "#078b7c")}
 _CENTER = Qt.AlignmentFlag.AlignCenter
 _AXIS = "#708296"
 _MASK_INK = "#c44952"
-_PREVIOUS_LAYER_BYTES = 16 * 1024**2
+_PREVIOUS_LAYER_BYTES = 24 * 1024**2
 _PAN_WIDTH = 1.5
 _PAN_HEIGHT = 1.25
 _PAN_BYTES = 32 * 1024**2
@@ -206,9 +206,11 @@ class Plot(_Graph):
         self._fft_limit = None
         self._zoom = None
         self._yview = self._yrange = None
+        self._core_frame = None
         self._curve_axis = None
         self._prepared = {}
-        self._layer = self._previous_layer = None
+        self._layer = None
+        self._recent_layers = []
         self._heatmap = False
         self._shared_scale = False
         self._masks = []
@@ -301,7 +303,8 @@ class Plot(_Graph):
         if len(x) < 2 or x[-1] <= x[0] or not series or any(len(y) != len(x) for y in series.values()):
             self._error = error or "Нет данных для выбранных каналов."
         if self._error or self._separate:
-            self._layer = self._previous_layer = None
+            self._layer = None
+            self._recent_layers = []
         self._hover = self._pan = self._handle = self._moving = self._preview = None
         self.unsetCursor()
         self._refresh()
@@ -407,7 +410,8 @@ class Plot(_Graph):
         super().set_graph_settings(options)
         self._finish_motion()
         self._release_strip()
-        self._image = self._layer = self._previous_layer = None
+        self._image = self._layer = None
+        self._recent_layers.clear()
         self._y_title_rect = QRectF()
         self._size_for_axes()
         if self.picking:
@@ -464,11 +468,11 @@ class Plot(_Graph):
 
     def _px(self, x):
         a, b = self._limits
-        return self._area.left() + self._area.width() * (x - a) / (b - a)
+        return self._area.left() + axis(a, b, self._area.width()).x(x)
 
     def _at(self, pos):
         a, b = self._limits
-        return a + (b - a) * (pos.x() - self._area.left()) / self._area.width()
+        return axis(a, b, self._area.width()).time_at(pos.x() - self._area.left())
 
     def _nearest(self, pos):
         x = self._at(pos)
@@ -510,9 +514,8 @@ class Plot(_Graph):
         fraction = (center-a)/(b-a)
         if wheel and self._transition is not None:
             a, b = self._transition[3]
-            center = a + fraction*(b-a)
-        width = (b-a) / factor
-        target = bound_x(center - fraction*width, width, self._extent)
+        left, right = zoom_x((a, b), factor, fraction)
+        target = bound_x(left, right-left, self._extent)
         if target != self._extent and bisect_right(self._x, target[1]) - bisect_left(self._x, target[0]) < 2:
             return
         self._clear_mask_edit()
@@ -539,7 +542,7 @@ class Plot(_Graph):
 
     def hideEvent(self, event):
         self._transition = None
-        self._previous_layer = None
+        self._recent_layers.clear()
         self._release_strip()
         self._motion.close()
         if self._fast:
@@ -1206,14 +1209,14 @@ class Plot(_Graph):
                 p.drawText(x+22, y+4, name)
             p.translate(0, top)
             # Export always starts with the original samples, even mid-gesture.
-            previous = self._curve_axis, self._prepared, self._layer
+            previous = self._curve_axis, self._prepared, self._layer, self._core_frame
             if self._segments:
-                self._curve_axis, self._prepared, self._layer = None, {}, None
+                self._curve_axis, self._prepared, self._layer, self._core_frame = None, {}, None, None
             try:
                 message = self._draw_curves(p)
             finally:
                 if self._segments:
-                    self._curve_axis, self._prepared, self._layer = previous
+                    self._curve_axis, self._prepared, self._layer, self._core_frame = previous
             if message:
                 raise ValueError(message)
             self._draw_y_title(p, screen=False)
@@ -1409,44 +1412,37 @@ class Plot(_Graph):
                 return {k: self._prepared[k][1] for k in self._series}
             preview = self._preview_window(a, b, width)
             if preview is not None:
+                self._core_frame = None
                 self._prepared = preview
                 self._curve_axis = None if self._strip else axis
                 return {k: preview[k][1] for k in self._series}
-        if type(self._x) is tuple and all(type(row) is tuple for row in self._series.values()):
-            # A frozen timeline changes identity only with its data revision.
-            # Slice the UI geometry, never copy or rescan an unchanged viewport.
-            if getattr(self, "_frozen_axis", None) is not self._x:
-                self._prepared.clear()
-                self._frozen_axis = self._x
-            axis = self._log, start, stop
-            if self._curve_axis != axis:
-                self._curve_axis = axis
-                self._prepared.clear()
-            current = {}
-            for key, series in self._series.items():
-                cached = self._prepared.get(key)
-                if cached is None or cached[0] is not series:
-                    points = _curve(self._x, series, start, stop, 0, self._log)
-                    cached = series, points, curve_range(points)
-                current[key] = cached
-            self._prepared = current
-            return {key: data[1] for key, data in current.items()}
-        self._frozen_axis = None
-        x = self._x[start:stop]
-        axis = self._log, x
-        if self._curve_axis != axis:
-            self._curve_axis = axis
-            self._prepared.clear()
-        current = {}
-        for key, series in self._series.items():
-            values = series[start:stop]
-            cached = self._prepared.get(key)
-            if not cached or cached[0] != values:
-                curve = _curve(x, values, 0, len(x), 0, self._log)
-                cached = values, curve, curve_range(curve)
-            current[key] = cached
-        self._prepared = current
-        return {key: data[1] for key, data in current.items()}
+        frozen = type(self._x) is tuple and all(type(row) is tuple for row in self._series.values())
+        if frozen:
+            # Compare immutable timeline columns by identity without slicing.
+            axis_key = self._log, start, stop
+            same = getattr(self, "_frozen_axis", None) is self._x and self._curve_axis == axis_key
+            self._frozen_axis = self._x
+            sources = self._series
+        else:
+            self._frozen_axis = None
+            times = self._x[start:stop]
+            axis_key = self._log, times
+            same = self._curve_axis == axis_key
+            sources = {k: row[start:stop] for k, row in self._series.items()}
+        cached = self._prepared if same else {}
+        changed = {k: row for k, row in sources.items() if k not in cached or
+                   (cached[k][0] is not row if frozen else cached[k][0] != row)}
+        fresh = {}
+        if changed:
+            if frozen:
+                times = self._x[start:stop]
+                changed = {k: row[start:stop] for k, row in changed.items()}
+            frame, fresh = prepare_curves(times, changed, width, max(1., area.height()), self._log, full=True)
+            self._core_frame = frame
+        self._prepared = {k: (row, *fresh[k][1:]) if k in changed else cached[k]
+                          for k, row in sources.items()}
+        self._curve_axis = axis_key
+        return {key: data[1] for key, data in self._prepared.items()}
 
     def _draw_curves(self, p):
         area = self._area
@@ -1468,7 +1464,8 @@ class Plot(_Graph):
             ys = [v for _, _, limits in self._prepared.values() for v in limits]
         if not ys:
             if (p.device() is self or isinstance(p.device(), QPixmap)):
-                self._layer = self._previous_layer = None
+                self._layer = None
+                self._recent_layers = []
             self._yrange = self._yview = None
             return ("Нет положительных значений. Выберите линейную шкалу." if self._log
                     else "Нет данных. Проверьте калибровку и выбранные каналы.")
@@ -1491,10 +1488,10 @@ class Plot(_Graph):
         if self._lock_y:
             self._fixed_y = (lo, hi)
         self._yrange = (lo, hi)
-        yscale = area.height() / (hi - lo)
+        yaxis = axis(lo, hi, area.height())
 
         def py(y):
-            return area.bottom() - (y - lo) * yscale
+            return area.bottom() - yaxis.x(y)
 
         self._draw_axes(p, lo, hi, py)
         self._draw_paths(p, curves, area, py, lo, hi)
@@ -1536,7 +1533,7 @@ class Plot(_Graph):
         p.save()
         self._axis_font(p, 12, True)
         a, b = self._limits
-        scale = (width-1) / (b-a)
+        pixels_x = axis(a, b, width-1)
         for j, (key, points) in enumerate(curves.items()):
             top = area.top() + height*j
             p.setPen(self._color(key).darker(140))
@@ -1546,6 +1543,7 @@ class Plot(_Graph):
                 continue
             lo, hi = (shared_low, shared_high) if self._shared_scale else limits
             # Use peaks for dense traces. Only bridge adjacent valid samples.
+            intensity = axis(lo, hi, 255) if hi > lo else None
             pixels = [-1] * width
             previous = None
             for point in points:
@@ -1553,8 +1551,8 @@ class Plot(_Graph):
                     previous = None
                     continue
                 x, v = point
-                col = round((x-a)*scale)
-                level = min(255, max(0, round(255*(v-lo)/(hi-lo)))) if hi > lo else 127
+                col = round(pixels_x.x(x)) if width > 1 else 0
+                level = min(255, max(0, round(intensity.x(v)))) if intensity else 127
                 if 0 <= col < width:
                     pixels[col] = max(pixels[col], level)
                 if previous and col > previous[0]+1:
@@ -1599,7 +1597,7 @@ class Plot(_Graph):
             ys.extend(self._background_range(key))
             lo, hi = _auto_y(ys, self._log, lanes=True)
             def py(y):
-                return lane.bottom() - (y-lo) * lane.height() / (hi-lo)
+                return lane.bottom() - axis(lo, hi, lane.height()).x(y)
             dy = height / 2 - 12 * self._space
             for value, offset in [(min(ys), dy), (max(ys), -dy)]:
                 text = _tick_label(p, 10**value if self._log else value, 55 * self._space,
@@ -1628,11 +1626,19 @@ class Plot(_Graph):
             content = self._motion.generation if indexed else curves
             key = (self._limits, area, lo, hi, style, self.devicePixelRatioF(),
                    self._fast, self._log, self._line_width, self._renderer, content)
-            spare = self._layer if self._layer and self._layer[2] else None
-            if self._previous_layer is not None and self._previous_layer[0] == key:
-                self._layer, self._previous_layer = self._previous_layer, spare
+            # Compare the same complete render key as for the active layer.
+            # Only screen rasters participate. Export always draws original data.
             if self._layer is None or self._layer[0] != key:
-                self._previous_layer = spare
+                hit = next((i for i, layer in enumerate(self._recent_layers)
+                            if layer[0] == key), None)
+                cached = self._recent_layers.pop(hit) if hit is not None else None
+                if self._layer and self._layer[2]:
+                    self._recent_layers.insert(0, self._layer)
+                    used = sum(layer[2] for layer in self._recent_layers)
+                    while used > _PREVIOUS_LAYER_BYTES or len(self._recent_layers) > 10:
+                        used -= self._recent_layers.pop()[2]
+                self._layer = cached
+            if self._layer is None:
                 pixmap = QPixmap(self._image.size())
                 pixmap.setDevicePixelRatio(self._image.devicePixelRatio())
                 pixmap.fill(Qt.GlobalColor.transparent)
@@ -1640,12 +1646,12 @@ class Plot(_Graph):
                     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
                     painter.setClipRect(area)
                     self._stroke_curves(painter, curves, area, (lo, hi), True)
-                # Keep at most one extra dense raster. Charge physical pixels
+                # Charge physical pixels
                 # plus a conservative estimate for retained Python vertices.
                 count = sum(map(len, curves.values()))
                 cost = pixmap.width() * pixmap.height() * 4 + (0 if indexed else 128 * count)
                 retain = not self._fast and count >= 2000 and cost <= _PREVIOUS_LAYER_BYTES
-                self._layer = key, pixmap, retain
+                self._layer = key, pixmap, cost if retain else 0
             p.drawPixmap(0, 0, self._layer[1])
         else:
             self._stroke_curves(p, curves, area, (lo, hi), screen)
@@ -1675,11 +1681,11 @@ class Plot(_Graph):
         a, b = self._limits
         start = max(0, bisect_left(grid, a)-1)
         stop = min(len(grid), bisect_right(grid, b)+1)
-        left, factor = self._area.left(), self._area.width() / (b-a)
+        left, horizontal = self._area.left(), axis(a, b, self._area.width())
         def point(i, v):
             if v is None or (self._log and v <= 0):
                 return None
-            return QPointF(left + (grid[i]-a)*factor, py(math.log10(v) if self._log else v))
+            return QPointF(left + horizontal.x(grid[i]), py(math.log10(v) if self._log else v))
         line, band = QPainterPath(), QPainterPath()
         bottom, previous = [], None
         for i in range(start, stop):
@@ -1708,7 +1714,7 @@ class Plot(_Graph):
 
     def _stroke_curves(self, p, curves, area, ylim, split):
         plan = RenderPlan(area.width(), area.height(), curves, self._limits, ylim,
-                          self._colors, fast=split and self._fast)
+                          self._colors, fast=split and self._fast, frame=self._core_frame)
         target = self._renderer(p, area.left(), area.top(), weight=1.55 * self._line_width, split=split)
         target.render(plan, self._chart)
 

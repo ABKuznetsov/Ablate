@@ -22,10 +22,11 @@ _KEYS = {QEvent.KeyPress, QEvent.KeyRelease, QEvent.ShortcutOverride}
 _HELP_EVENTS = _MOUSE | _KEYS | {QEvent.Enter, QEvent.MouseMove, QEvent.HoverMove, QEvent.Wheel, QEvent.ToolTip}
 
 
-class ContextHelp(QObject):
+class ContextHelp(QObject, help_model.ContextActions):
     def __init__(self, owner):
         super().__init__(owner)
         self.owner = owner
+        self.contract = owner.contract
         self.enabled = False
         self.handbook = self.card = None
 
@@ -35,11 +36,6 @@ class ContextHelp(QObject):
 
     def text(self, key):
         return calculation.word(self.lang, *help_model.UI_TEXT[key])
-
-    def invoke(self, section, **request):
-        commands = self.owner.contract.ui["help"]
-        kind = commands["calculation"]["readings"] if section == "readings" else commands[section]["command"]
-        return self.owner.contract.dispatch(kind, **request)
 
     def attach(self, menu):
         spec = self.owner.contract.ui["help"]["inspect"]
@@ -108,21 +104,6 @@ class ContextHelp(QObject):
         card.point = parent.mapFromGlobal(point)
         card.highlight(anchor)
         return card
-
-    def inspect(self, target, parent=None, *, anchor=None, point=None, caption="", note=""):
-        article = self.invoke("inspect", target=str(target)[:256])
-        return self._card(parent, anchor, point).article(article, caption, note)
-
-    def explain(self, selection, parent=None, *, anchor=None, point=None):
-        target = selection.get("target")
-        caption, note = selection.get("caption", ""), selection.get("note", "")
-        if target is None:
-            return self.inspect(selection["topic"], parent, anchor=anchor, point=point, caption=caption, note=note)
-        try:
-            report = self.invoke("calculation", target=target)
-        except (ValueError, KeyError, OSError, RuntimeError, ArithmeticError) as exc:
-            return self.inspect(selection["topic"], parent, anchor=anchor, point=point, caption=caption, note=str(exc))
-        return self._card(parent, anchor, point).calculation(report, note)
 
     def _target(self, widgets, point, *, resolve_cell=True):
         for widget in widgets:

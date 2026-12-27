@@ -131,6 +131,28 @@ def _form(kind):
     return _FORMS[kind]
 
 
+def start(kind, names=None):
+    """Only public identifiers enter the downloader. Never hold a GUI reference."""
+    from queue import SimpleQueue
+    from threading import Thread
+    queue = SimpleQueue()
+
+    def fetch():
+        try:
+            if names is None:
+                result = fetch_catalog(kind)
+            else:
+                aqueous = {}
+                records, warnings = fetch_records(kind, names, aqueous=aqueous)
+                result = records, warnings, aqueous
+            queue.put((result, ""))
+        except Exception as exc:
+            queue.put((None, str(exc) or type(exc).__name__))
+
+    Thread(target=fetch, name="AblateGeoReM", daemon=True).start()
+    return queue
+
+
 def fetch_catalog(kind: str) -> dict[str, str]:
     data = _request(_form(kind), 2 * _MIB)
     parser = _Materials()

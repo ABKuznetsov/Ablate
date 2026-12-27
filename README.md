@@ -50,8 +50,11 @@ Inspect the [application contract](docs/application.md) and run a [sample workfl
 
 ```sh
 python -IB launcher/sci.py --cli --describe
+python -IB launcher/sci.py --cli --demo --group-by sample
 python -IB launcher/sci.py --cli --demo --workflow docs/workflow.json
 ```
+
+Use `--group-by kind`, `sample` or `time` to include groups in the JSON summary. Each group's indices refer to the original measurement order, starting at 1.
 
 Replace `--demo` with a project or measurement files. Add `--save-project processed.acf` to save a new project. A workflow can call registered actions and permitted scientific methods. Input paths, output paths and permission grants stay outside the workflow.
 

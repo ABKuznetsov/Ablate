@@ -19,15 +19,17 @@ _SERIES = frozenset({"series_results", "series_signals", "series_sheet", "sugges
 
 def run(op, data, *, _graph=None, **params):
     compute = public.calculate
-    if _graph is not None and (op in ("series_results", "series_sheet", "series_signals")
-            or op == "drift" and params.get("include_results")):
+    if _graph is not None and op in ("series_results", "series_sheet", "series_signals", "drift"):
         compute = _graph.calculate
         if not isinstance(data, bytes):
             data = _graph._source
     elif not isinstance(data, bytes) and op in (
             "profile", "full_signal", "trends", "drift", "drift_detail", "fft",
             "element_patterns", "comparison_standard", "overlap", "analytics", "validate_profiles",
-            "explain_result", "result_readings"):
+            "explain_result", "result_readings", "origin_sheets", "figure",
+            "profile_csv", "fft_csv", "csv", "drift_csv", "pairs_csv"):
+        # Standalone exports consume indexed columns. A reproducible article
+        # bundle still needs the entire acquisition in its Core checkpoint.
         columns = data
 
         def compute(_, params):
@@ -47,7 +49,7 @@ def read_trace(name, payload):
     return json.loads(run("read", payload, filename=name)[0])
 
 
-def read_traces(files):
+def read_traces(files, *, checkpoint=None):
     """Bound live parse jobs and decode partial batches in acquisition order."""
     # Admission and checkpointing cost more than parsing a tiny CSV. Submit
     # contiguous blocks with similar input sizes instead of one grant per file.
@@ -71,6 +73,8 @@ def read_traces(files):
     if host is None:
         traces = []
         for name, data in files:
+            if checkpoint:
+                checkpoint()
             try:
                 traces.append(read_trace(name, data))
             except ValueError as exc:
@@ -193,6 +197,7 @@ class CoreAnalysis:
         self.materials = calibration.materials(self.cal)
         self.internals = calibration.internals(self.cal)
         self._rows = self._summary = self._row_keys = None
+        self._series_receipt = None
         self._timeline = None
         self.layers = self._layer_revision = None
         self._acquisition = _payload
@@ -200,7 +205,10 @@ class CoreAnalysis:
         self._backgrounds = None
         self.overlays = {}
         self.preview = None
+        # Browsing one measurement requests both results and trends. Keep
+        # these separate from potentially large FFT and profile arrays.
         self._selected = lru_cache(maxsize=12)(self._calculate)
+        self._summaries = lru_cache(maxsize=24)(self._calculate)
         self.full_signal = lru_cache(maxsize=3)(self._full_signal)
         self.series_signals = lru_cache(maxsize=2)(self._series_signals)
         self.last_run = None
@@ -234,7 +242,7 @@ class CoreAnalysis:
             if self._row_keys is None:
                 self._row_keys = cache.rows(self)
             name = self._row_keys[i] + ("/trends" if op == "trends" else "")
-            stored = cache.fits((name,)) if op == "trends" else cache.load((name,))
+            stored = cache.load((name,))
             if name in stored:
                 return json.loads(stored[name])
         indices = [i]
@@ -270,7 +278,7 @@ class CoreAnalysis:
         return json.loads(result)
 
     def results(self, i):
-        return self._selected("results", i)
+        return self._summaries("results", i)
 
     def profile(self, i, periods=0):
         return self._selected("profile", i, None, periods)
@@ -291,7 +299,7 @@ class CoreAnalysis:
         return json.loads(data), checkpoint
 
     def trends(self, i):
-        return self._selected("trends", i)
+        return self._summaries("trends", i)
 
     def background_fits(self):
         if self._backgrounds is not None:
@@ -306,7 +314,7 @@ class CoreAnalysis:
         if self._row_keys is None:
             self._row_keys = cache.rows(self)
         names = [row + "/background" for row in self._row_keys]
-        stored = cache.fits(names)
+        stored = cache.load(names)
         needed = [i for i, name in enumerate(names) if name not in stored]
         if needed:
             data, self.last_run = self.batch("trends", 0, None, 0, all_backgrounds=True, indices=needed)
@@ -351,8 +359,24 @@ class CoreAnalysis:
             return run(op, public.encode(self.raw.get("iolite", {})))
         if self._acquisition is None:
             self._acquisition = public.encode(self.raw)
-        return run(op, self._acquisition, _graph=self.graph, settings=self.settings, index=i, channel=c,
-                   periods=periods, **params)
+        # Only replay the canonical request on this acquisition. Preserve the
+        # exact SDK checkpoint together with the bytes it certified.
+        canonical = (op == "series_results" and self.graph is not None and
+                     (i, c, periods) == (0, None, 0) and not params)
+        if canonical:
+            from hashlib import sha256
+            key = sha256(public.encode(self.settings)).digest()
+            cached = self._series_receipt
+            if cached is not None and cached[0] == key:
+                with self.graph.lock:
+                    self.graph.executed = ()
+                    self.graph.reused = self.graph.restored = tuple(range(len(self.items)))
+                return cached[1]
+        result = run(op, self._acquisition, _graph=self.graph, settings=self.settings, index=i, channel=c,
+                     periods=periods, **params)
+        if canonical and sum(map(len, result)) <= 64 << 20:
+            self._series_receipt = key, result
+        return result
 
 
 def export_options(result_label, unit):

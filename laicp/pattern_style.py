@@ -2,8 +2,6 @@
 from dataclasses import asdict, dataclass
 import json
 from math import isfinite
-from tempfile import NamedTemporaryFile
-from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -171,13 +169,8 @@ def save(values):
     dest = _file()
     dest.parent.mkdir(parents=True, exist_ok=True)
     data = {k:values[k] for k in REUSABLE}
-    tmp = NamedTemporaryFile("w", dir=dest.parent, delete=False, encoding="utf-8")
-    try:
-        with tmp:
-            json.dump(data, tmp, allow_nan=False)
-        Path(tmp.name).replace(dest)
-    finally:
-        Path(tmp.name).unlink(missing_ok=True)
+    from .file_io import write_file
+    write_file(dest, json.dumps(data, allow_nan=False).encode())
     return data
 
 

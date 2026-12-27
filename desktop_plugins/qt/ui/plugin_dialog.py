@@ -1,8 +1,5 @@
 """Standalone plugin inventory, application preferences and revision-bound previews."""
 from platform import python_version
-from queue import Empty, SimpleQueue
-from threading import Thread
-
 from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QTimer, qVersion
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QBoxLayout, QCheckBox, QComboBox, QGridLayout, QInputDialog, QLineEdit, QListWidget,
@@ -15,13 +12,12 @@ from laicp import CORE_VERSION, component_updates as releases, components, exten
 from . import appearance, startup_updates
 from .controls import button, combo, frame, label, lay, row
 from .columns import columns
-from .core_dialog import _WORKER
 from laicp.core_loader import ROOT
 from laicp.export import csv_bytes
 from .panels import split
 from .style import icon
 from .update_dialog import LayerActions, _confirmed, _save
-from laicp import plugin_repositories as repos, plugin_ui, plugin_storage, qt_plugin, sci_package
+from laicp import plugin_repositories as repos, plugin_ui, plugin_storage, qt_plugin, plugin_install
 from . import sci_dialog
 
 
@@ -176,22 +172,15 @@ class PluginCenter(LayerActions, Dialog):
             self.auto_timer.start(180)
             return
         if self.results is None:
-            from laicp import plugin_catalogue
-            queue = self.results = SimpleQueue()
-
-            def discover():
-                try:
-                    queue.put(plugin_catalogue.scan())
-                except Exception as exc:
-                    queue.put(exc)
-            Thread(target=discover, daemon=True, name="AblatePluginCheck").start()
-        try:
-            result = self.results.get_nowait()
-        except Empty:
+            from laicp import plugin_catalogue, update_sources
+            self.results = update_sources.background_check(plugin_catalogue.scan)
+        if not self.results.done():
             self.auto_timer.start(100)
             return
-        self.results = None
-        if isinstance(result, Exception):
+        job, self.results = self.results, None
+        try:
+            result = job.result()
+        except Exception:
             self.note.setText("Не удалось проверить плагины. Повторите проверку позже.")
             return
         self._catalogue(result.offers)
@@ -370,10 +359,7 @@ class PluginCenter(LayerActions, Dialog):
             self, "Научный плагин", "Scientific Plugin (*.sciplugin)")
         if not path:
             return
-        blob = sci_package.read(path)
-        obj = sci_package.parse(blob)
-        if bundled and obj.sha256 != _OVERLAP_SHA256:
-            raise ValueError("Контрольная сумма встроенного пакета «Наложения изотопов» не совпадает.")
+        obj, blob = plugin_install.scientific(path, _OVERLAP_SHA256 if bundled else None)
         key = obj.manifest["id"]
         previous = self.plugins.installed.get(key)
         if extensions.is_trusted_update(self.manager, obj):
@@ -960,13 +946,10 @@ class Preview(Dialog):
         if owner.blank:
             self.progress.setText("Выберите образец или эталон.")
             return
-        methods = pipeline.defaults(self.manager)
-        if identifier:
-            self.manager.require(identifier, "ui.menu", *self.manager.schema["methods"][method]["requires"])
-            methods[method] = identifier
         self.consent = sci_dialog.Consent(self, self.title)
-        self.job = _WORKER.submit(pipeline.preview, self.manager, owner.a, owner.index, owner.channel, methods,
-                                  consent=self.consent.confirm)
+        self.job = plugin_ui.worker.submit(plugin_ui.preview, self.manager, owner.a, owner.index, identifier,
+                                           method, [owner.channel], defaults=pipeline.defaults(self.manager),
+                                           consent=self.consent.confirm)
         self.timer = QTimer(self, interval=60)
         self.timer.timeout.connect(self.done_job)
         self.timer.start()

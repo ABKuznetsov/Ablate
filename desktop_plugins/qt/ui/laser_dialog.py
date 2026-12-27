@@ -2,9 +2,9 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QIODevice, QSaveFile
 from PySide6.QtWidgets import QFileDialog, QTableWidgetItem
 
+from laicp.file_io import write_file
 from .dialogs import Dialog
 from .controls import button, label, lay, row, table
 from laicp import folders
@@ -83,10 +83,10 @@ class LaserDialog(Dialog):
         name, _ = QFileDialog.getSaveFileName(self, tr("Шаблон журнала лазера"),
                                                str(folders.last("export")/"laser.csv"), "CSV (*.csv)")
         if name:
-            file = QSaveFile(name)
-            data = (";".join(FIELDS)+"\r\n").encode("utf-8-sig")
-            if not file.open(QIODevice.OpenModeFlag.WriteOnly) or file.write(data) != len(data) or not file.commit():
-                self.note.setText(file.errorString())
+            try:
+                write_file(name, (";".join(FIELDS)+"\r\n").encode("utf-8-sig"))
+            except OSError as exc:
+                self.note.setText(str(exc))
                 return
             folders.remember("export", name)
 

@@ -1,5 +1,4 @@
 """Responsive Qt renderer for a validated, offline periodic-table data pack."""
-from decimal import Decimal
 import re
 
 from PySide6.QtCore import QRect, Qt
@@ -11,39 +10,10 @@ from laicp import language
 from .controls import button, frame, label, lay, row, table
 from .dialogs import Dialog
 from laicp.language import tr
+from laicp.plugin_ui import position, percent
 from laicp.notation import isotope, plain
 from .panels import split
 from .style import colors
-
-# Periods 6 and 7 leave column 3 open for the detached f-block rows.
-def position(z):
-    if 57 <= z <= 71:
-        return 8, z-54
-    if 89 <= z <= 103:
-        return 9, z-86
-    for period, end, gap in ((1, 2, 16), (2, 10, 10), (3, 18, 10), (4, 36, 0), (5, 54, 0),
-                             (6, 86, -14), (7, 118, -14)):
-        if z <= end:
-            start = (0, 2, 10, 18, 36, 54, 86)[period-1]
-            col = z-start
-            return period, col + (gap if col > (1 if period == 1 else 2) else 0)
-    raise ValueError(z)
-
-
-def percent(value):
-    """Preserve decimal precision and last-digit uncertainty when multiplying by 100."""
-    def fmt(x):
-        return format(Decimal(x).scaleb(2), "f")
-    if value.startswith("["):
-        return " – ".join(fmt(v) for v in value[1:-1].split(","))
-    number, _, spread = value.partition("(")
-    text = fmt(number)
-    if spread:
-        places = len(number.partition(".")[2])
-        error = Decimal(spread[:-1]).scaleb(2 - places)
-        text += " ± " + format(error, "f")
-    return text
-
 
 def _name(record):
     return record[1] if language._code == "ru" else record[2]

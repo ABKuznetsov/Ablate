@@ -7,7 +7,6 @@ returned by allowed() and selected() when starting a task or building its UI.
 import json
 import os
 import re
-import tempfile
 from copy import deepcopy
 from functools import wraps
 from graphlib import CycleError, TopologicalSorter
@@ -289,13 +288,5 @@ class Center:
 
     def _save(self, state):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent, delete=False)
-        temp = Path(stream.name)
-        try:
-            with stream:
-                json.dump(state, stream, ensure_ascii=False, indent=2)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temp, self.path)
-        finally:
-            temp.unlink(missing_ok=True)
+        from ..file_io import write_file
+        write_file(self.path, json.dumps(state, ensure_ascii=False, indent=2).encode())

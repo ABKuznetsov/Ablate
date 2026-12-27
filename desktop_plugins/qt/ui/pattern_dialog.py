@@ -1,8 +1,8 @@
 """Qt adapter for the element-plot workspace."""
-from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEvent, QIODevice, QSaveFile, QSignalBlocker, QSizeF, Qt, QTimer
+from PySide6.QtCore import QByteArray, QEvent, QSignalBlocker, QSizeF, Qt
+from .preview_queue import PreviewQueue
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog, QFileDialog, QLineEdit,
@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog, QFile
 
 from laicp import element_patterns as ep, folders, notation, pattern_style as fmt
 from .controls import button, combo, label, lay, row
+from .image_io import image_device
 from .dialogs import Dialog
 from .panels import split
 from .publication import _Preview, _render_to
@@ -202,16 +203,13 @@ class PatternDialog(Dialog):
         super().__init__(owner, layout_key="analysis.elements")
         self.owner = owner
         self.book = b = ep.Book(owner.a, owner.ui_language, owner.index, owner.selected_indices(), owner.unit)
-        self.finished.connect(self.shutdown)
+        self.preview_queue = PreviewQueue(self, priority="foreground", delay=95)
+        self.finished.connect(self.preview_queue.cancel)
         self.t = t = b.t
         self.setWindowTitle(t("Анализ по элементам", "Element plots"))
         self.resize(1390, 810)
         self.setSizeGripEnabled(True)
-        self.future = self.fig = None
-        self.delay = QTimer(self, singleShot=True, interval=95)
-        self.delay.timeout.connect(self.calculate)
-        self.timer = QTimer(self, interval=45)
-        self.timer.timeout.connect(self.finish)
+        self.fig = None
         main = lay(self, 12, 9, True)
         self.mode = combo({k: t(*v) for k, v in ep.MODES.items()}, b.mode)
         self.norm = combo({k: notation.isotope(k) for k in b.channels}, b.denominator)
@@ -311,7 +309,7 @@ class PatternDialog(Dialog):
         icon = QPixmap(11, 11)
         icon.fill(QColor(line.color))
         item.setIcon(QIcon(icon))
-        item.setText(f"{ep.SHAPES[line.shape]}  №{i+1}   {line.name or self.book.names[i]}")
+        item.setText(line.caption())
         item.setToolTip(self.book.names[i])
 
     def style_controls(self):
@@ -327,8 +325,7 @@ class PatternDialog(Dialog):
         with QSignalBlocker(self.samples):
             for item in self.samples.selectedItems():
                 i = item.data(Qt.UserRole)
-                line = replace(self.book.styles[i], **fields)
-                self.book.styles[i] = line if line.name.strip() else replace(line, name=self.book.names[i])
+                self.book.change(i, **fields)
                 self.decorate(item)
         self.queue()
 
@@ -367,7 +364,7 @@ class PatternDialog(Dialog):
                               values["width"], self.legend_size.currentData(), self.legend_position, fmt.style(values))
 
     def queue(self, *_):
-        spec = self.spec()
+        self.book.current = spec = self.spec()
         self.downloads["png"].setText(f"PNG · {spec.style.dpi} dpi…")
         ratio = spec.mode in ep.RATIOS
         for widget in (self.norm_title, self.norm):
@@ -384,26 +381,9 @@ class PatternDialog(Dialog):
         for btn in self.downloads.values():
             btn.setEnabled(False)
         self.status.setText(self.t("Построение…", "Preparing plot…"))
-        self.delay.start()
+        self.preview_queue.request(self.finish, self.book.compute, spec)
 
-    def shutdown(self, _):
-        self.delay.stop()
-        self.timer.stop()
-        self.book.close()
-
-    def calculate(self):
-        if self.future:
-            self.future.cancel()
-        self.future = self.book.pool.submit(self.book.compute, self.spec())
-        self.timer.start()
-
-    def finish(self):
-        if not self.future or not self.future.done():
-            return
-        self.timer.stop()
-        job, self.future = self.future, None
-        if self.delay.isActive():
-            return
+    def finish(self, job):
         old = self.preview.renderer
         self.preview.renderer = None
         if old is not None:
@@ -426,22 +406,13 @@ class PatternDialog(Dialog):
     def write(self, path, kind):
         if not self.fig or self.owner.a is not self.book.a:
             raise ValueError(self.t("Обновите рисунок.", "Refresh the plot."))
-        target = QSaveFile(str(path))
-        if not target.open(QIODevice.WriteOnly):
-            raise OSError(target.errorString())
-        try:
-            if kind in ("png", "pdf"):
-                mm = self.fig.width_mm
-                _render_to(target, self.preview.renderer, QSizeF(mm, mm*self.fig.height/self.fig.width), kind, self.spec().style.dpi)
-            else:
-                data = self.fig.svg() if kind == "svg" else self.fig.csv
-                if target.write(data) != len(data):
-                    raise OSError(target.errorString())
-        except Exception:
-            target.cancelWriting()
-            raise
-        if not target.commit():
-            raise OSError(target.errorString())
+        if kind in ("png", "pdf"):
+            mm = self.fig.width_mm
+            with image_device(path) as target:
+                _render_to(target, self.preview.renderer, QSizeF(mm, mm*self.fig.height/self.fig.width),
+                           kind, self.book.current.style.dpi)
+        else:
+            self.fig.write(path, kind)
 
     def save(self, kind):
         if not self.fig or self.owner.a is not self.book.a:
@@ -451,7 +422,7 @@ class PatternDialog(Dialog):
             return open_graph(self.owner, self.fig.origin(), self)
         if not self.owner.confirm_export():
             return
-        stem = "elements-" + (self.spec().denominator or self.spec().mode) + ("-log" if self.log.isChecked() else "")
+        stem = self.book.current.stem()
         path, _ = QFileDialog.getSaveFileName(self, self.windowTitle(), str(folders.last("figures") / (stem+"."+kind)),
                                                f"{kind.upper()} (*.{kind})")
         if not path:

@@ -1,6 +1,8 @@
 """A single LA-ICP-MS series and its processing history in Scientific Core."""
 
 import json
+import zlib
+from struct import Struct
 
 from scientific_core.identity import ObjectId, RevisionId, RevisionRef, SchemaRef
 from scientific_core.project import ProjectChange
@@ -44,6 +46,40 @@ def _snapshot(ref: RevisionRef, payload: bytes, *parents: RevisionRef) -> Object
     return ObjectRevision(ref, Snapshot(schema, payload), parents)
 
 
+# Internal only. Every eighth edit on a branch is an independent snapshot.
+_DELTA = Struct(">cBQQ")
+
+
+def _pack(previous, current, depth):
+    if depth < 7:
+        # Keep identical blocks at both ends even if the edit shifted offsets.
+        left = right = 0
+        limit = min(len(previous), len(current))
+        for step in (65536, 1024, 32):
+            while left + step <= limit and current.startswith(previous[left:left+step], left):
+                left += step
+            while right + step <= limit - left and current.endswith(
+                    previous[-right-step:len(previous)-right], 0, len(current)-right):
+                right += step
+        if left + right >= len(current) // 2:
+            return _DELTA.pack(b"D", depth + 1, left, right) + zlib.compress(current[left:len(current)-right], 1)
+    packed = zlib.compress(current, 1)
+    return packed if len(packed) < len(current) else current
+
+
+def _settings_bytes(app, ref, cached=None):
+    if cached is not None and cached[0] == ref:
+        return cached[1]
+    node = app.store.revisions.get(ref)
+    payload = node.snapshot.payload
+    if payload.startswith(b"D"):
+        _, _, left, right = _DELTA.unpack_from(payload)
+        base = _settings_bytes(app, node.parents[0], cached)
+        return b"".join((memoryview(base)[:left], zlib.decompress(payload[_DELTA.size:]),
+                         memoryview(base)[len(base)-right:]))
+    return payload if payload.startswith(b"{") else zlib.decompress(payload)
+
+
 def _read(app: Application, ref: RevisionRef) -> dict:
     # Each read returns independent containers. The actual snapshot stays immutable.
     return json.loads(app.store.revisions.get(ref).snapshot.payload)
@@ -80,6 +116,7 @@ class History:
         ))
         self._undo = self._redo = 0
         self._points = {1: ""}
+        self._compressed = False
         self.draft = None
         self.columns = None
 
@@ -121,7 +158,7 @@ class History:
 
     @property
     def settings(self) -> dict:
-        return _read(self._app, self._state.refs[1])
+        return self.settings_at(self.selected_settings)
 
     @property
     def revision(self) -> str:
@@ -136,7 +173,7 @@ class History:
         if type(number) is not int or number < 1:
             raise ValueError("Нет такой версии обработки.")
         try:
-            return _read(self._app, _settings_ref(number))
+            return json.loads(_settings_bytes(self._app, _settings_ref(number)))
         except KeyError:
             raise ValueError("Нет такой версии обработки.") from None
 
@@ -153,16 +190,24 @@ class History:
         return self._redo > 0
 
     def commit(self, settings: dict) -> None:
+        payload = _encode(settings)
+        parent = self._state.refs[1]
+        previous = _settings_bytes(self._app, parent)
+        if payload == previous:
+            return
+        if len(payload) >= 65536:
+            stored = self._app.store.revisions.get(parent).snapshot.payload
+            payload = _pack(previous, payload, stored[1] if stored.startswith(b"D") else 0)
+            self._compressed |= not payload.startswith(b"{")
+        self._append(payload, settings.get("inspection_checkpoint"))
+
+    def _append(self, payload, mark=None):
         state = self._state
         parent = state.refs[1]
-        payload = _encode(settings)
-        if payload == self._app.store.revisions.get(parent).snapshot.payload:
-            return
         number = state.revision.number + 1
         edit = _snapshot(_settings_ref(number), payload, parent)
         change = ProjectChange(state.revision, (edit.ref,), revisions=(edit,))
         self._app.commands.apply(f"edit-{number}", change)
-        mark = settings.get("inspection_checkpoint")
         label = mark.get("name") if isinstance(mark, dict) and mark.get("revision") == number else ""
         self._points[number] = label if isinstance(label, str) and label.isprintable() and len(label) <= 120 else ""
         self._undo += 1
@@ -185,14 +230,18 @@ class History:
 
     def changes_since(self, revision):
         """Only new Core commands. Use the actual parent, including after Undo."""
+        last_ref = last_settings = cached = None
         for event in self._app.commands.events()[revision - 1:]:
             number = event.after.number
             payload = b""
             if event.command_id.startswith("edit-"):
-                node = self._app.store.revisions.get(_settings_ref(number))
-                parent = _read(self._app, node.parents[0])
-                current = json.loads(node.snapshot.payload)
-                payload = _encode({"changes": list(_changes(parent, current))})
+                ref = _settings_ref(number)
+                source = self._app.store.revisions.get(ref).parents[0]
+                parent = last_settings if source == last_ref else json.loads(_settings_bytes(self._app, source))
+                cached = ref, _settings_bytes(self._app, ref, cached)
+                last_ref, last_settings = ref, json.loads(cached[1])
+                payload = _encode({"changes": list(_changes(parent, last_settings))})
+                del parent
             yield number, event.command_id, payload
 
     def replay(self, number, command, payload):
@@ -221,12 +270,23 @@ class History:
     def with_raw(self, raw):
         """Rebind only the immutable acquisition, preserving the entire Core command tree."""
         other = History(raw, self.settings_at(1))
-        for number, command, payload in self.changes_since(1):
-            other.replay(number, command, payload)
-        return other._app.checkpoint(compact=True)
+        # A standalone checkpoint needs complete JSON snapshots, not the
+        # sparse patches used when appending to an existing ACF.
+        cached = None
+        with other._app:
+            for event in self._app.commands.events():
+                if event.command_id.startswith("edit-"):
+                    ref = _settings_ref(event.after.number)
+                    cached = ref, _settings_bytes(self._app, ref, cached)
+                    other._append(cached[1])
+                elif event.command_id.startswith("undo-"):
+                    other.undo()
+                else:
+                    other.redo()
+            return other._app.checkpoint(compact=True)
 
     def dump(self) -> bytes:
-        if self.columns is not None:
+        if self.columns is not None or self._compressed:
             return self.with_raw(self.raw)
         return self._app.checkpoint(compact=True)
 

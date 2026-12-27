@@ -33,12 +33,16 @@ class ResultCache:
         self.source = source if source and source.indexed else None
         self.prefix = f"{SCHEMA}/{METHOD}/{public.API_VERSION}/{raw_id}/"
         self._pending = OrderedDict()
+        self._encoded_rows = set()
         self._size = 0
         self._lock = RLock()
 
     def rows(self, analysis):
         from .incremental import dependencies
-        return [self.prefix + f"row/{i}/{key}" for i, key in enumerate(dependencies(analysis))]
+        return self.row_names(dependencies(analysis))
+
+    def row_names(self, keys):
+        return [self.prefix + f"row/{i}/{key}" for i, key in enumerate(keys)]
 
     def current(self, analysis):
         return {row + suffix for row in self.rows(analysis) for suffix in ("", "/background", "/trends")}
@@ -48,31 +52,47 @@ class ResultCache:
         from .incremental import _digest
         return self.prefix + "report/" + _digest(settings) + "/"
 
-    def fits(self, names):
+    def transient(self, name):
+        with self._lock:
+            return self._pending.get(name)
+
+    def load(self, names, *, trusted=None):
+        # A pending result has the same revision key as its persisted copy.
+        # Read it first, without holding the memory lock during SQLite I/O.
+        names = tuple(names)
         with self._lock:
             rows = {k: self._pending[k] for k in names if k in self._pending}
-        if len(rows) < len(names):
-            rows.update(self.load(k for k in names if k not in rows))
+            # Only rows emitted by the current workflow can bypass JSON decoding.
+            # SQLite data always follows the validating path.
+            if trusted is not None:
+                trusted.update(self._encoded_rows.intersection(rows))
+        if len(rows) == len(names) or not self.source:
+            return rows
+        rows.update(self._disk_rows(k for k in names if k not in rows))
         return rows
 
-    def load(self, names):
-        if not self.source:
-            return {}
+    def _disk_rows(self, names):
         try:
             with database(self.source.source) as db:
                 return {name: data for name in names if (data := _read(db, name)) is not None}
         except (ValueError, OSError, MemoryError):
             return {}
 
-    def remember(self, name, data):
+    def remember(self, name, data, *, encoded_row=False):
         if len(data) > _LIMIT:
             return
         with self._lock:
             self._size -= len(self._pending.pop(name, b""))
             self._pending[name] = data
+            if encoded_row:
+                self._encoded_rows.add(name)
+            else:
+                self._encoded_rows.discard(name)
             self._size += len(data)
             while self._size > _LIMIT:
-                self._size -= len(self._pending.popitem(last=False)[1])
+                evicted, payload = self._pending.popitem(last=False)
+                self._encoded_rows.discard(evicted)
+                self._size -= len(payload)
 
     def write(self, db, analysis, *, full):
         rows = self.current(analysis)
@@ -88,7 +108,7 @@ class ResultCache:
             except (OSError, ValueError, MemoryError):
                 pass
         with self._lock:
-            pending = dict(self._pending)
+            pending = {k: v for k, v in self._pending.items() if not k.startswith("transient/")}
         for name, data in pending.items():
             if full and name not in rows and not name.startswith(reports):
                 continue
@@ -101,3 +121,4 @@ class ResultCache:
             for name, data in flushed.items():
                 if self._pending.get(name) is data:
                     self._size -= len(self._pending.pop(name))
+                    self._encoded_rows.discard(name)

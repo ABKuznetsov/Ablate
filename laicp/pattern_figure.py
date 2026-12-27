@@ -8,6 +8,7 @@ from .element_patterns import labels, y_title
 from .pattern_style import bounds
 from .figure import _label, _measure, _wrap, _linear
 from .display.axis import number
+from .navigation import axis as plot_axis
 
 INK = "#141414"
 
@@ -30,6 +31,12 @@ class Figure:
     font: str = "Arial"
     outside: int = 0
     worksheet: dict | None = None
+
+    def write(self, path, kind):
+        from .file_io import write_file
+        if kind not in ("csv", "svg"):
+            raise ValueError("Неизвестный формат рисунка.")
+        write_file(path, self.csv if kind == "csv" else self.svg())
 
     def origin(self):
         return dict(sheets=[self.worksheet], svg=self.svg())
@@ -150,8 +157,9 @@ def _scale(lo, hi, log, limits, count, t, notation):
 def _draw_series(f, xs, pts, line, style, lo, hi):
     # Clip each line segment in transformed coordinates. Missing readings break the curve.
     _, top, _, height = f.plot_box
+    vertical = plot_axis(lo, hi, height)
     def y(v):
-        return top+height*(hi-v)/(hi-lo)
+        return top + height - vertical.x(v)
     def segment(a, b):
         x1, v1 = a
         x2, v2 = b
@@ -282,9 +290,11 @@ def draw(spec, keys, values, csv, demo, *, errors=(), rsd=()):
     box_w, box_h = box_w*z, box_h*z
     f.plot_box = left, top, width, height
     end = top + height
-    xs = [left+(j+.5)*span for j in range(len(keys))]
+    categories = plot_axis(0, len(keys), width)
+    xs = [left + categories.x(j + .5) for j in range(len(keys))]
+    vertical = plot_axis(lo, hi, height)
     def ypos(v):
-        return end-height*(v-lo)/(hi-lo)
+        return end - vertical.x(v)
     for j,text in enumerate(titles):
         f.text(pw/2,pad+st.heading*(.95+1.3*j),text,st.heading)
     if st.grid_x:

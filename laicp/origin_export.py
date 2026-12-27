@@ -1,6 +1,7 @@
 """Package sheets without touching an existing project. Project creation is a separate step."""
 from io import BytesIO, StringIO
 import csv
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -8,6 +9,49 @@ from time import sleep
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from .series import require
+from .workload import Worker
+
+
+# Serialize document creation, including the native Origin bridge on Windows.
+exports = Worker("batch")
+MODES = {
+    "raw": ("Исходный сигнал, CPS", "Raw signal, CPS"),
+    "net": ("Чистый сигнал, CPS", "Net signal, CPS"),
+    "ratio": ("Отношение к ВС", "Ratio to IS"),
+    "ppm": ("Концентрации в сигнале", "Concentrations"),
+    "profile": ("Профиль по расстоянию", "Distance profile"),
+    "series": ("Ряд всей серии, CPS", "Series, CPS"),
+    "results": ("Результаты серии", "Series results"),
+}
+
+
+def enabled_modes(a, index, all_measurements):
+    """Match origin_data._measurement without reading any signal arrays."""
+    enabled = {"raw", "series", "results"}
+    for i in range(len(a.items)) if all_measurements else (index,):
+        item = a.items[i]
+        if item.get("unmarked") or item.get("role") == "blank":
+            continue
+        enabled.add("net")
+        if item["kind"] == "profile" and item.get("speed"):
+            enabled.add("profile")
+        if a.internals:
+            enabled.add("ratio")
+            if a.references and i not in a.references and item.get("role", "sample") == "sample":
+                enabled.add("ppm")
+        if len(enabled) == len(MODES):
+            break
+    return enabled
+
+
+def prepare(a, index, options, kind, formats, rows=None, render=None):
+    if rows is not None:
+        from .origin_data import table_sheet
+        sheets = [table_sheet(rows, options["label"])]
+    else:
+        data, _ = a.batch("origin_sheets", index, None, 0, **options)
+        sheets = json.loads(data)
+    return package(sheets, kind, formats, render)
 
 
 def available():

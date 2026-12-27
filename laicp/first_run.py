@@ -1,10 +1,8 @@
 """First launch and new bundled plugins, independent of the selected desktop."""
 import json
-import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
 import sys
-from tempfile import NamedTemporaryFile
 from threading import Thread
 
 from . import components, extensions, plugin_repositories, plugin_storage, qt_plugin, shell_plugins
@@ -40,15 +38,8 @@ def _seen():
 def _remember(ids):
     folder = shell_plugins._profile()
     folder.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=folder, delete=False) as file:
-        tmp = Path(file.name)
-        try:
-            file.write(json.dumps(sorted(ids)).encode())
-            file.close()
-            os.replace(tmp, folder / "desktop-configured")
-        finally:
-            file.close()
-            tmp.unlink(missing_ok=True)
+    from .file_io import write_file
+    write_file(folder / "desktop-configured", json.dumps(sorted(ids)).encode())
 
 
 def choices(manager, ids):

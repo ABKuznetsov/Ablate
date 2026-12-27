@@ -232,9 +232,7 @@ class Calibration(Dialog):
         self.internals = calibration.internals(cal)
         self.values = {}
         for j, item in enumerate(self.a.items):
-            amounts = dict(item.get("internal_values", {}))
-            if cal["internal"] and item["internal_ppm"] is not None:
-                amounts[cal["internal"]] = item["internal_ppm"]
+            amounts = standards_workflow.amounts(item, cal["internal"])
             self.values[j] = {k: _Concentration(v, self.unit) for k, v in amounts.items()}
 
         refs, self.materials, self.sources, self.comparisons = standards_workflow.draft(self.a)
@@ -342,8 +340,7 @@ class Calibration(Dialog):
         self.tabs.addTab(page, "Внешние стандарты")
         body = lay(page, 12, 12)
         left = lay(spacing=8, vertical=True)
-        self.candidates = {j for j, s in enumerate(self.a.items)
-                           if (s.get("unmarked") or s.get("included", True)) and s.get("role") != "blank"}
+        self.candidates = {j for j, item in enumerate(self.a.items) if standards_workflow.eligible(item)}
         self.library_button = button("Из библиотеки…", lambda: self.choose_library())
         self.library_button.setToolTip("Выделите несколько строк с Ctrl или Shift, чтобы назначить общий материал.")
         self.spectra_title = label("Спектры эталонов", "heading")
@@ -663,17 +660,9 @@ class Calibration(Dialog):
             self.error(str(exc))
 
     def apply_record(self, record, indices):
-        from laicp.standard_library import match
-        from laicp.standards import validate_record
-        doc = validate_record(record)
+        active = {j: self.materials[j] for j in self.references}
+        doc, group, ppm, keys = standards_workflow.assignment(self.a, active, indices, record)
         name = doc["name"]
-        repeats = [j for j in self.references if self.materials[j].casefold() == name.casefold()]
-        group = list(dict.fromkeys([*indices, *repeats]))
-        keys = list(dict.fromkeys(c for j in group for c in self.a.trace(j)["channels"]))
-        ppm = match(doc, keys)
-        missing = [self.title(j) for j in group if not ppm.keys() & self.a.trace(j)["channels"].keys()]
-        if missing:
-            raise ValueError("Нет совпадающих каналов у " + ", ".join(missing) + ". Состав сохранён без изменений.")
         values = {k: _Concentration(v, self.unit) for k, v in ppm.items()}
         if any(self.known[j] and self.known[j] != values for j in group) or len(group) > len(indices):
             answer = QMessageBox.question(
@@ -820,8 +809,7 @@ class Calibration(Dialog):
                 self.bulk_channel.addItem(isotope(c), c)
             if selected in self.internals:
                 self.bulk_channel.setCurrentIndex(self.internals.index(selected))
-        self.rows = [j for j, s in enumerate(self.a.items)
-                     if j not in self.references and s.get("role", "sample") == "sample" and not s.get("unmarked")]
+        self.rows = standards_workflow.samples(self.a.items, self.references)
         for w in (self.bulk_channel, self.concentration, self.bulk, self.import_button):
             w.setEnabled(bool(self.rows and self.internals))
         with QSignalBlocker(self.samples):
@@ -1048,35 +1036,18 @@ class Calibration(Dialog):
         return amounts
 
     def calibration(self):
-        spectra, materials = {}, {}
+        spectra = {}
         for col, group in enumerate(self.groups, 1):
             ppm = self.amounts(self.grid, ((c, r, col) for r, c in enumerate(self.keys)))
-            name = self.materials[group[0]]
-            ref = dict(ppm=ppm)
-            if name:
-                if materials.setdefault(name.casefold(), ppm) != ppm:
-                    raise ValueError(f"У материала «{name}» разные составы. Сверьте значения "
-                                     "или укажите разные названия материалов.")
-                ref["material"] = name
-            for j in group:
-                spectra[j] = ref
-        first = self.references[0] if self.references else None
-        cal = dict(standard=first, internal=self.internals[0] if self.internals else "",
-                   **spectra.get(first, {"ppm": {}}))
-        if self.comparison_only.isChecked():
-            cal["comparison_only"] = True
-        if self.match_kind.isChecked() and (self.references or self._match_choice is not None):
-            cal["reference_mode"] = "kind"
-        elif not self.match_kind.isChecked() and self._match_choice is not None:
-            cal["reference_mode"] = "all"
-        if len(self.references) > 1:
-            cal["references"] = [dict(index=j, **spectra[j]) for j in self.references[1:]]
-        if len(self.internals) > 1:
-            cal["internals"] = self.internals[1:]
-        sources = {k: v for k,v in self.sources.items() if k in calibration.materials(cal).values()}
-        if sources:
-            cal["library"] = sources
-        return cal
+            spectra.update(dict.fromkeys(group, ppm))
+        mode = self._match_choice
+        if self.match_kind.isChecked() and (self.references or mode is not None):
+            mode = "kind"
+        elif not self.match_kind.isChecked() and mode is not None:
+            mode = "all"
+        return standards_workflow.build_calibration(
+            {j: spectra[j] for j in self.references}, self.materials, self.internals,
+            self.sources, self.comparison_only.isChecked(), mode)
 
     def apply(self, follow_up=""):
         if not self.apply_button.isEnabled():
@@ -1087,33 +1058,17 @@ class Calibration(Dialog):
                 self.tabs.setCurrentWidget(self.comparison_page)
                 self.error(tr("Добавьте спектры образцов сравнения."))
                 return
-            settings["cal"] = cal = self.calibration()
-            standards_workflow.finalize(settings, self.initial_refs, self.comparisons)
-            items = settings["items"]
+            settings["cal"] = self.calibration()
             sample_rows = {j: r for r, j in enumerate(self.rows)}
-            affected = set()
-            lost_elements = False
-            for j, item in enumerate(items):
+
+            def values_for(j):
                 if j in sample_rows:
-                    values = self.amounts(self.samples, ((c, sample_rows[j], col)
-                                          for col, c in enumerate(self.internals, 1)))
-                elif item.get("unmarked"):
-                    # Preserve existing amounts by isotope if the primary IS changes.
-                    values = {c: v.ppm for c, v in self.values[j].items() if c in self.internals}
-                else:
-                    values = {}
-                item["internal_ppm"] = values.pop(cal["internal"], None)
-                item.pop("internal_values", None)
-                if values:
-                    item["internal_values"] = values
-                for key, keep in (("reference_ids", self.references), ("internal_ids", self.internals)):
-                    if key in item:
-                        filtered = [v for v in item[key] if v in keep]
-                        if filtered != item[key]:
-                            affected.add(j)
-                            item[key] = filtered
-                if calibration.prune_elements(item):
-                    lost_elements = True
+                    return self.amounts(self.samples, ((c, sample_rows[j], col)
+                                        for col, c in enumerate(self.internals, 1)))
+                return {c: v.ppm for c, v in self.values[j].items()}
+
+            affected, lost_elements = standards_workflow.apply_editor(
+                settings, self.initial_refs, self.comparisons, values_for)
             if affected:
                 extra = ("Часть поэлементных привязок будет потеряна. Каналы без назначенных эталонов "
                          "вернутся к общей привязке образца. " if lost_elements else "")

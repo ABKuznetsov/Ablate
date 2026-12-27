@@ -96,8 +96,11 @@ def _axis(lo, hi, length, *, horizontal=False, log=False, margin=0):
     pad = (b - a) * (max(0.008, margin / length) if horizontal else 0.055)
     a, b = a - pad, b + pad
 
+    from .navigation import axis
+    viewport = axis(a, b, length)
+
     def pos(v):
-        return (project(v) - a) / (b - a) * length
+        return viewport.x(project(v))
 
     if log and b - a > 0.8:
         stride = max(1, math.ceil((b - a) / 7))

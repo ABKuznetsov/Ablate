@@ -4,6 +4,7 @@ from pathlib import Path
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import QFileDialog, QLineEdit
 
+from laicp.file_io import write_file
 from laicp import folders, overlap
 from .controls import button, combo, label, lay, number, row
 from .dialogs import Dialog
@@ -96,7 +97,6 @@ class OverlapCorrection(Dialog):
     def save(self):
         if not self.can_export or self.result is None:
             return
-        from .window import save_file
         authorize = getattr(self.parentWidget(), "authorize_export", None)
         try:
             if authorize:
@@ -111,7 +111,7 @@ class OverlapCorrection(Dialog):
                     raise ValueError("Файл уже существует. Выберите полное имя с расширением.")
             if authorize:
                 authorize()
-            save_file(Path(path), overlap.archive(self.result))
+            write_file(Path(path), overlap.archive(self.result))
             folders.remember("export", path)
             self.note.setText(tr("Сохранено") + " · " + path)
         except (OSError, ValueError, RuntimeError) as exc:

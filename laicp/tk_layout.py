@@ -4,6 +4,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import font, ttk
 
+from .file_io import write_file
 from . import shell_plugins, units, ui_schema, standards_workflow
 from .review import inclusion_actions
 from . import tk_navigation
@@ -29,7 +30,6 @@ def _read_sizes():
 
 
 def remember(d):
-    from .tk_shell import _write
     if not d.root.winfo_ismapped():
         return
     sizes = dict(left=d.nav.winfo_width() if str(d.nav) in d.body.panes() else d.left_size,
@@ -39,7 +39,7 @@ def remember(d):
     try:
         path = _path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        _write(path, json.dumps(sizes).encode())
+        write_file(path, json.dumps(sizes).encode())
     except OSError:
         pass
 

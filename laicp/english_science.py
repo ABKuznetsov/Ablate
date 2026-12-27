@@ -380,7 +380,7 @@ EN = {
     "Время должно строго возрастать.": "Time must increase strictly.",
     "Некорректный сохранённый результат плагина.": "Invalid saved plugin result.",
     "Некорректные параметры дрейфа.": "Invalid drift settings.",
-    "Допускается до 2000 интервалов.": "Up to 2000 intervals are allowed.",
+    "Ожидается список интервалов.": "Expected a list of intervals.",
     "Проект без интервалов не может содержать измерения или настройки обработки.":
         "A project without intervals cannot contain measurements or processing settings.",
     "Укажите название до 160 символов.": "Enter a name of up to 160 characters.",

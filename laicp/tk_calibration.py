@@ -8,7 +8,7 @@ from . import calibration as rules, folders, standards, units, standards_workflo
 from .notation import isotope
 from .standard_import import normalize_key
 from .standard_library import (CATALOGUES, Entry, StandardLibrary, catalogue_item, catalogue_query,
-                               match, preview_rows, read_file)
+                               preview_rows, read_file)
 
 
 def _ppm(text, unit):
@@ -67,34 +67,16 @@ class _Draft:
             if self.mode is None and self.refs and not self.a.references:
                 self.mode = "kind"
         self.initial_refs = set(self.refs)
-        self.amounts = {}
-        for j, item in enumerate(self.items):
-            values = dict(item.get("internal_values", {}))
-            if cal["internal"] and item["internal_ppm"] is not None:
-                values[cal["internal"]] = item["internal_ppm"]
-            self.amounts[j] = values
+        self.amounts = {j: standards_workflow.amounts(item, cal["internal"])
+                        for j, item in enumerate(self.items)}
 
     def samples(self):
-        return [i for i, item in enumerate(self.items)
-                if i not in self.refs and item.get("role", "sample") == "sample" and not item.get("unmarked")]
-
-    def eligible(self, j):
-        item = self.items[j]
-        return (item.get("unmarked") or item.get("included", True)) and item.get("role") != "blank"
+        return standards_workflow.samples(self.items, self.refs)
 
     def assign(self, indices, record, confirm):
-        doc = standards.validate_record(record)
+        doc, group, known, _ = standards_workflow.assignment(self.a, self.names, indices, record)
         name = doc["name"]
         selected = set(indices)
-        group = sorted(selected | {i for i, title in self.names.items() if title.casefold() == name.casefold()})
-        if not selected or not all(self.eligible(j) for j in group):
-            raise ValueError(self.t("Выберите размеченные спектры без холостых проб.",
-                                    "Select marked spectra excluding blanks."))
-        channels = {i: self.a.trace(i)["channels"] for i in group}
-        known = match(doc, dict.fromkeys(c for keys in channels.values() for c in keys))
-        missing = [self.items[j]["name"] for j in group if not channels[j].keys() & known.keys()]
-        if missing:
-            raise ValueError(self.t("Нет совпадения каналов · ", "No matching channels · ") + ", ".join(missing))
         if (len(group) > len(selected) or any(self.refs.get(j) and self.refs[j] != known for j in group)):
             if not confirm(self.t(
                     f"Заменить состав для «{name}» на всех выбранных спектрах и повторах ({len(group)})?",
@@ -136,39 +118,10 @@ class _Draft:
 
     def result(self):
         options = deepcopy(self.settings)
-        def ref(j):
-            return dict(ppm=self.refs[j], **({"material": self.names[j]} if self.names.get(j) else {}))
-        first = next(iter(self.refs), None)
-        primary = self.internals[0] if self.internals else ""
-        cal = dict(standard=first, internal=primary, **(ref(first) if first is not None else {"ppm": {}}))
-        if self.comparison_only:
-            cal["comparison_only"] = True
-        if self.mode is not None:
-            cal["reference_mode"] = self.mode
-        if len(self.refs) > 1:
-            cal["references"] = [dict(index=j, **ref(j)) for j in self.refs if j != first]
-        if len(self.internals) > 1:
-            cal["internals"] = self.internals[1:]
-        if self.library:
-            cal["library"] = dict(self.library)
-            rules.prune_library(cal)
-        options["cal"] = cal
-        standards_workflow.finalize(options, self.initial_refs, self.comparisons)
-        lost = set()
-        for j, item in enumerate(options["items"]):
-            values = {k: v for k, v in self.amounts[j].items() if k in self.internals}
-            if j in self.refs or item.get("role", "sample") != "sample":
-                values = {}
-            item["internal_ppm"] = values.pop(primary, None)
-            item.pop("internal_values", None)
-            if values:
-                item["internal_values"] = values
-            for field, keep in (("reference_ids", self.refs), ("internal_ids", self.internals)):
-                if field in item and any(k not in keep for k in item[field]):
-                    item[field] = [k for k in item[field] if k in keep]
-                    lost.add(j)
-            if rules.prune_elements(item):
-                lost.add(j)
+        options["cal"] = standards_workflow.build_calibration(
+            self.refs, self.names, self.internals, self.library, self.comparison_only, self.mode)
+        lost, _ = standards_workflow.apply_editor(options, self.initial_refs, self.comparisons,
+                                                   self.amounts.__getitem__)
         return options, lost
 
     def commit(self, confirm, *, links_only=False):
@@ -587,7 +540,7 @@ class _Calibration(_Dialog):
         view = _table(dlg.wrapper, [("№", 60), (t("Измерение", "Measurement"), 280),
                                     (t("Тип", "Type"), 115)], True)
         for j, item in enumerate(x.items):
-            if j not in x.refs and x.eligible(j):
+            if j not in x.refs and standards_workflow.eligible(item):
                 view.insert("", "end", iid=str(j), values=(j+1, item["name"],
                     t("Точка", "Spot") if item["kind"] == "spot" else t("Профиль", "Profile")))
         dlg.spectra = view

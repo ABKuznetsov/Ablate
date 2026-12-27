@@ -1,6 +1,5 @@
 """Explicit, nonblocking Scientific Core updates for the Qt workbench."""
 import re
-from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QCheckBox, QLineEdit, QMessageBox, QScrollArea, QWidget
@@ -9,9 +8,9 @@ from .dialogs import Dialog
 from .controls import button, frame, label, lay, row, shown
 from laicp.core_manager import check, install, reset, rollback, status
 from laicp.language import tr
+from laicp.update_sources import installer as _WORKER
 
 
-_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ablate-core")
 _PREVIEW = re.compile(r"(a|b|rc)[0-9]+$")
 
 

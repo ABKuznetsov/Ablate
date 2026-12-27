@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QCheckBox, QMenu, QScrollArea, QWidget
 from laicp import review
 from laicp.display.gallery import Gallery as GalleryData, SCALES, TILE
 from .controls import combo, lay, row, shown
+from laicp.navigation import axis
 from laicp.language import tr
 from laicp.notation import isotope
 from .plot import _curve, _font
@@ -127,7 +128,7 @@ class GalleryCanvas(QWidget):
         end = shown(span, 4) + tr(" с")
         p.drawText(area.bottomRight()+QPointF(-p.fontMetrics().horizontalAdvance(end), 14), end)
         def x(t):
-            return area.left() + area.width()*(t-times[0])/span
+            return area.left() + axis(0, span, area.width()).x(t-times[0])
         if item.get("role") != "blank":
             for key, color in (("bg", "#e7ebfa"), ("signal", "#dff4ef")):
                 if not item[key]:
@@ -137,7 +138,7 @@ class GalleryCanvas(QWidget):
         p.setPen(QColor("#bcc6d6"))
         p.drawLine(area.bottomLeft(), area.bottomRight())
         def y(v):
-            return area.bottom() - area.height()*(v/factor-low)/(high-low)
+            return area.bottom() - axis(low, high, area.height()).x(v/factor)
         if low < 0 < high:
             p.drawLine(QPointF(area.left(), y(0)), QPointF(area.right(), y(0)))
         p.setClipRect(area)

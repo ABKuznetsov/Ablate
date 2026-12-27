@@ -1,4 +1,5 @@
 """Read-only proposals on the native time grid. A single explicit edit adopts a subset."""
+from copy import deepcopy
 from dataclasses import dataclass
 from math import isfinite, ulp
 import operator
@@ -47,15 +48,14 @@ def _plan(a, indices, propose):
     return Preview(a, rows)
 
 
-def apply(session, preview, selected):
-    require(session.analysis is preview.original, "Серия изменилась. Заново откройте предпросмотр.")
+def proposed_settings(preview, selected):
     changes = {r["index"]: r["change"] for r in preview.rows if r["change"]}
     selected = set(selected)
     require(selected and selected <= changes.keys(), "Отметьте допустимые предложения.")
-    settings = session.history.settings
+    settings = deepcopy(preview.original.settings)
     for i in selected:
-        settings["items"][i].update(changes[i])
-    session.edit(settings)
+        settings["items"][i].update(deepcopy(changes[i]))
+    return settings
 
 
 def _runs(flags, offset=0, breaks=None):

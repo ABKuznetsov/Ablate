@@ -6,6 +6,7 @@ from xml.sax.saxutils import escape
 
 from .figure import _FONT_FAMILY, _PT, _isotope, _label, _measure, _text, _tick, _wrap, figure
 from .series import require
+from .navigation import axis
 
 try:
     from itertools import batched
@@ -138,7 +139,7 @@ def _summary_page(sheet, channels, rows, labels, assigned):
             if not _numeric(v):
                 out.append(_text(centre, y+9.5, "—", 7.5))
                 continue
-            fraction = (v-lo)/(hi-lo) if hi > lo else .5
+            fraction = axis(lo, hi, 1).x(v) if hi > lo else .5
             shade = f"rgb({245-round(74*fraction)},{243-round(100*fraction)},{252-round(28*fraction)})"
             out.append(f'<rect x="{x:.2f}" y="{y}" width="{pitch-1:.2f}" height="13" fill="{shade}"/>')
             if col["name"] in assigned[i]:

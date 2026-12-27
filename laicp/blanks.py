@@ -1,4 +1,5 @@
 """An instrument blank is an observation of background, without a sample signal."""
+from copy import deepcopy
 from bisect import bisect_left, bisect_right
 from statistics import fmean, stdev
 from math import sqrt, isfinite
@@ -70,10 +71,9 @@ def inspect(a, i, start=None, end=None, *, clear_masks=False):
     return [lo, hi], rows
 
 
-def apply(session, i, start, end, anchor, *, clear_masks=False):
-    a = session.analysis
+def window_settings(a, i, start, end, anchor, *, clear_masks=False):
     pair, _ = inspect(a, i, start, end, clear_masks=clear_masks)
-    settings = session.history.settings
+    settings = deepcopy(a.settings)
     item = settings["items"][i]
     if clear_masks:
         item.pop("blank_masks", None)
@@ -86,8 +86,7 @@ def apply(session, i, start, end, anchor, *, clear_masks=False):
         item["blank_anchor"] = True
     else:
         item.pop("blank_anchor", None)
-    if settings != a.settings:
-        session.edit(settings)
+    return settings
 
 
 def table(a):

@@ -3,6 +3,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from .display.gallery import Gallery, SCALES, TILE
+from .navigation import axis
 from .display.series import Chart
 from .language import tr
 from .notation import isotope, shown
@@ -125,7 +126,7 @@ class GalleryView(ttk.Frame):
         c.create_text(x, y+30, anchor="w", text=f"{shown(lo,4)}  …  {shown(hi,4)}  {self.data.unit}", fill="#50617a")
         top = y+41
         def px(t):
-            return x + (t-times[0])*w/span
+            return x + axis(0, span, w).x(t-times[0])
         for key, color in (("bg", "#e7ebfa"), ("signal", "#dff4ef")):
             if item.get(key) and item.get("role") != "blank":
                 a, b = item[key]
@@ -142,7 +143,7 @@ class GalleryView(ttk.Frame):
                     c.create_line(path, fill=self.data.color)
                 path.clear()
             else:
-                path.extend((px(point[0]), top + (high-point[1]/factor)*h/(high-low)))
+                path.extend((px(point[0]), top + h - axis(low, high, h).x(point[1]/factor)))
         if len(path) >= 4:
             c.create_line(path, fill=self.data.color)
 

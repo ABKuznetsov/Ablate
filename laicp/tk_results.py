@@ -1,5 +1,4 @@
 """Tk views of the Core reports. The original numeric cells are used for export."""
-import json
 import tkinter as tk
 from tkinter import ttk, simpledialog, messagebox
 
@@ -64,7 +63,7 @@ def table(d, title, rows, note="", *, export=True, details=None, activate=None):
     win.row_filter = None
     def refresh(*_):
         tree.delete(*tree.get_children())
-        for i in ui_tables.matching_rows(win.display, find.get()):
+        for i in ui_tables.matching_rows(win.display, find.get(), table=win.rows):
             if win.row_filter and not win.row_filter(i):
                 continue
             tree.insert("", "end", iid=str(i), values=win.display[i])
@@ -106,6 +105,8 @@ def table(d, title, rows, note="", *, export=True, details=None, activate=None):
         tree.bind("<Return>", jump)
 
     def output(copy=False):
+        if getattr(win, "loading", False):
+            return
         selected = tree.selection() if copy else ()
         ids = selected or tree.get_children()
         payload = ui_tables.output(win.rows, map(int, ids), copy=copy)
@@ -169,13 +170,9 @@ def measurement(a, i, unit, rows):
     return data, notes, list(rows)
 
 
-def series_sheet(a, key, unit, *, on_complete=None, **options):
-    if key == "pairs":
-        key, options = "details", dict(pairs=True)
-    data = json.loads(a.batch("series_sheet", 0, None, 0, view=key, options=options)[0])
-    if on_complete:
-        on_complete(data)
-    rows = units.headers_and_rows(series_results.display_rows(data), unit)
+def series_sheet(data, unit):
+    data = series_results.in_units(data, unit)
+    rows = series_results.display_rows(data)
     notes = [[] for _ in data["ids"]]
     for group in ("missing", "cell_notes"):
         for cell, reason in data[group].items():
@@ -307,6 +304,8 @@ def _result_tabs(d, a, i, unit, go, key):
     start = "measurement" if key == "results" else "ppm"
     win = table(d, t("Результаты", "Results"), [["№"]], activate=lambda j: None)
     win.view, win.extras, win.filters = start, {}, {}
+    from .tk_processing import TkPreview
+    queue = TkPreview(win, "foreground")
     tabs = win.views = ttk.Notebook(win, height=1)
     tabs.pack(fill="x", before=win.tools, padx=8)
     for title in views.values():
@@ -393,16 +392,13 @@ def _result_tabs(d, a, i, unit, go, key):
     win.tree._help_cell = target
     formula = ttk.Button(controls, text=help_model.label(d.ui["help"]["calculation"], d.lang), command=explain)
     name = ttk.Label(controls)
-    def show(view):
+    def show(view, future=None):
+        queue.cancel()
+        win.loading = False
         if a is not d.session.analysis:
             return d.error(t("Данные изменились. Обновите отчёт.", "Reopen the report on the current data."))
-        opts = {"extras": win.extras.get(view, [])} if view in result_columns.FIELDS else {}
-        win.report, win.report_options = None, opts
+        win.report = None
         win.clicked_column = (2 if a.items[i].get("role") == "blank" else 8) if view == "measurement" else 4
-        if view == "ppm":
-            opts.update(win.filters)
-        if view == "normalized" and "internal_ids" in win.filters:
-            opts["internal_ids"] = win.filters["internal_ids"]
         if hasattr(win, "quality_controls"):
             win.quality_controls.destroy()
             del win.quality_controls
@@ -419,20 +415,29 @@ def _result_tabs(d, a, i, unit, go, key):
             elif view == "quality":
                 _quality(d, win)
             else:
-                def complete(report):
-                    win.report = report
-                    if report["view"] == "ppm" and d.session.analysis is a:
-                        from .tk_layout import samples
-                        d.review.complete(report["calculated"], report.get("coverage"))
-                        samples(d, True)
-                data, ids, message, info = series_sheet(a, view, unit, on_complete=complete, **opts)
+                if future is None:
+                    win.view, win.loading, win.activate = view, True, None
+                    win.report_options = series_results.view_options(view, win.filters, win.extras)
+                    win.load([["№"]], t("Расчёт по всей серии…", "Calculating series…"))
+                    for widget in (metric, formula, jump, name, *(b for b, _, _ in selectors.values())):
+                        widget.pack_forget()
+                    queue.request(lambda job: show(view, job), series_results.read_sheet, a, view, win.report_options)
+                    return
+                report, _ = future.result()
+                data, ids, message, info = series_sheet(report, unit)
+                win.report = report
+                if view == "ppm":
+                    from .tk_layout import samples
+                    d.review.complete(report["calculated"], report.get("coverage"))
+                    samples(d, True)
                 win.load(data, message, info.__getitem__)
                 win.activate = lambda j: go(ids[j][0]) if ids[j] else None
                 if "Внешний эталон" in win.rows[0]:
                     win.clicked_column = 6
                 elif view == "normalized":
                     win.clicked_column = 5
-        except ValueError as exc:
+        except (ValueError, ArithmeticError, OSError, RuntimeError) as exc:
+            win.load([["№"]], str(exc))
             d.error(exc)
             tabs.select(list(views).index(win.view if win.view in views else "details"))
             return
@@ -449,7 +454,7 @@ def _result_tabs(d, a, i, unit, go, key):
                 jump.pack(side="right", padx=4)
         for widget in (metric, formula, name, *(b for b, _, _ in selectors.values())):
             widget.pack_forget()
-        if opts:
+        if view in result_columns.FIELDS:
             metric.configure(text=result_columns.caption(view, win.extras.get(view, []), d.lang))
             metric.pack(side="left", padx=4)
         if view == "measurement" or view in extras:

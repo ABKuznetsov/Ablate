@@ -50,6 +50,7 @@ def _ratio(a, i, stats, channel, internal, local=False):
 class Drift:
     def __init__(self, a):
         self.a = a
+        self.row_cache = getattr(a, "drift_row_cache", None)
         self.config = a.settings.get("drift", {})
         # A recording without integration must not establish a drift anchor
         # or force a valid acquisition clock to fall back to file order.
@@ -312,39 +313,45 @@ class Drift:
         a = self.a
         visible = ((i, s) for i, s in enumerate(a.items) if s.get("included", True) and not s.get("unmarked"))
         for i, s in sorted(visible, key=lambda p: self.centres[p[0]][1]):
-            kind = s["kind"]
-            role = "reference" if i in a.references else s.get("role", "sample")
-            controls = self.controls.get((kind, self.config.get(kind, "")), {})
-            name = material(a, i) or None
-            internal = None if role == "blank" else cal.primary(a, i) or None
-            known = a.references.get(i, {})
-            local = {} if role == "blank" else a.local_stats(i)
-            stats = {} if role == "blank" else a.stats(i)
-            for c, values in a.trace(i)["channels"].items():
-                before, row = local.get(c, {}), stats.get(c, {})
-                ppm = known.get(c)
-                d = self.detail(i, c)
-                b, r = d["bg"], d["signal"] or {}
-                measured = row.get("bg_local", row.get("bg")) if row else fmean(b["before"])
-                if row and (row["bg"] is None or row.get("local_background") == "linear"):
-                    # The forecast at the signal is not an observation in the background window.
-                    measured = row["bg_observed"]["mean"]
-                yield c, dict(index=i, name=s["name"], role=role, kind=kind, control=i in controls.values(),
-                              bg_time=self.centres[i][0], time=self._centre(i, c),
-                              bg_local=measured,
-                              bg=row.get("bg"), bg_model=row.get("bg_model"),
-                              net_before=row.get("net_before", row.get("net")), net=row.get("net"),
-                              gain=row.get("gain", 1.), status=row.get("status", ""),
-                              bg_slope=b["slope"], bg_after=b["slope_after"],
-                              signal_slope=r.get("slope"), signal_after=r.get("slope_after"),
-                              bg_r2=b["r2"], signal_r2=r.get("r2"),
-                              material=name, internal=internal,
-                              ratio_before=_ratio(a, i, local, c, internal, True),
-                              ratio=_ratio(a, i, stats, c, internal),
-                              sensitivity_before=before["net"]/ppm if ppm else None,
-                              sensitivity=row["net"]/ppm if ppm and cal.valid_channel(stats, c) else None,
-                              rsd_before=before.get("rsd"), rsd=row.get("rsd"))
+            if self.row_cache is None:
+                yield from self._records(i, s)
+            else:
+                yield from self.row_cache(i, self._records(i, s))
 
+    def _records(self, i, s):
+        a = self.a
+        kind = s["kind"]
+        role = "reference" if i in a.references else s.get("role", "sample")
+        controls = self.controls.get((kind, self.config.get(kind, "")), {})
+        name = material(a, i) or None
+        internal = None if role == "blank" else cal.primary(a, i) or None
+        known = a.references.get(i, {})
+        local = {} if role == "blank" else a.local_stats(i)
+        stats = {} if role == "blank" else a.stats(i)
+        for c, values in a.trace(i)["channels"].items():
+            before, row = local.get(c, {}), stats.get(c, {})
+            ppm = known.get(c)
+            d = self.detail(i, c)
+            b, r = d["bg"], d["signal"] or {}
+            measured = row.get("bg_local", row.get("bg")) if row else fmean(b["before"])
+            if row and (row["bg"] is None or row.get("local_background") == "linear"):
+                # The forecast at the signal is not an observation in the background window.
+                measured = row["bg_observed"]["mean"]
+            yield c, dict(index=i, name=s["name"], role=role, kind=kind, control=i in controls.values(),
+                          bg_time=self.centres[i][0], time=self._centre(i, c),
+                          bg_local=measured,
+                          bg=row.get("bg"), bg_model=row.get("bg_model"),
+                          net_before=row.get("net_before", row.get("net")), net=row.get("net"),
+                          gain=row.get("gain", 1.), status=row.get("status", ""),
+                          bg_slope=b["slope"], bg_after=b["slope_after"],
+                          signal_slope=r.get("slope"), signal_after=r.get("slope_after"),
+                          bg_r2=b["r2"], signal_r2=r.get("r2"),
+                          material=name, internal=internal,
+                          ratio_before=_ratio(a, i, local, c, internal, True),
+                          ratio=_ratio(a, i, stats, c, internal),
+                          sensitivity_before=before["net"]/ppm if ppm else None,
+                          sensitivity=row["net"]/ppm if ppm and cal.valid_channel(stats, c) else None,
+                          rsd_before=before.get("rsd"), rsd=row.get("rsd"))
     def report(self):
         rows = defaultdict(list)
         for c, record in self.rows():

@@ -2,7 +2,6 @@
 import csv
 import io
 import json
-import re
 from math import isfinite
 
 from PySide6.QtCore import QSortFilterProxyModel, QSignalBlocker, Qt, QTimer
@@ -12,21 +11,7 @@ from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QLineE
 from laicp import help_model, language, notation, result_help_cells
 from .controls import button, row
 from laicp.export import csv_bytes
-
-
-def _needle(text):
-    text = text.strip()
-    m = re.fullmatch(r"(<=|>=|=|<|>)\s*([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?)", text)
-    if m:
-        op, target = m[1], float(m[2].replace(",", "."))
-        return lambda x: type(x) in (float, int) and {"<": x < target, ">": x > target,
-                               "<=": x <= target, ">=": x >= target, "=": x == target}[op]
-    keys = {text.casefold(), notation.isotope(notation.plain(text)).casefold()}
-    if m := re.fullmatch(r"([0-9]{1,3})([a-z]{1,2})", text.casefold()):
-        keys.add(notation.isotope(m[2].capitalize()+m[1]).casefold())
-    if m := re.fullmatch(r"([a-z]{1,2})([0-9]{1,3})", text.casefold()):
-        keys.add(notation.isotope(m[1].capitalize()+m[2]).casefold())
-    return lambda x: x is not None and any(k in str(x).casefold() for k in keys)
+from laicp.ui_tables import cell_filter
 
 
 def _key(value):
@@ -42,9 +27,14 @@ class ResultProxy(QSortFilterProxyModel):
         return self.sourceModel().headers
 
     def search(self, text, col):
-        self.beginFilterChange()
-        self.test, self.col = _needle(text) if text.strip() else None, col
-        self.endFilterChange(self.Direction.Rows)
+        modern = hasattr(self, "endFilterChange")
+        if modern:
+            self.beginFilterChange()
+        self.test, self.col = cell_filter(text) if text.strip() else None, col
+        if modern:
+            self.endFilterChange(self.Direction.Rows)
+        else:
+            self.invalidateRowsFilter()
 
     def filterAcceptsRow(self, r, parent):
         if not self.test:
@@ -226,7 +216,7 @@ class ResultTools:
             grid = self.single
             if grid is None:
                 return
-            test = _needle(text) if text else None
+            test = cell_filter(text) if text else None
             cols = range(grid.columnCount()) if column < 0 else [column]
             order = list(range(grid.rowCount()))
             if self.single_sort >= 0:

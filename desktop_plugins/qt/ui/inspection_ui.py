@@ -1,7 +1,7 @@
 """Explore analytical results without changing the displayed series or reordering the project."""
-from laicp.workload import Worker
+from .preview_queue import PreviewQueue
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPointF, QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QKeySequence, QPen, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QInputDialog,
                                QLineEdit, QStyledItemDelegate, QTableView)
@@ -16,7 +16,6 @@ from laicp.standards import matched_key
 
 _MODES = {"matrix": "Матрица качества", "channel": "Аналит по серии",
           "calculation": "Показать расчёт", "history": "История обработки"}
-_WORKER = Worker("foreground")
 _MARKS = {"ok": "✓", "warning": "!", "error": "×", "assigned": "◆", "skip": "—"}
 _FILL = {"ok": "#d8efe8", "warning": "#ffe5af", "error": "#facbd2", "assigned": "#e5d7fa", "skip": "#e2e5eb"}
 
@@ -157,10 +156,9 @@ class InspectionWorkspace(Dialog):
         self.history = owner.session.history
         self.index = owner.index if index is None else index
         self.channel = channel or owner.channel
-        self.report = self.future = self.audit = self.proxy = None
-        self.timer = QTimer(self, interval=40)
-        self.timer.timeout.connect(self.finish)
-        self.finished.connect(self.stop)
+        self.report = self.audit = self.proxy = None
+        self.queue = PreviewQueue(self, priority="foreground")
+        self.finished.connect(self.queue.cancel)
         self.setWindowTitle("Контроль и происхождение результатов")
         self.resize(1120, 660)
         self.setSizeGripEnabled(True)
@@ -232,12 +230,6 @@ class InspectionWorkspace(Dialog):
     def switch(self, key):
         self.mode_box.setCurrentIndex(self.mode_box.findData(key))
 
-    def stop(self):
-        self.timer.stop()
-        if self.future:
-            self.future.cancel()
-            self.future = None
-
     def change_mode(self):
         mode = self.mode
         with QSignalBlocker(self.find):
@@ -304,7 +296,7 @@ class InspectionWorkspace(Dialog):
             self.calculate()
 
     def calculate(self):
-        self.stop()
+        self.queue.cancel()
         if self.proxy:
             self.grid.setModel(None)
             self.proxy.deleteLater()
@@ -331,14 +323,9 @@ class InspectionWorkspace(Dialog):
         if self.mode == "calculation":
             args["index"] = self.index
         self.note.setText(tr("Выполняется расчёт…"))
-        self.future = _WORKER.submit(data.run, self.history, self.mode, current, previous, **args)
-        self.timer.start()
+        self.queue.request(self.finish, data.run, self.history, self.mode, current, previous, **args)
 
-    def finish(self):
-        if not self.future or not self.future.done():
-            return
-        self.timer.stop()
-        future, self.future = self.future, None
+    def finish(self, future):
         if not self.current():
             return
         try:

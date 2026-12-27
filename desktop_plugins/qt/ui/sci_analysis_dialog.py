@@ -4,10 +4,11 @@ from pathlib import Path
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer
 from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QFileDialog, QLineEdit, QListWidget, QListWidgetItem, QTableView
 
+from laicp.file_io import write_file
 from laicp import extensions, folders, sci_analysis, sci_contracts, gases
 from .columns import columns
 from .controls import button, combo, label, lay, row, shown
-from .core_dialog import _WORKER
+from laicp import plugin_ui
 from .dialogs import Dialog
 from laicp.language import tr
 from laicp.notation import isotope, species, channels, plain, ion_hint, isotope_hint
@@ -146,8 +147,8 @@ class AnalysisPlugin(Dialog):
         self.keys.parentWidget().setEnabled(False)
         self.run.setEnabled(False)
         self.note.setText(tr("Выполняется расчёт…"))
-        self.future = _WORKER.submit(sci_analysis.preview, self.manager, self.a, self.index, self.name,
-                                     self.method, keys, menu=True)
+        self.future = plugin_ui.worker.submit(plugin_ui.preview, self.manager, self.a, self.index, self.name,
+                                              self.method, keys)
         self.timer.start()
 
     def finish(self):
@@ -244,7 +245,6 @@ class AnalysisPlugin(Dialog):
         self.accept()
 
     def export(self):
-        from .window import save_file
         suggested = folders.last("export") / (self.name + ".zip")
         path, _ = QFileDialog.getSaveFileName(self, tr("Экспорт расчёта"), str(suggested), "ZIP (*.zip)")
         if not path:
@@ -254,7 +254,7 @@ class AnalysisPlugin(Dialog):
                 path += ".zip"
                 if Path(path).exists():
                     raise ValueError("Файл уже существует. Выберите полное имя с расширением.")
-            save_file(Path(path), sci_analysis.archive(self.manager, self.proposal, self.owner.a,
+            write_file(Path(path), sci_analysis.archive(self.manager, self.proposal, self.owner.a,
                                                        "Предварительные результаты"))
             folders.remember("export", path)
             self.note.setText(tr("Сохранено") + " · " + path)

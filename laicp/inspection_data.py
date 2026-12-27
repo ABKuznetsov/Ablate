@@ -317,8 +317,7 @@ def comparison(left, right, unit="ppm", channel=None):
     return dict(rows=rows)
 
 
-def _calculate(payload, params):
-    raw = json.loads(payload)
+def _calculate(raw, params):
     def analysis(settings):
         validate(raw, settings)
         return Analysis(raw, settings)
@@ -341,5 +340,14 @@ def run(history, mode, current, previous=None, **options):
     params = dict(mode=mode, settings=history.settings_at(current), options=options)
     if previous is not None:
         params["previous"] = history.settings_at(previous)
-    data, audit = execute("laicp.inspection." + mode, history.raw_bytes, params, _calculate)
+    source = history.acquisition
+
+    def compute(payload, options):
+        if isinstance(source, bytes):
+            return _calculate(json.loads(payload), options)
+        with source.reader():
+            return _calculate(source.raw, options)
+
+    payload = source if isinstance(source, bytes) else bytes.fromhex(source.digest)
+    data, audit = execute("laicp.inspection." + mode, payload, params, compute)
     return json.loads(data), audit

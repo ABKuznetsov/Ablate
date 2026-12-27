@@ -32,25 +32,38 @@ _SOURCE = RevisionRef(ObjectId("source"), RevisionId("1"))
 _RESULT = RevisionRef(ObjectId("result"), RevisionId("1"))
 
 
-def _parameters(params):
+def _validated_parameters(params):
     try:
         encoded = json.dumps(params, sort_keys=True, ensure_ascii=False, allow_nan=False,
                              separators=(",", ":")).encode()
-        if type(params) is dict and json.loads(encoded) == params:
-            return Snapshot(_PARAMS, encoded)
+        decoded = json.loads(encoded)
+        if type(params) is dict and decoded == params:
+            return Snapshot(_PARAMS, encoded), decoded
     except (TypeError, ValueError, RecursionError):
         pass
     raise ValueError("Параметры расчёта должны быть словарём JSON со строковыми ключами и конечными числами.")
+
+
+def _parameters(params):
+    return _validated_parameters(params)[0]
 
 
 def _fingerprint(data):
     return ContentFingerprint("raw-bytes-v1", sha256(data).hexdigest())
 
 
-def _install(app, contract, compute, *, incremental=False):
+def _install(app, contract, compute, *, incremental=False, validated=None):
     def handler(inputs, parameters):
         (_, source), = inputs
-        data = compute(source.snapshot.payload, json.loads(parameters.payload))
+        nonlocal validated
+        # A one-shot execution owns the detached, canonical JSON tree.
+        # Incremental operations and different snapshots always decode afresh.
+        if validated is not None and parameters.payload == validated[0].payload:
+            params = validated[1]
+            validated = None
+        else:
+            params = json.loads(parameters.payload)
+        data = compute(source.snapshot.payload, params)
         if type(data) is not bytes:
             raise ValueError("Операция должна вернуть результат в виде bytes.")
         ref = RevisionRef(ObjectId("result"), RevisionId(uuid4().hex)) if incremental else _RESULT
@@ -75,19 +88,21 @@ def _install(app, contract, compute, *, incremental=False):
     return app.plugins.select(capability)
 
 
-def prepare_operation(app, name, payload, compute, *, incremental=False):
+def prepare_operation(app, name, payload, compute, *, incremental=False, validated=None):
     contract = OperationContract(name, 1, (Port("source", _INPUT),),
                                  (Port("result", _OUTPUT),), parameters=_PARAMS)
     for schema in (_INPUT, _OUTPUT):
         app.schemas.register(SchemaDescriptor(schema, schema.type_id, "binary"))
         app.schemas.register_validator(schema, lambda s: type(s) is Snapshot)
     app.schemas.register(SchemaDescriptor(_PARAMS, "Operation parameters", "json"))
-    app.schemas.register_validator(_PARAMS, lambda s: type(json.loads(s.payload)) is dict)
+    known = validated[0].payload if validated is not None else None
+    app.schemas.register_validator(_PARAMS, lambda s: (known is not None and s.payload == known)
+                                   or type(json.loads(s.payload)) is dict)
     app.contracts.register(contract)
     state = app.store.create(_PROJECT)
     source = ObjectRevision(_SOURCE, Snapshot(_INPUT, payload))
     app.store.apply(ProjectChange(state.revision, (_SOURCE,), revisions=(source,)))
-    return _install(app, contract, compute, incremental=incremental)
+    return _install(app, contract, compute, incremental=incremental, validated=validated)
 
 
 def execute(name: str, payload: bytes, params: dict,
@@ -99,9 +114,10 @@ def execute(name: str, payload: bytes, params: dict,
     """
     if type(payload) is not bytes or not callable(compute):
         raise ValueError("Нужны входные данные в виде bytes и функция расчёта.")
-    parameters = _parameters(params)
+    parameters, decoded = _validated_parameters(params)
     with Application() as app:
-        selection = prepare_operation(app, name, payload, compute)
+        selection = prepare_operation(app, name, payload, compute, validated=(parameters, decoded))
+        del decoded
         step = ScientificStep(uuid4().hex, selection, (Binding("source", _SOURCE),),
                               parameters, select_outputs=True)
         # SDK workflow calls runtime.prepare and commands.apply on the owner

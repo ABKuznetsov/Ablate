@@ -1,17 +1,12 @@
 """Tk release notice. Only an explicit click may install a verified component."""
 import json
-import os
-from queue import Empty, SimpleQueue
-import sys
-from threading import Thread
-from time import monotonic, time
 import tkinter as tk
 from tkinter import ttk
 from tkinter.scrolledtext import ScrolledText
 import webbrowser
 
-from launcher.fast_start import sci_root
-from . import CORE_VERSION, component_updates, components, core_manager, shell_plugins, update_sources
+from .file_io import write_file
+from . import CORE_VERSION, components, shell_plugins, update_sources
 
 
 _RELEASES = "https://github.com/ABKuznetsov/Ablate/releases/latest"
@@ -58,29 +53,9 @@ def _settings():
 
 
 def _save(values):
-    from .tk_shell import _write
     folder = shell_plugins._profile()
     folder.mkdir(parents=True, exist_ok=True)
-    _write(folder / "tk-updates.json", json.dumps({**_settings(), **values}).encode())
-
-
-def _stamp(key):
-    return update_sources.stamp(key, sys.platform)
-
-
-def _install(source, release, result):
-    try:
-        if source == "core":
-            core_manager.install(release)
-        elif source == "shell" and release.component == source:
-            path = component_updates.download(release, sci_root() / "updates" / "ablate" / release.sha256)
-            components.change("shell", "install", path, release.sha256)
-        else:
-            raise ValueError("Invalid component")
-    except Exception as exc:
-        result.put(str(exc) or type(exc).__name__)
-    else:
-        result.put(None)
+    write_file(folder / "tk-updates.json", json.dumps({**_settings(), **values}).encode())
 
 
 def check_updates(root, lang, automatic=False):
@@ -90,32 +65,27 @@ def check_updates(root, lang, automatic=False):
         if not automatic:
             previous.show()
         return previous
-    sources = update_sources.sources(os.name, sys.platform)
-    recent = {}
+    read_stamp = None
     if automatic:
         settings = _settings()
         if not components.INSTALLED or settings.get("startup", True) is not True:
             return
-        recent = {key: update_sources.recent(settings.get(_stamp(key)), time()) for key in sources}
-        sources = {key for key in sources if recent[key] is None}
-        if not sources:
-            return
-    notice = _Notice(root, lang, sources, recent)
+        read_stamp = settings.get
+    check = update_sources.Check(read_stamp)
+    if not check.sources:
+        return
+    notice = _Notice(root, lang, check)
     root._ablate_updates = notice
     if not automatic:
         notice.show()
-    update_sources.start(sources, notice.results)
     notice.timer = root.after(_POLL_MS, notice.poll)
     return notice
 
 
 class _Notice:
-    def __init__(self, root, lang, sources, recent):
-        self.root, self.lang = root, lang
-        self.sources, self.recent = sources, recent
-        self.results = SimpleQueue()
-        self.deadline = monotonic() + 30
-        self.answers, self.offers = {}, []
+    def __init__(self, root, lang, check):
+        self.root, self.lang, self.check = root, lang, check
+        self.offers = []
         self.window = self.timer = self.offer = None
         self.installing = False
 
@@ -128,12 +98,8 @@ class _Notice:
             self.window.lift()
             return
         # A manual check bypasses the daily cache, including during an automatic retry.
-        if self.recent and self.timer:
-            extra = update_sources.sources(os.name, sys.platform) - self.sources
-            update_sources.start(extra, self.results)
-            self.sources = self.sources | extra
-            self.recent = {}
-            self.deadline = monotonic() + 30
+        if self.check.recent and self.timer:
+            self.check.manual()
         t = self.text
         self.window = win = tk.Toplevel(self.root)
         win.transient(self.root)
@@ -178,44 +144,27 @@ class _Notice:
 
     def poll(self):
         self.timer = None
-        while True:
-            try:
-                key, release, notes, ok = self.results.get_nowait()
-            except Empty:
-                break
-            self.answers[key] = (release, notes) if ok else None
-        if len(self.answers) < len(self.sources) and monotonic() < self.deadline:
+        if not self.check.ready():
             self.timer = self.root.after(_POLL_MS, self.poll)
             return
         automatic = self.window is None
         if automatic and _settings().get("startup", True) is not True:
             return self.close()
-        stamps = {}
-        available = {}
-        for key, answer in self.answers.items():
-            if answer:
-                release, _ = answer
-                available[key] = release
-                stamps[_stamp(key)] = f"{int(time())}|{getattr(release, 'version', '')}"
+        releases, failed, stamps = self.check.finish()
         if components.INSTALLED and stamps:
             try:
                 _save(stamps)
             except OSError:
                 pass  # A read-only profile must not prevent a manual update.
-        shell, app = update_sources.preferred(available.get("shell"), available.get("app"), self.recent)
-        for key, release in (("shell", shell), ("core", available.get("core")),
-                             ("plugins", available.get("plugins")), ("app", app)):
-            if release:
-                self.offers.append((key, release, self.answers[key][1] if key == "core" else release.summary))
+        self.offers.extend(update_sources.offers(*releases))
         if automatic:
             if not self.offers:
                 return self.close()
             self.show()
         t = self.text
-        failed = sorted(self.sources - available.keys())
         if failed and not automatic:
             self.warning.configure(text=t("Не удалось проверить ", "Could not check ") +
-                                   ", ".join(self.name(key) for key in failed))
+                                   ", ".join(self.name(key) for key in sorted(failed)))
         if self.offers:
             self.advance()
         else:
@@ -284,16 +233,15 @@ class _Notice:
         self.install.pack_forget()
         self.later.configure(state="disabled")
         self.status.configure(text=self.text("Загружаем и проверяем пакет…", "Downloading and verifying…"))
-        self.result = SimpleQueue()
-        Thread(target=_install, args=(key, release, self.result), name="ablate-install", daemon=False).start()
+        self.result = update_sources.installer.submit(update_sources.install, key, release)
         self.timer = self.root.after(_POLL_MS, self.finish)
 
     def finish(self):
-        try:
-            error = self.result.get_nowait()
-        except Empty:
+        if not self.result.done():
             self.timer = self.root.after(_POLL_MS, self.finish)
             return
+        exc = self.result.exception()
+        error = (str(exc) or type(exc).__name__) if exc else None
         self.timer = None
         self.installing = False
         self.offer = None

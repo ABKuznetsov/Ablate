@@ -35,7 +35,14 @@ def _require(condition, message):
 def _openssl():
     """Bind the OpenSSL 3 EVP API linked by CPython, never a DLL in a plugin."""
     import _hashlib
-    path = Path(_hashlib.__file__).resolve()
+    resources = Path(__file__).resolve().parent.parent
+    if (sys.platform == "darwin" and resources.name == "Resources" and resources.parent.name == "Contents"
+            and resources.parent.parent.suffix == ".app"):
+        # A shared Sci interpreter may have a static _hashlib. Use only the
+        # library bundled with the signed application, never a search path.
+        path = resources.parent / "Frameworks" / "libcrypto.3.dylib"
+    else:
+        path = Path(_hashlib.__file__).resolve()
     if os.name == "nt":
         path = path.with_name("libcrypto-3.dll")
         # Conda's Windows CPython keeps its OpenSSL DLL in the base environment.

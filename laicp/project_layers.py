@@ -3,6 +3,7 @@ from array import array
 from contextlib import contextmanager, nullcontext
 from hashlib import sha256
 from io import BytesIO
+from itertools import islice
 import json
 import math
 from pathlib import Path
@@ -16,7 +17,7 @@ from laicp.display.motion import MappedSeries
 from laicp.display.pyramid import levels, strides
 
 from .public import API_VERSION, encode
-from .project_store import StoredProject, database
+from .project_store import StoredProject, database, read_blocks
 
 
 _OPTIONAL = (OSError, EOFError, ValueError, KeyError, RuntimeError, MemoryError)
@@ -80,27 +81,42 @@ class _Blocks:
         self.size, self.expected, parts = row
         if not isinstance(parts, bytes) or len(parts) % 32 or type(self.size) is not int:
             raise ValueError("Invalid display layer")
-        self.db, self.parts = db, iter(parts[i:i+32] for i in range(0, len(parts), 32))
+        self.parts = self._parts(db, parts)
         self.digest = sha256()
         self.tail = b""
         self.remaining = self.size
 
-    def read(self, size=-1):
-        size = self.remaining if size < 0 else min(size, self.remaining)
-        result = bytearray()
-        while len(result) < size:
-            if not self.tail:
-                key = next(self.parts, None)
-                row = self.db.execute("SELECT payload FROM blocks WHERE digest=? AND length(payload)<=?",
-                                      (key, _BLOCK)).fetchone()
-                if not row or not isinstance(row[0], bytes) or not row[0]:
+    @staticmethod
+    def _parts(db, parts):
+        keys = (parts[i:i+32] for i in range(0, len(parts), 32))
+        while batch := tuple(islice(keys, 16)):
+            rows = read_blocks(db, tuple(dict.fromkeys(batch)), _BLOCK)
+            for key in batch:
+                data = rows.get(key)
+                if type(data) is not bytes or not data:
                     raise ValueError("Missing layer block")
-                self.tail = row[0]
-            n = size - len(result)
-            result.extend(self.tail[:n])
+                yield memoryview(data)
+            del rows
+
+    def readinto(self, target):
+        size = min(len(target), self.remaining)
+        pos = 0
+        while pos < size:
+            if not self.tail:
+                self.tail = next(self.parts, None)
+                if self.tail is None:
+                    raise ValueError("Missing layer block")
+            n = min(size - pos, len(self.tail))
+            target[pos:pos+n] = self.tail[:n]
+            pos += n
             self.tail = self.tail[n:]
-        self.digest.update(result)
-        self.remaining -= len(result)
+        self.digest.update(memoryview(target)[:size])
+        self.remaining -= size
+        return size
+
+    def read(self, size=-1):
+        result = bytearray(self.remaining if size < 0 else min(size, self.remaining))
+        self.readinto(result)
         return result
 
     def verify(self):
@@ -112,7 +128,7 @@ def _pack(values):
     column = array("d", (math.nan if v is None else v for v in values))
     if sys.byteorder != "little":
         column.byteswap()
-    return column.tobytes()
+    return memoryview(column).cast("B")
 
 
 def _raw(traces, key):

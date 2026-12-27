@@ -71,7 +71,8 @@ def _language(recipe):
         # direction controls, lone surrogates or control characters other than LF.
         if (type(text) is not str or len(text) > 4096 or not text.strip()
                 or re.search(r"<\s*(?:[!?/]|[a-zA-Z][^<>]*>)", text)
-                or any(c != "\n" and not c.isprintable() and category(c) != "Zs" for c in text)):
+                or (not text.isprintable() and any(
+                    c != "\n" and not c.isprintable() and category(c) != "Zs" for c in text))):
             raise ValueError("Перевод должен содержать 1–4096 символов без разметки и управляющих знаков.")
     return recipe
 

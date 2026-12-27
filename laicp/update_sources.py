@@ -1,10 +1,33 @@
 """Release selection and parallel catalogue checks shared by Tk and Qt."""
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+import os
+from queue import Empty, SimpleQueue
 import re
+import sys
+from time import monotonic, time
 from threading import Thread
 
 from . import CORE_VERSION, component_updates, components, core_manager, core_updates
 from .core_loader import version_key as _pin_key
+
+
+# Keep component replacement off the runtime it may be updating.
+installer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ablate-core")
+
+
+def background_check(fn, *args):
+    """A stalled catalogue or DNS lookup must not keep either desktop open."""
+    result = Future()
+
+    def run():
+        if result.set_running_or_notify_cancel():
+            try:
+                result.set_result(fn(*args))
+            except Exception as exc:
+                result.set_exception(exc)
+    Thread(target=run, daemon=True, name="ablate-check").start()
+    return result
 
 
 # Older hosts did not have the comparator for short versions like "1.2".
@@ -25,6 +48,35 @@ class PluginUpdates:
     @property
     def summary(self):
         return "\n".join(f"{o.title}  ·  {o.current} → {o.asset.version}  ·  {o.repository}" for o in self.offers)
+
+
+def offers(shell, core, core_notes, app, plugins=None):
+    """Offer the full installer last as accepting it may close the workbench."""
+    releases = (("shell", shell), ("core", core), ("plugins", plugins), ("app", app))
+    return [(key, release, core_notes if key == "core" else release.summary)
+            for key, release in releases if release is not None]
+
+
+def cache_dir():
+    from launcher.fast_start import sci_root
+    return sci_root() / "updates" / "ablate"
+
+
+def download(asset):
+    return component_updates.download(asset, cache_dir() / asset.sha256)
+
+
+def install(source, release):
+    """After confirmation, stage the installer or activate a verified component."""
+    if source == "core":
+        core_manager.install(release)
+        return
+    if source not in ("shell", "app") or release.component != source:
+        raise ValueError("Пакет не соответствует выбранному компоненту.")
+    path = download(release)
+    if source == "app":
+        return path
+    components.change("shell", "install", path, release.sha256)
 
 
 def lookup(source, active=None, *, current_shell=None):
@@ -131,3 +183,44 @@ def preferred(shell, app, recent):
     if app and recent.get("shell") and version_key(app.version) < version_key(recent["shell"]):
         app = None
     return shell, app
+
+
+class Check:
+    """One check shared by startup and Help, including partial failures and late replies."""
+    def __init__(self, read_stamp=None, active=None):
+        self.results = SimpleQueue()
+        self.answers = {}
+        self.sources = sources(os.name, sys.platform)
+        self.recent = {}
+        if read_stamp:
+            now = time()
+            self.recent = {k: recent(read_stamp(stamp(k, sys.platform)), now) for k in self.sources}
+            self.sources = {k for k in self.sources if self.recent[k] is None}
+        self.deadline = monotonic() + 30
+        if self.sources:
+            start(self.sources, self.results, active)
+
+    def manual(self):
+        extra = sources(os.name, sys.platform) - self.sources
+        self.sources = self.sources | extra
+        self.recent = {}
+        self.deadline = monotonic() + 30
+        if extra:
+            start(extra, self.results, None)
+
+    def ready(self):
+        while True:
+            try:
+                key, release, notes, ok = self.results.get_nowait()
+            except Empty:
+                return len(self.answers) == len(self.sources) or monotonic() >= self.deadline
+            self.answers[key] = (release, notes) if ok else None
+
+    def finish(self):
+        available = {k: v[0] for k, v in self.answers.items() if v}
+        shell, app = preferred(available.get("shell"), available.get("app"), self.recent)
+        notes = (self.answers.get("core") or (None, ""))[1]
+        now = int(time())
+        stamps = {stamp(k, sys.platform): f"{now}|{getattr(v, 'version', '')}" for k, v in available.items()}
+        releases = shell, available.get("core"), notes, app, available.get("plugins")
+        return releases, self.sources - available.keys(), stamps

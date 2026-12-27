@@ -1,0 +1,7 @@
+{"n": 10000, "c": 6, "experimental": false, "stage": "create", "ms": 2146.04, "peakMiB": 328.3}
+{"n": 10000, "c": 6, "experimental": false, "stage": "save", "ms": 2655.62, "peakMiB": 335.2}
+{"n": 10000, "c": 6, "experimental": false, "stage": "load", "ms": 958.57, "peakMiB": 335.2}
+{"n": 10000, "c": 6, "experimental": false, "stage": "cold", "ms": 8728.14, "peakMiB": 335.2, "executed": 10000, "digest": "5c1864365de531230cc4bfb45dd10f81102cfabc211601b31517a219353d500d"}
+{"n": 10000, "c": 6, "experimental": false, "stage": "warm", "ms": 22.49, "peakMiB": 335.2, "executed": 0, "digest": "5c1864365de531230cc4bfb45dd10f81102cfabc211601b31517a219353d500d"}
+{"n": 10000, "c": 6, "experimental": false, "stage": "edit", "ms": 182.52, "peakMiB": 335.2}
+{"n": 10000, "c": 6, "experimental": false, "stage": "recalc", "ms": 283.68, "peakMiB": 339.3, "executed": 1, "digest": "c5e78682d38c9d64b38e0d26dba9c314486e373f769a70ff8a7ecda9769636c9"}

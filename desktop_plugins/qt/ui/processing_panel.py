@@ -1,19 +1,18 @@
 """Nonmodal Qt presentation for revision-bound previews from Scientific Core."""
-from laicp.workload import Worker
+from .preview_queue import PreviewQueue
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import QAbstractItemView, QCheckBox, QComboBox, QSizePolicy, QTableWidgetItem, QWidget
 
 from .controls import button, combo, frame, label, lay, row, shown, table
 from laicp.analysis import active_stages
-from laicp import groups
+from laicp import groups, ui_processing
 from laicp.language import tr
 from laicp.series import DEFAULT_COUNT_POOL, DEFAULT_DESPIKE_THRESHOLD
 from laicp.shell import PERIODS
 from .style import isotope
 from laicp.ui_processing import PROCESSING, Controls
 
-_WORKER = Worker("interactive")
 _METHOD_TEXT = {
     "local": "Одно значение из окна фона вычитается на всём измерении.",
     "linear": "Прямая по отсчётам фона продолжается на весь сигнал. Проверьте наклон.",
@@ -61,12 +60,11 @@ class ProcessingPanel(QWidget):
         # Native language switching uses the Russian source strings.
         spec = Controls(PROCESSING if processing is None else processing, "ru")
         caption = spec.label
-        self.draft = self.future = self.rows = None
+        self.draft = self.rows = None
         self.applying_background = False
         self.delay = QTimer(self, singleShot=True, interval=200)
         self.delay.timeout.connect(self.start)
-        self.poll = QTimer(self, interval=30)
-        self.poll.timeout.connect(self.finish)
+        self.queue = PreviewQueue(self, priority="interactive")
         col = lay(self, 11, 8, True)
         self.name = label("", "heading", True)
         col.addWidget(self.name)
@@ -243,14 +241,26 @@ class ProcessingPanel(QWidget):
             return
         key = "current" if reset else self.destination.currentData() or "current"
         previous = self.targets.get(key)
-        self.targets = groups.targets(w.a, w.index, w._marks, w.selected_indices(), w.group_indices())
+        if w._tree_analysis is not w.a:
+            return
+        index = w._target_index
+        self.targets = index.targets(w.a, w.index, w._marks, w.selected_indices(), index.visible[w.index] or [])
         with QSignalBlocker(self.destination):
-            self.destination.clear()
-            for name, title in groups.SCOPES.items():
+            from bisect import bisect_left
+            for pos, (name, title) in enumerate(groups.SCOPES.items()):
                 ids = self.targets[name]
-                self.destination.addItem(f"{tr(title)}  ·  {len(ids)}", name)
-                self.destination.model().item(self.destination.count()-1).setEnabled(w.index in ids)
-            self.destination.setCurrentIndex(self.destination.findData(key))
+                label = f"{tr(title)}  ·  {len(ids)}"
+                if pos >= self.destination.count():
+                    self.destination.addItem(label, name)
+                elif self.destination.itemText(pos) != label:
+                    self.destination.setItemText(pos, label)
+                item = self.destination.model().item(pos)
+                j = bisect_left(ids, w.index)
+                enabled = j < len(ids) and ids[j] == w.index
+                if item.isEnabled() != enabled:
+                    item.setEnabled(enabled)
+            if self.destination.currentData() != key:
+                self.destination.setCurrentIndex(self.destination.findData(key))
         if not reset and previous != self.targets[key]:
             self.changed()
         elif reset:
@@ -288,10 +298,8 @@ class ProcessingPanel(QWidget):
 
     def stop(self):
         self.delay.stop()
-        self.poll.stop()
-        if self.future:
-            self.future.cancel()
-        self.draft = self.future = None
+        self.queue.cancel()
+        self.draft = None
         self.applying_background = False
 
     def sync(self):
@@ -484,25 +492,23 @@ class ProcessingPanel(QWidget):
         self.display("Предпросмотр…")
         self.delay.start()
 
-    def start(self):
+    def _request(self, background_only=False):
         w = self.owner
+        return ui_processing.request(
+            w.contract, w.index, self.bg.currentData(), self.model.currentData(), self.pool.currentData(),
+            targets=self.target_ids(), spikes=self.spikes.isChecked(), threshold=self.threshold.currentData(),
+            periods=self.periods.currentData(), background_only=background_only)
+
+    def start(self):
         try:
-            options = {"despike_threshold": self.threshold.currentData()} if self.spikes.isChecked() else {}
-            if self.model.currentData() == "poisson":
-                options["pool"] = self.pool.currentData()
-            self.draft = w.contract.processing_draft(w.index, self.bg.currentData(), self.spikes.isChecked(),
-                self.periods.currentData(), model=self.model.currentData(), targets=self.target_ids(), **options)
-            self.future = _WORKER.submit(self.draft.compute)
-            self.poll.start()
+            self.draft = self._request()
+            self.queue.processing(self.owner, self.draft, self.finish)
         except ValueError as exc:
             self.display(str(exc))
 
-    def finish(self):
-        if not self.future or not self.future.done():
-            return
-        self.poll.stop()
+    def finish(self, result):
         try:
-            self.rows = self.future.result()
+            self.rows = result.result()
             if self.applying_background:
                 self.finish_background()
                 return
@@ -519,11 +525,8 @@ class ProcessingPanel(QWidget):
     def commit_background(self):
         """Apply the baseline independently, even if a pending profile setting is invalid."""
         w = self.owner
-        model = self.model.currentData()
-        options = {"pool": self.pool.currentData()} if model == "poisson" else {}
         try:
-            draft = w.contract.background_draft(w.index, self.bg.currentData(), model,
-                                                targets=self.target_ids(), **options)
+            draft = self._request(background_only=True)
             if draft.preview.settings == w.a.settings:
                 w.message("Этот фон уже применяется.")
                 return
@@ -535,8 +538,7 @@ class ProcessingPanel(QWidget):
             self.applying_background = True
             self.apply.setEnabled(False)
             self.display("Применение фона…")
-            self.future = _WORKER.submit(draft.compute)
-            self.poll.start()
+            self.queue.processing(w, draft, self.finish)
         except ValueError as exc:
             self.applying_background = False
             self.display(str(exc))
