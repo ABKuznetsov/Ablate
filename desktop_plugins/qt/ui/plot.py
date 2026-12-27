@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication, QSizePolicy, QToolTip, QWidget
 
 from laicp.figure import _isotope, _linear, _tick
 from laicp.language import tr
-from laicp.navigation import axis, bound_x, bound_y, pan, zoom_x
+from laicp.navigation import axis, bound_x, bound_y, pan, trackpad_view, zoom_x
 
 
 _ZONES = {"bg": ("Фон", "#707db0"), "signal": ("Сигнал", "#078b7c")}
@@ -194,6 +194,8 @@ class Plot(_Graph):
         self._pan_job = None
         self._pan_timer = QTimer(self, singleShot=True, interval=200)
         self._pan_timer.timeout.connect(self._warm_view)
+        self._gesture_end = QTimer(self, singleShot=True, interval=110)
+        self._gesture_end.timeout.connect(self._refresh)
         self._fast = False
         self._transition = None
         self._frames.beforeFrame.connect(self._advance_view)
@@ -349,6 +351,7 @@ class Plot(_Graph):
         self._image = None
         self._fast = bool(motion and self._segments and not self._separate)
         if not motion:
+            self._gesture_end.stop()
             self._transition = None
             self._release_strip()
         self._frames.request("motion" if motion else "final")
@@ -359,6 +362,7 @@ class Plot(_Graph):
 
     def _navigate(self, target, y=None, *, drag=False):
         """Keep exactly one destination, even across a burst of wheel events."""
+        self._gesture_end.stop()
         self._hover = None
         if not self.isVisible() or self._fft_limit or self._separate or not self._segments:
             self._zoom = None if target == self._extent else target
@@ -506,9 +510,12 @@ class Plot(_Graph):
             self._refresh()
             self.viewportChanged.emit()
 
+    def _can_scale(self):
+        return not (self._lock_x or self._handle or self._moving or self._pan
+                    or self._mask_drag or self._pick_start is not None)
+
     def _scale(self, factor, center, *, wheel=False):
-        if (self._lock_x or factor <= 0 or self._handle or self._moving or self._pan
-                or self._mask_drag or self._pick_start is not None):
+        if not self._can_scale() or factor <= 0:
             return
         a, b = self._zoom or self._extent
         fraction = (center-a)/(b-a)
@@ -527,20 +534,52 @@ class Plot(_Graph):
             self._refresh()
             self.viewportChanged.emit()
 
+    def _trackpad(self, pos, **motion):
+        if self._error or not self._over_data(pos) or not self._can_scale():
+            return False
+        area = self._area
+        target = trackpad_view(self._limits, self._extent, area.width(), pos.x()-area.left(), **motion)
+        if target == self._limits:
+            return True
+        if target != self._extent and bisect_right(self._x, target[1]) - bisect_left(self._x, target[0]) < 2:
+            return True
+        # The trackpad already delivers intermediate positions. Keep the
+        # cursor anchored and let the frame scheduler coalesce repaints.
+        self._transition = self._hover = None
+        self._clear_mask_edit()
+        self._zoom = None if target == self._extent else target
+        if not self._lock_y:
+            self._yview = None
+        self._refresh(motion=True)
+        self._gesture_end.start()
+        self.viewportChanged.emit()
+        return True
+
     def wheelEvent(self, event):
         if self._error or not self._over_data(event.position()):
             event.ignore()
             return
-        delta = event.angleDelta().y() or event.pixelDelta().y()
-        if delta:
-            self._scale(1.5 ** max(-4, min(delta / 120, 4)), self._at(event.position()), wheel=True)
         event.accept()
+        phase = event.phase()
+        if phase in (Qt.ScrollPhase.ScrollEnd, Qt.ScrollPhase.ScrollMomentum):
+            # Do not keep changing scale after the fingers lift.
+            if self._gesture_end.isActive():
+                self._refresh()
+            return
+        pixels = event.pixelDelta()
+        if not pixels.isNull():
+            self._trackpad(event.position(), dx=pixels.x(), dy=pixels.y())
+        else:
+            delta = event.angleDelta().y()
+            if delta:
+                self._scale(1.5 ** max(-4, min(delta / 120, 4)), self._at(event.position()), wheel=True)
 
     def _cancel_title_click(self):
         self._title_press = None
         self._title_timer.stop()
 
     def hideEvent(self, event):
+        self._gesture_end.stop()
         self._transition = None
         self._recent_layers.clear()
         self._release_strip()
@@ -563,6 +602,20 @@ class Plot(_Graph):
             self.update(0, 0, self.width() if self._masks else round(25 * self._space), self.height())
 
     def event(self, event):
+        if event.type() == QEvent.Type.NativeGesture:
+            gesture = event.gestureType()
+            types = Qt.NativeGestureType
+            if gesture == types.BeginNativeGesture and self._trackpad(event.position()):
+                event.accept()
+                return True
+            if gesture == types.EndNativeGesture and self._gesture_end.isActive():
+                self._refresh()
+                event.accept()
+                return True
+            if gesture in (types.ZoomNativeGesture, types.SmartZoomNativeGesture):
+                if self._trackpad(event.position(), magnify=event.value(), smart=gesture == types.SmartZoomNativeGesture):
+                    event.accept()
+                    return True
         if (event.type() == QEvent.Type.ToolTip and not self.picking and not self._mask_drag
                 and (hit := self._mask_hit(event.pos()))):
             i, part = hit

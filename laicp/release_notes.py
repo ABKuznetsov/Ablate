@@ -5,6 +5,16 @@ from . import components, ui_preferences
 
 _KEY = "application/release-notes"
 _NOTES = {
+    "0.8.6": (
+        (
+            "На Mac сведите или разведите два пальца на трекпаде, чтобы изменить масштаб по оси X. Точка под указателем останется на месте.",
+            "Проведите двумя пальцами вверх или вниз, чтобы изменить масштаб, и влево или вправо, чтобы сдвинуть увеличенный график.",
+        ),
+        (
+            "On Mac, pinch or spread two fingers on the trackpad to zoom along the X axis around the pointer.",
+            "Scroll vertically with two fingers to zoom or horizontally to pan a zoomed plot.",
+        ),
+    ),
     "0.8.5": (
         (
             "Ablate использует совместимое окружение Sci и PySide6, если они уже установлены.",

@@ -12,7 +12,7 @@ from .project_io import project_input
 from .export import csv_bytes
 from .notation import isotope
 from .presentation import PALETTE
-from .tk_chart import ChartTools, crop, LEFT as _LEFT, TOP as _TOP
+from .tk_chart import ChartTools, LEFT as _LEFT, TOP as _TOP
 from .session import Session
 from .application import Application
 from .shell import Shell
@@ -51,9 +51,7 @@ class Desktop(ChartTools):
         self.canvas.bind("<Button-3>", self.mask_menu)
         self.canvas.bind("<B1-Motion>", self.move)
         self.canvas.bind("<ButtonRelease-1>", self.release)
-        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            self.canvas.bind(event, self.zoom)
-        self.canvas.bind("<Double-Button-1>", self.reset_zoom)
+        self.bind_zoom()
         self.refresh()
         self.unit.trace_add("write", self.unit_changed)
 
@@ -653,8 +651,8 @@ class Desktop(ChartTools):
         if w < 200 or h < 150:
             return
         try:
-            chart = crop(self.visible(), self.bounds)
-            plan = self.plan = chart.plan(w-_LEFT-24, h-_TOP-59)
+            chart = self.visible()
+            plan = self.plan = self.screen_plan(chart, w-_LEFT-24, h-_TOP-59)
         except ValueError as exc:
             msg = str(exc) if self.session.analysis.items else t("Откройте проект или импортируйте данные",
                                                "Open a project or import data")
@@ -721,9 +719,23 @@ class Desktop(ChartTools):
                 if pt is not None:
                     path.extend((x0+pt[0], y0+pt[1]))
                 elif path:
-                    self._path((key, run), path, color)
-                    run += 1
+                    if _clip_edges(path, x0, x0 + plan.width):
+                        self._path((key, run), path, color)
+                        run += 1
                     path.clear()
+
+
+def _clip_edges(path, left, right):
+    """A cropped curve includes at most one neighbour beyond each edge."""
+    if path[-2] < left or path[0] > right:
+        return False
+    if path[0] < left:
+        path[1] += (path[3]-path[1]) * ((left-path[0]) / (path[2]-path[0]))
+        path[0] = left
+    if path[-2] > right:
+        path[-1] += (path[-3]-path[-1]) * ((path[-2]-right) / (path[-2]-path[-4]))
+        path[-2] = right
+    return True
 
 
 def run(spec, paths, *, reset, lang):

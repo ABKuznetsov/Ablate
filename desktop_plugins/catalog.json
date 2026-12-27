@@ -52,6 +52,21 @@
       "sha256": "37bb9a0406da5f69caf535ee4d1613f915260878d5ea41522292a3bee4bace81"
     },
     {
+      "id": "shell-qt",
+      "version": "1.2.26",
+      "name": "Ablate · Qt",
+      "summary": "Полный интерфейс Qt с графиками, таблицами и центром плагинов. После обновления перезапустите Ablate.",
+      "host": "0.8.6",
+      "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Ablate/main/desktop_plugins/catalog.json",
+      "format": "qt",
+      "file": "plugin.zip",
+      "host_api": 1,
+      "plugin_api": 1,
+      "url": "https://raw.githubusercontent.com/ABKuznetsov/Ablate/main/desktop_plugins/qt/plugin.zip",
+      "size": 1302664,
+      "sha256": "68407ba165cab107be1f98cf0c1e99d2674a9e2661ce517e6228d13dd2e89308"
+    },
+    {
       "id": "workflow-guide",
       "version": "1.0.0",
       "name": "Гид по обработке",
@@ -67,20 +82,5 @@
       "size": 15228,
       "sha256": "8e610e13f57bf22d472dcf2064543d7060c805d12af257cef5521565681a427f"
     }
-  ],
-  "bundled_qt": {
-    "id": "shell-qt",
-    "version": "1.2.25",
-    "name": "Ablate · Qt",
-    "summary": "Полный интерфейс Qt с графиками, таблицами и центром плагинов. После обновления перезапустите Ablate.",
-    "host": "0.8.5",
-    "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Ablate/main/desktop_plugins/catalog.json",
-    "format": "qt",
-    "file": "plugin.zip",
-    "host_api": 1,
-    "plugin_api": 1,
-    "url": "https://raw.githubusercontent.com/ABKuznetsov/Ablate/main/desktop_plugins/qt/plugin.zip",
-    "size": 1300179,
-    "sha256": "cd94051394331874183e0f52de8abc1a22baa16500bf1f770528954dd242a221"
-  }
+  ]
 }

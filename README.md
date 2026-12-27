@@ -9,11 +9,13 @@
 
 ## Download
 
-**[Download Windows x64 Installer](https://github.com/ABKuznetsov/Ablate/releases/latest/download/Ablate_Setup_x64.exe)** · [Installer in this branch](installer/windows/Ablate_Setup_x64.exe)
+**[Download Ablate 0.8.5 for Windows x64](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.5/Ablate_Setup_x64.exe)** · [Installer in this branch](installer/windows/Ablate_Setup_x64.exe)
 
-**[Download macOS 14+ Installer for Apple Silicon (.pkg)](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.5/Ablate-0.8.5-macOS-arm64-core-0.2.1b8-qt1.2.25-interface.pkg)** · [SHA-256](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.5/Ablate-0.8.5-macOS-arm64-core-0.2.1b8-qt1.2.25-interface.pkg.sha256)
+**[Download Ablate 0.8.6 for macOS 14+ · Apple Silicon (.pkg)](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.6/Ablate-0.8.6-macOS-arm64.pkg)** · [SHA-256](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.6/Ablate-0.8.6-macOS-arm64.pkg.sha256)
 
-This macOS build includes Scientific Core 0.2.1b8 and the Ablate Qt desktop plugin 1.2.25. For the new interface and incremental calculations, use the full installer even if you already have 0.8.5. Save your project, quit Ablate, and install over the existing copy. Keep your Sci environment.
+In Qt and Tk on macOS, pinch to zoom along the X axis around the pointer. Scroll vertically with two fingers to zoom or horizontally to pan a zoomed plot.
+
+To upgrade from 0.8.5 or earlier, save your project, quit Ablate and run the full installer over the existing copy. Keep your Sci environment. This build includes Scientific Core 0.2.1b8 and the Ablate Qt desktop plugin 1.2.26.
 
 Qt offers the full analysis workspace. If Qt is unavailable or the download fails, you can work offline with the bundled Tk desktop.
 

@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import font, ttk
 
 from . import units
-from .navigation import axis, bound_x, zoom_x
+from .navigation import axis, bound_x, trackpad_view, zoom_x
 from .display.series import crop_chart as crop
 from .integration import _nearest
 from .notation import isotope
@@ -312,13 +312,60 @@ class ChartTools:
         self.bounds = None
         self.redraw()
 
+    def screen_plan(self, chart, width, height):
+        # Keep adjacent samples for drawing across the edge, but never snap
+        # the viewport to the sampling grid during a continuous gesture.
+        plan = crop(chart, self.bounds).plan(width, height)
+        if self.bounds and plan.xlim[0] <= self.bounds[0] < self.bounds[1] <= plan.xlim[1]:
+            return replace(plan, xlim=self.bounds)
+        return plan
+
     def range_x(self, start, span):
         lo, hi = self.chart.x[0], self.chart.x[-1]
         self.bounds = bound_x(start, span, (lo, hi))
         self.redraw()
 
+    def bind_zoom(self):
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.canvas.bind(event, self.zoom)
+        self.canvas.bind("<Double-Button-1>", self.reset_zoom)
+        if self.canvas.tk.call("tk", "windowingsystem") == "aqua":
+            from .tk_trackpad import attach
+            attach(self.canvas, self.trackpad)
+        try:
+            self.canvas.bind("<TouchpadScroll>", self._touchpad_scroll)
+        except tk.TclError:
+            pass  # Tk 8.6 only reports MouseWheel.
+
+    def _touchpad_scroll(self, event):
+        dx, dy = self.canvas.tk.call("tk::PreciseScrollDeltas", event.delta)
+        if self.trackpad(event.x, event.y, dx=int(dx), dy=int(dy)):
+            return "break"
+
+    def trackpad(self, x, y, **motion):
+        p = self.plan
+        if (not p or self.drag or self.chart is None or len(self.chart.x) < 2
+                or not LEFT <= x <= LEFT+p.width or not TOP <= y <= TOP+p.height):
+            return False
+        times = self.chart.x
+        extent = (times[0], times[-1])
+        bounds = self.bounds or extent
+        target = trackpad_view(bounds, extent, p.width, x-LEFT, **motion)
+        if target != bounds and bisect_right(times, target[1]) - bisect_left(times, target[0]) >= 2:
+            self.bounds = None if target == extent else target
+            self.redraw()
+        return True
+
     def zoom(self, event):
-        if not self.plan:
+        if not self.plan or self.drag:
+            return
+        wheel = getattr(event, "num", None) not in (4, 5)
+        if wheel and not event.delta:
+            return
+        if (wheel and self.canvas.tk.call("tk", "windowingsystem") == "aqua"
+                and abs(event.delta) < 120):
+            if self.trackpad(event.x, event.y, dy=event.delta):
+                return "break"
             return
         ratio = max(0, min(1, (event.x-LEFT)/self.plan.width))
         factor = .72 if getattr(event, "delta", 0) > 0 or getattr(event, "num", 0) == 4 else 1/.72
@@ -617,7 +664,7 @@ class ChartTools:
             y = TOP+row*step
             cells = {}
             for point in points:
-                if point:
+                if point and plan.xlim[0] <= point[0] <= plan.xlim[1]:
                     x = int(plan.x(point[0])//3)
                     cells[x] = max(cells.get(x, low), point[1])
             for x, value in cells.items():

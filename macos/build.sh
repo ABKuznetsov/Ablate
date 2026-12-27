@@ -16,6 +16,10 @@ for key in CFBundleVersion CFBundleShortVersionString; do
     plutil -replace "$key" -string "$version" "$bundle/Contents/Info.plist"
 done
 cp macos/{desktop_mac.py,python.tar.gz,qt-mac.txt} app.py app.json requirements.txt icon.ico LICENSE "$res/"
+bridge="$bundle/Contents/Frameworks/AblateTrackpad.dylib"
+xcrun clang -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -dynamiclib -framework AppKit \
+    -install_name @rpath/AblateTrackpad.dylib -o "$bridge" macos/trackpad.m
+codesign --force --sign - "$bridge"
 rsync -a --chmod=Fa+r,Da+rx --exclude scientific_core-0.2.1b5-py3-none-any.whl --exclude __pycache__ --exclude '*.pyc' --exclude .DS_Store laicp launcher desktop_plugins vendor "$res/"
 codesign --force --sign - "$bundle"
 codesign --verify --deep --strict "$bundle"
@@ -33,7 +37,7 @@ for mode in qt tk; do
     echo "$mode" > "$work/config/default-shell"
     pkgbuild --root "$work/config" --identifier "org.abkuznetsov.ablate.$mode" --version "$version" --install-location "/Library/Application Support/Ablate" "$work/$mode.pkg"
 done
-pkg="Ablate-$version-macOS-arm64-core-0.2.1b8-qt1.2.25-interface.pkg"
+pkg="Ablate-$version-macOS-arm64.pkg"
 productbuild --distribution macos/installer.xml --package-path "$work" "dist/$pkg"
 cd dist
 shasum -a 256 "$pkg" > "$pkg.sha256"

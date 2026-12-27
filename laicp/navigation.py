@@ -22,6 +22,29 @@ def zoom_x(limits, factor, fraction):
     return zoomed.start, zoomed.end
 
 
+def trackpad_view(limits, extent, width, x, *, dx=0., dy=0., magnify=0., smart=False):
+    """Translate precise scroll pixels or a relative pinch into a Core viewport."""
+    if width <= 0 or limits[0] >= limits[1] or not all(map(isfinite, (width, x, dx, dy, magnify))):
+        return limits
+    if smart:
+        if limits != extent:
+            return extent
+        factor = 2.
+    elif magnify:
+        factor = 1. + magnify
+        if factor <= 0:
+            return limits
+    elif abs(dx) > abs(dy):
+        view = axis(*limits, width).pan(-dx)
+        return bound_x(view.start, limits[1]-limits[0], extent)
+    elif dy:
+        # A quarter of a typical plot height should give a modest zoom.
+        factor = 2. ** (max(-120., min(120., dy)) / 240.)
+    else:
+        return limits
+    left, right = zoom_x(limits, factor, x / width)
+    return bound_x(left, right - left, extent)
+
 
 def bound_x(left, span, extent):
     """Keep the viewport width, snapping to exact acquisition endpoints."""
