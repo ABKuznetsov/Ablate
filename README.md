@@ -68,7 +68,7 @@ Replace `--demo` with a project or measurement files. Add `--save-project proces
 
 **Help → Check for updates** offers compatible Shell and Scientific Core packages separately. They reuse the installed Sci environment and the selected desktop. The Windows installers remain available for the base launcher.
 
-On 0.8.6 with Qt, first update **Ablate · Qt** in Plugin Center and restart. Then check for updates from Help. On 0.8.5 with Qt, open **Help → Check for updates → Manage versions**. Choose **Shell → From file…** and select the [official Shell wheel](https://github.com/ABKuznetsov/Ablate/releases/tag/components-v0.8.7).
+On Ablate 0.8.6 with Qt, update **Ablate · Qt** to **1.2.28** in Plugin Center and restart. Then use **Help → Check for updates** to install **Shell 0.8.8**. The [Windows update bundle](https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.8.8/Ablate_Shell_Update_0.8.8.zip) contains both components for offline installation. To install the [Shell wheel](https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.8.8/ablate_shell-0.8.8-py3-none-any.whl) directly, choose **Help → Check for updates → Manage versions → Shell → From file…**.
 
 ## Plugins
 

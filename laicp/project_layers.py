@@ -265,9 +265,9 @@ class ProjectLayers:
             with self._read(name, count * 8, db) as (stream, size):
                 if size != count * 8:
                     return None
-                result = MappedSeries(stream, count)
-            if self.source and self.source.indexed and name.startswith("layers/"):
-                result.extrema = _extrema(db, getattr(stream, "expected", None), count)
+                extrema = (_extrema(db, stream.expected, count) if self.source and self.source.indexed
+                           and isinstance(stream, _Blocks) and name.startswith("layers/") else None)
+                result = MappedSeries(stream, count, extrema)
             self._live[name] = result
             return result
         except _OPTIONAL:

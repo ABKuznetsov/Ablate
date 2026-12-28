@@ -11,7 +11,7 @@ from .dialogs import Dialog
 from laicp import folders
 from .controls import button, combo, frame, label, lay, number, row, shown
 from .panels import split
-from .plot import Plot
+from .plot import Plot, ZOOM_STEP
 from .processing_panel import configure_periods
 from laicp.shell import View, period_options
 from laicp.spectrum import folded_harmonics
@@ -72,8 +72,8 @@ class AnalysisDialog(Dialog):
             bar.addWidget(self.frequency_range)
         bar.addWidget(self.log)
         bar.addStretch()
-        bar.addWidget(button("", lambda: self.plot.zoom(0.67), "flat", "minus", "Уменьшить"))
-        bar.addWidget(button("", lambda: self.plot.zoom(1.5), "flat", "plus", "Увеличить"))
+        bar.addWidget(button("", lambda: self.plot.zoom(1 / ZOOM_STEP, smooth=True), "flat", "minus", "Уменьшить"))
+        bar.addWidget(button("", lambda: self.plot.zoom(ZOOM_STEP, smooth=True), "flat", "plus", "Увеличить"))
         bar.addWidget(button("", self.plot.reset_zoom, "flat", "fit", "Весь диапазон"))
         root.addWidget(toolbar)
         if self.profile:

@@ -1,8 +1,9 @@
 """A Qt CPU target for a toolkit-neutral line plan. No scientific imports."""
+from concurrent.futures import CancelledError
 from functools import lru_cache
 import mmap
 
-from PySide6.QtCore import QLineF, QPointF, Qt
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QImage, QPainterPath, QPen
 
 
@@ -37,7 +38,8 @@ def _segments(painter, curve, projected, color, weight, left, top):
     # Square ends overlap at joins without changing the configured width.
     pen.setCapStyle(Qt.PenCapStyle.SquareCap)
     painter.setPen(pen)
-    lines, dots = [], []
+    path, dots = QPainterPath(), []
+    count = 0
     previous = None
     for i, point in enumerate(projected):
         if point is None:
@@ -46,15 +48,18 @@ def _segments(painter, curve, projected, color, weight, left, top):
         x = left + point[0]
         y = top + point[1]
         if previous is not None:
-            lines.append(QLineF(px, py, x, y))
-            if len(lines) == 8192:
-                painter.drawLines(lines)
-                lines.clear()
+            # Separate subpaths keep the same square caps as drawLines.
+            path.moveTo(px, py)
+            path.lineTo(x, y)
+            count += 1
+            if count == 1024:
+                painter.drawPath(path)
+                path, count = QPainterPath(), 0
         elif i+1 == len(curve) or curve[i+1] is None:
             dots.append(QPointF(x, y))
         px, py, previous = x, y, point
-    if lines:
-        painter.drawLines(lines)
+    if count:
+        painter.drawPath(path)
     if dots:
         pen.setWidthF(weight + 2)
         painter.setPen(pen)
@@ -69,13 +74,18 @@ class PainterRenderer:
         self.weight, self.split = weight, split
 
     def render(self, plan, chart, *, lang="ru"):
+        self.draw_curves(plan, joined=chart.joined)
+
+    def draw_curves(self, plan, *, joined, cancelled=None):
         p = self.painter
         p.save()
         try:
             for key, curve in plan.curves.items():
+                if cancelled is not None and cancelled():
+                    raise CancelledError()
                 projected = plan.projected(key)
                 color = plan.colors.get(key, "#0072b2")
-                if self.split and chart.joined and len(curve) >= 1024:
+                if self.split and joined and len(curve) >= 1024:
                     _segments(p, curve, projected, color, self.weight, self.left, self.top)
                     continue
                 p.setPen(_pen(color, self.weight))

@@ -29,7 +29,7 @@ from laicp.core_loader import ROOT
 from laicp import CORE_VERSION, CORE_WARNING, calibration as cal
 from laicp import trend_metrics
 from .drift_plot import DriftPlot
-from .plot import Plot
+from .plot import Plot, ZOOM_STEP
 from .plot_workspace import PlotWorkspace, add_plot_menu
 from .processing_panel import ProcessingPanel, configure_periods
 from .regions import Regions
@@ -466,6 +466,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         return self.left
 
     def make_chart(self):
+        from laicp import ui_chart
         from laicp.ui_chart import caption, icon_name, ordered
         graph = frame()
         col = lay(graph, 9, 5, True)
@@ -513,7 +514,31 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         self.plot.measurementSelected.connect(self.select_segment)
         tools = {"all_backgrounds": self.all_backgrounds, "heatmap": self.heatmap,
                  "separate": self.separate, "log_y": self.log}
-        for key, action in (("zoom_out", lambda: self.plot.zoom(0.67, smooth=True)), ("zoom_in", lambda: self.plot.zoom(1.5, smooth=True)),
+        self.series_layers_button = None
+        self.series_layers = {}
+        if getattr(ui_chart, "SERIES_LAYERS", ()):
+            layers = self.series_layers_button = QPushButton(caption("series_layers"))
+            layers.setAutoDefault(False)
+            menu = QMenu(layers)
+            for key, title, _ in ui_chart.SERIES_LAYERS:
+                action = QAction(title, menu, checkable=True, checked=True)
+                action.toggled.connect(lambda checked, layer=key: self._toggle_series_layer(layer))
+                menu.addAction(action)
+                self.series_layers[key] = action
+            menu.addSeparator()
+            preload = QAction(ui_chart.SERIES_PRELOAD[0], menu, checkable=True)
+            preload.setObjectName("seriesPreload")
+            preload.toggled.connect(self.plot.set_series_preload)
+            menu.addAction(preload)
+            full_hd = QAction("Кривые Full HD при зуме", menu, checkable=True)
+            full_hd.setObjectName("seriesFullHd")
+            full_hd.toggled.connect(self.plot.set_series_preview_full_hd)
+            menu.addAction(full_hd)
+            layers.setMenu(menu)
+            layers.hide()
+            tools["series_layers"] = layers
+        for key, action in (("zoom_out", lambda: self.plot.zoom(1 / ZOOM_STEP, smooth=True)),
+                            ("zoom_in", lambda: self.plot.zoom(ZOOM_STEP, smooth=True)),
                             ("fit", self.plot.reset_zoom)):
             tools[key] = button("", action, "tiny", icon_name(key), caption(key))
         self.graph_tools = row(*ordered("tools", tools), spacing=2)
@@ -1692,11 +1717,18 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
             notes.append(self.blank_note.text() if self.blank else "")
         return title, "   ·   ".join(notes)
 
+    def _toggle_series_layer(self, changed):
+        self.plot.set_series_layers(key for key, action in self.series_layers.items() if not action.isChecked())
+        if changed == "baseline":
+            self.draw()
+
     def draw(self):
         if self.refreshing or not self.a.items:
             return
         k = self.tabs.currentIndex()
         gallery = self.plots.begin(k)
+        if self.series_layers_button is not None:
+            self.series_layers_button.setVisible(k == 0 and not gallery)
         self.nav.sync()
         self.sync_heat_action()
         if gallery:
@@ -1709,9 +1741,10 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         full = self.mode.currentData() in FULL_SIGNAL_STAGES
         average = self.signal_average.currentData() if full else 0
         periods = int(average[1:]) if isinstance(average, str) else 0
+        baseline = self.series_layers.get("baseline") if k == 0 else None
         view = View(self.index, self.channel, tuple(c for c in self.chart_keys if c not in self.hidden), mode,
                     self.axis.currentData() == "distance", self.log.isChecked(), self.separate.isChecked(),
-                    self.trends_action.isChecked(), full_record=full,
+                    self.trends_action.isChecked() and (baseline is None or baseline.isChecked()), full_record=full,
                     periods=periods if full else None, smooth=0 if periods else average,
                     timeline_mode=self.mode.currentData())
         try:
@@ -2570,6 +2603,7 @@ class Workbench(GroupActions, ReviewActions, Routine, QMainWindow):
         return True
 
     def changed_series(self, path=None, imported=False):
+        self.plot.clear_series_cache()
         if self._comparison:
             self._comparison.reject()
         self._comparison_state = None

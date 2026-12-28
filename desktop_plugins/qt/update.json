@@ -1,8 +1,8 @@
 {
   "id": "shell-qt",
-  "version": "1.2.27",
+  "version": "1.2.28",
   "name": "Ablate · Qt",
-  "summary": "Полный интерфейс Qt с графиками, таблицами и центром плагинов. После обновления перезапустите Ablate.",
+  "summary": "Нативная отрисовка кривых и ускорение зума и сдвига серии.",
   "host": "0.8.6",
   "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Ablate/main/desktop_plugins/catalog.json",
   "approval_history": {
@@ -24,6 +24,7 @@
     "1.2.23": "c9b96f5353f60ac41649207fd785092041faafea1d0df0f97978a58f91401312",
     "1.2.24": "17dd8bf46b92db73db2ba5d43c360b4f975062fd6b8955ae9319c43c5d6aaa2d",
     "1.2.25": "cd94051394331874183e0f52de8abc1a22baa16500bf1f770528954dd242a221",
-    "1.2.26": "68407ba165cab107be1f98cf0c1e99d2674a9e2661ce517e6228d13dd2e89308"
+    "1.2.26": "68407ba165cab107be1f98cf0c1e99d2674a9e2661ce517e6228d13dd2e89308",
+    "1.2.27": "354d04219559af7a26c902aae0089dd7b685f9d3e553a2b1a3a6ff61735bfc6f"
   }
 }

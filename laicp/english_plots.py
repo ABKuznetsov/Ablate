@@ -1,5 +1,11 @@
 """Plot layouts, linked views, references and gallery controls."""
+from .ui_chart import SERIES_LAYERS, SERIES_PRELOAD, caption
+
 EN = {
+    caption("series_layers"): caption("series_layers", "en"),
+    SERIES_PRELOAD[0]: SERIES_PRELOAD[1],
+    "Кривые Full HD при зуме": "Full HD curves while zooming",
+    **{ru: en for _, ru, en in SERIES_LAYERS},
     "Сравнить…": "Compare…",
     "Открыть сравнение графиков и образцов": "Compare plots and samples",
     "Вид сигнала": "Signal type",

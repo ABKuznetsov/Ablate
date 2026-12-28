@@ -3,19 +3,19 @@
   "manifest_version": 1,
   "layers_v2": {
     "shell": {
-      "version": "0.8.7",
+      "version": "0.8.8",
       "minimum_host": "0.8.5",
       "host_api": 1,
       "sdk_api": 1,
       "summary": [
-        "Оболочка Ablate обновляется отдельно от Scientific Core.",
-        "Установленные Python, Qt и выбранный интерфейс используются повторно.",
-        "После обновления сохраните проект и перезапустите Ablate."
+        "Ускорены зум и перетаскивание графика серии в Ablate · Qt 1.2.28.",
+        "При сдвиге по Y используется готовый слой кривых в нативном разрешении.",
+        "После обновления Shell и Qt перезапустите Ablate."
       ],
-      "name": "ablate_shell-0.8.7-py3-none-any.whl",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.8.7/ablate_shell-0.8.7-py3-none-any.whl",
-      "size_bytes": 930514,
-      "sha256": "9ef37e5424970c589e7c90881c1d1ce5beccdb10e54508b1440b3e04ecaa5508"
+      "name": "ablate_shell-0.8.8-py3-none-any.whl",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.8.8/ablate_shell-0.8.8-py3-none-any.whl",
+      "size_bytes": 934797,
+      "sha256": "4764772f44c488db2c5aab2416f4e3c42b5204c3ddc99085e165d3920885cc7f"
     }
   }
 }
