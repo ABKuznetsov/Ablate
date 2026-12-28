@@ -64,6 +64,12 @@ Use `--group-by kind`, `sample` or `time` to include groups in the JSON summary.
 
 Replace `--demo` with a project or measurement files. Add `--save-project processed.acf` to save a new project. A workflow can call registered actions and permitted scientific methods. Input paths, output paths and permission grants stay outside the workflow.
 
+## Component updates on Windows
+
+**Help → Check for updates** offers compatible Shell and Scientific Core packages separately. They reuse the installed Sci environment and the selected desktop. The Windows installers remain available for the base launcher.
+
+On 0.8.6 with Qt, first update **Ablate · Qt** in Plugin Center and restart. Then check for updates from Help. On 0.8.5 with Qt, open **Help → Check for updates → Manage versions**. Choose **Shell → From file…** and select the [official Shell wheel](https://github.com/ABKuznetsov/Ablate/releases/tag/components-v0.8.7).
+
 ## Plugins
 
 In **Plugin Center → Repositories**, add up to eight public GitHub repositories. The [Ablate catalog](desktop_plugins/catalog.json) is always available as a source. Open **Check for updates** to review versions, publishers and checksums. Daily checks only announce updates to installed plugins. Downloads and permission changes require your action.

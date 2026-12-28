@@ -1,10 +1,20 @@
-"""Changes shipped with the installer and shown once per user profile."""
+"""Changes shown once per application Shell version and user profile."""
 
 from . import components, ui_preferences
 
 
 _KEY = "application/release-notes"
 _NOTES = {
+    "0.8.7": (
+        (
+            "Scientific Core и оболочка Ablate обновляются по отдельности из меню «Справка».",
+            "При обновлении компонентов сохраняются окружение Sci и выбранный интерфейс Tk или Qt.",
+        ),
+        (
+            "Scientific Core and the Ablate Shell update separately from the Help menu.",
+            "Component updates reuse Sci and preserve the selected Tk or Qt interface.",
+        ),
+    ),
     "0.8.6": (
         (
             "На Mac сведите или разведите два пальца на трекпаде, чтобы изменить масштаб по оси X. Точка под указателем останется на месте.",
@@ -33,7 +43,7 @@ _NOTES = {
 
 
 def current(language, *, unseen=False):
-    version = components.APP["version"]
+    version = components.RUNNING.get("shell") or components.APP["version"]
     notes = _NOTES.get(version)
     if notes is None or unseen and ui_preferences.read(_KEY).get("version") == version:
         return None
@@ -43,4 +53,4 @@ def current(language, *, unseen=False):
 
 def remember():
     if components.INSTALLED:
-        ui_preferences.write(_KEY, {"version": components.APP["version"]})
+        ui_preferences.write(_KEY, {"version": components.RUNNING.get("shell") or components.APP["version"]})

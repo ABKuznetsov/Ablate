@@ -13,6 +13,22 @@ from .core_dialog import CoreDialog, _WORKER, restart_notice
 from laicp.language import tr
 
 
+def _shell_release():
+    if os.name != "nt":
+        return None
+    check = getattr(update_sources, "check_shell", None)
+    if check is not None:
+        return check()
+    # The Qt update can also introduce the new catalogue to an installed 0.8.6 Shell.
+    catalog = releases._manifest("ablate_shell.json")
+    entry = releases._layers(catalog).get("shell")
+    if not isinstance(entry, dict):
+        raise ValueError("Повреждён каталог оболочки Ablate.")
+    if update_sources.version_key(releases.app_version()) < update_sources.version_key(entry.get("minimum_host")):
+        return None
+    return releases.check_layer("shell", update_sources.shell_version(), _catalog=catalog)
+
+
 def _confirmed(parent, text):
     b = QMessageBox.StandardButton
     prompt = QMessageBox(parent)
@@ -186,9 +202,9 @@ class ComponentsDialog(LayerActions, CoreDialog):
         self.shell_reset = button("К комплектной", lambda: self.revert("shell", "reset"))
         col.addWidget(row(self.shell_undo, self.shell_reset, None))
         col.addStretch()
-        col.addWidget(label("Полный установщик Ablate · " + releases.app_version(), "heading"))
-        col.addWidget(label("Используйте для обновления программы запуска и окружения Sci. "
-                            "Для обновления одной оболочки выберите пакет Shell выше.", "sub", True))
+        col.addWidget(label("Установщик Ablate · " + releases.app_version(), "heading"))
+        col.addWidget(label("Установщик нужен для первой установки или обновления программы запуска.",
+                            "sub", True))
         self.app_check = button("Проверить выпуск для этой ОС", lambda: self.start_job(releases.check_app, self.offer))
         col.addWidget(row(self.app_check, None))
         self.tabs.addTab(shell, "Shell · Ablate")
@@ -222,5 +238,4 @@ class ComponentsDialog(LayerActions, CoreDialog):
         return pending
 
     def check_shell(self):
-        version = components.state("shell").selected.version if self.data["installed"] else releases.app_version()
-        self.start_job(lambda: releases.check_layer("shell", version), self.offer)
+        self.start_job(_shell_release, self.offer)

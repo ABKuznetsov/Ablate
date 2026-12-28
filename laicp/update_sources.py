@@ -41,6 +41,31 @@ def shell_version():
     return max(selected, components.RUNNING.get("shell") or selected, key=version_key)
 
 
+def check_shell(current=None, *, allow_installer=False):
+    """Offer a Shell wheel for a compatible Windows launcher."""
+    if sys.platform != "win32":
+        return None
+    try:
+        current = current or shell_version()
+    except (OSError, ValueError):
+        if allow_installer:
+            return component_updates.check_app()
+        raise
+
+    catalog = component_updates._manifest("ablate_shell.json")
+    release = component_updates.check_layer("shell", current, _catalog=catalog)
+    if release is None:
+        return None
+    minimum = component_updates._layers(catalog)["shell"].get("minimum_host")
+    if version_key(component_updates.app_version()) >= version_key(minimum):
+        return release
+    if allow_installer:
+        installer = component_updates.check_app()
+        if installer and version_key(installer.version) >= version_key(minimum):
+            return installer
+    return None
+
+
 @dataclass(frozen=True)
 class PluginUpdates:
     offers: tuple
@@ -82,14 +107,7 @@ def install(source, release):
 def lookup(source, active=None, *, current_shell=None):
     """Fetch one offer. The optional predicate allows cancellation before fetching notes."""
     notes = ""
-    if source == "app":
-        release = component_updates.check_app()
-        # app.json belongs to the host. A newer shell can be running or awaiting a restart.
-        if release is not None and components.INSTALLED:
-            current = current_shell or shell_version()
-            if version_key(release.version) < version_key(current):
-                release = None
-    elif source == "plugins":
+    if source == "plugins":
         from .plugin_catalogue import scan
         result = scan()
         installed = tuple(o for o in result.offers if o.current)
@@ -97,7 +115,10 @@ def lookup(source, active=None, *, current_shell=None):
             raise ValueError(result.errors[0])
         release = PluginUpdates(installed) if installed else None
     elif source == "shell":
-        release = component_updates.check_layer("shell", current_shell or shell_version())
+        release = check_shell(current_shell)
+    elif source == "app":
+        candidate = check_shell(current_shell, allow_installer=True)
+        release = candidate if candidate and candidate.component == "app" else None
     elif source == "core":
         version = core_manager.status()["selected"]
         previews = bool(re.search(r"(?:a|b|rc)[0-9]+$", version))
@@ -114,43 +135,52 @@ def lookup(source, active=None, *, current_shell=None):
 
 def start(sources, results, active=None, *, fetch=lookup, current=shell_version):
     """Check catalogues independently. A stalled request must not keep the app open."""
-    def check(source, version=None):
+    def check(source):
+        if active is not None and not active():
+            return
         try:
-            release, notes = fetch(source, active, current_shell=version)
+            release, notes = fetch(source, active)
         except Exception:
             results.put((source, None, "", False))
         else:
             results.put((source, release, notes, True))
 
-    def program():
-        try:
-            version = current()  # Verify local wheels only once for both catalogues.
-        except Exception:
-            # The full installer can repair an unreadable local Shell wheel.
-            version = None
+    program_sources = sources & {"app", "shell"}
+
+    def check_program():
         if active is not None and not active():
             return
-        if "app" in sources:
-            app_version = version or components.RUNNING.get("shell") or components.APP["version"]
-            Thread(target=check, args=("app", app_version), name="ablate-update-app", daemon=True).start()
-        if "shell" in sources:
-            if version is None:
+        allow_installer = "app" in program_sources
+        try:
+            version = current()
+        except (ValueError, OSError):
+            if "shell" in program_sources:
                 results.put(("shell", None, "", False))
-            else:
-                check("shell", version)
+            if allow_installer:
+                try:
+                    results.put(("app", component_updates.check_app(), "", True))
+                except (ValueError, OSError):
+                    results.put(("app", None, "", False))
+            return
+        try:
+            release = check_shell(version, allow_installer=allow_installer)
+        except Exception:
+            for source in program_sources:
+                results.put((source, None, "", False))
+        else:
+            for source in program_sources:
+                results.put((source, release if release and release.component == source else None, "", True))
 
-    if "core" in sources:
-        Thread(target=check, args=("core",), name="ablate-update-core", daemon=True).start()
-    if "plugins" in sources:
-        Thread(target=check, args=("plugins",), name="ablate-update-plugins", daemon=True).start()
-    if sources & {"app", "shell"}:
-        Thread(target=program, name="ablate-update-shell", daemon=True).start()
+    if program_sources:
+        Thread(target=check_program, name="ablate-update-shell", daemon=True).start()
+    for source in sources - program_sources:
+        Thread(target=check, args=(source,), name=f"ablate-update-{source}", daemon=True).start()
 
 
 def sources(os_name, platform):
-    keys = {"shell", "core", "plugins"}
-    if os_name == "nt" and platform == "win32" and callable(getattr(component_updates, "check_app", None)):
-        keys.add("app")
+    keys = {"core", "plugins"}
+    if os_name == "nt" and platform == "win32":
+        keys.update(("app", "shell"))
     return keys
 
 
@@ -173,14 +203,8 @@ def recent(value, now):
 
 
 def preferred(shell, app, recent):
-    if shell and app:
-        if version_key(app.version) >= version_key(shell.version):
-            shell = None
-        else:
-            app = None
-    if shell and recent.get("app") and version_key(shell.version) <= version_key(recent["app"]):
-        shell = None
-    if app and recent.get("shell") and version_key(app.version) < version_key(recent["shell"]):
+    # Older Qt builds also call this when collecting their background checks.
+    if shell or (app and recent.get("shell") and version_key(app.version) <= version_key(recent["shell"])):
         app = None
     return shell, app
 

@@ -24,7 +24,8 @@ DESCRIPTION = "Полный интерфейс Ablate на Qt для обраб�
 
 
 def host_version():
-    return components.RUNNING.get("shell") or components.APP["version"]
+    # A compatible Shell update keeps the desktop contract of its installed launcher.
+    return components.APP.get("qt_plugin_host", components.APP["version"])
 
 
 def compatible(asset):

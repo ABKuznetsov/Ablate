@@ -53,7 +53,7 @@
     },
     {
       "id": "shell-qt",
-      "version": "1.2.26",
+      "version": "1.2.27",
       "name": "Ablate · Qt",
       "summary": "Полный интерфейс Qt с графиками, таблицами и центром плагинов. После обновления перезапустите Ablate.",
       "host": "0.8.6",
@@ -63,8 +63,8 @@
       "host_api": 1,
       "plugin_api": 1,
       "url": "https://raw.githubusercontent.com/ABKuznetsov/Ablate/main/desktop_plugins/qt/plugin.zip",
-      "size": 1302664,
-      "sha256": "68407ba165cab107be1f98cf0c1e99d2674a9e2661ce517e6228d13dd2e89308"
+      "size": 1304679,
+      "sha256": "354d04219559af7a26c902aae0089dd7b685f9d3e553a2b1a3a6ff61735bfc6f"
     },
     {
       "id": "workflow-guide",
