@@ -9,13 +9,15 @@
 
 ## Download
 
-**[Download Ablate 0.8.5 for Windows x64](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.5/Ablate_Setup_x64.exe)** · [Installer in this branch](installer/windows/Ablate_Setup_x64.exe)
+**[Download Ablate 0.8.6 Full for Windows x64](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.6/Ablate_Setup_x64_Full.exe)**. Includes Python, Tk, Qt, PDF support and Scientific Core for offline setup.
+
+**[Download Ablate 0.8.6 Light for Windows x64](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.6/Ablate_Setup_x64.exe)** · [Installer in this branch](installer/windows/Ablate_Setup_x64.exe). Tk works offline. Qt may need a download if it is missing from Sci.
 
 **[Download Ablate 0.8.6 for macOS 14+ · Apple Silicon (.pkg)](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.6/Ablate-0.8.6-macOS-arm64.pkg)** · [SHA-256](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.6/Ablate-0.8.6-macOS-arm64.pkg.sha256)
 
 In Qt and Tk on macOS, pinch to zoom along the X axis around the pointer. Scroll vertically with two fingers to zoom or horizontally to pan a zoomed plot.
 
-To upgrade from 0.8.5 or earlier, save your project, quit Ablate and run the full installer over the existing copy. Keep your Sci environment. This build includes Scientific Core 0.2.1b8 and the Ablate Qt desktop plugin 1.2.26.
+To upgrade from 0.8.5 or earlier, save your project, quit Ablate and run the installer over the existing copy. Ablate reuses a compatible Sci environment. Both Windows builds include Scientific Core 0.2.1b8 and the Ablate Qt desktop plugin 1.2.26.
 
 Qt offers the full analysis workspace. If Qt is unavailable or the download fails, you can work offline with the bundled Tk desktop.
 
