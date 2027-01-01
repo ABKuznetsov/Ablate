@@ -6,9 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
-from tempfile import NamedTemporaryFile
+from tempfile import TemporaryDirectory
 
 from . import CORE_VERSION, components
 from .origin_data import table_sheet
@@ -28,8 +29,8 @@ HELP = {
                      "Detailed report with profiles and REE patterns normalised to CI chondrite after McDonough and Sun (1995). Select one channel per element."),
     "full": ("Результаты, полосы разброса, корреляции, калибровка и контроль качества. В блокноте можно записать наблюдения по образцам.",
              "Results, spread bands, correlations, calibration, quality control and a notebook for sample observations."),
-    "brief": ("Результаты по образцам, неопределённости и сравнение измерений на одной или нескольких страницах.",
-              "Sample results, uncertainties and comparison figures."),
+    "brief": ("Результаты по образцам, неопределённости, сравнение измерений и предупреждения о пределах методики.",
+              "Sample results, uncertainties, comparisons and warnings about method limits."),
     "profiles": ("К подробному отчёту добавятся профили концентраций по расстоянию и полосы ±SD по участкам. Для профилей нужна скорость сканирования.",
                  "Adds concentration profiles by distance and ±SD bands for scans with known speeds."),
 }
@@ -81,29 +82,74 @@ def open_saved(path):
         return False
 
 
-def save(path, data):
-    """An editor or a second exporter may have created the file while we were working."""
-    path = Path(path)
-    stream = NamedTemporaryFile(dir=path.parent, delete=False)
-    temp = Path(stream.name)
+class _Staged:
+    """Own a private sibling directory until the originating UI accepts the result."""
+    def __init__(self, path):
+        self.directory = TemporaryDirectory(prefix=".ablate-", dir=Path(path).absolute().parent)
+        self.path = Path(self.directory.name) / "report.pbf"
+
+    def close(self):
+        self.directory.cleanup()
+
+
+def stage(path, a, index, header, **options):
+    # The destination stays in the host. A JSON workflow cannot supply a path
+    # for the SQLite writer or overwrite a project through operation parameters.
+    result = _Staged(path)
     try:
-        with stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
+        prepare(a, index, header, _stage=result, **options)
+        return result
+    except BaseException:
+        result.close()
+        raise
+
+
+def discard_job(job):
+    """Release a report if its dialog closed while the export was running."""
+    if not job.cancelled() and job.exception() is None:
+        result = job.result()
+        if isinstance(result, _Staged):
+            result.close()
+
+
+def _copy_exclusive(source, path):
+    with source.open("rb") as reader:
+        target = path.open("xb")
+        created = None
         try:
-            os.link(temp, path)
+            with target:
+                created = os.fstat(target.fileno())
+                shutil.copyfileobj(reader, target, length=1024*1024)
+                target.flush()
+                os.fsync(target.fileno())
+        except BaseException:
+            # Remove only our incomplete output, never a competing editor's file.
+            try:
+                if created is not None and os.path.samestat(created, path.lstat()):
+                    path.unlink()
+            except FileNotFoundError:
+                pass
+            raise
+
+
+def save(path, data):
+    """Publish without replacing an earlier edition, including on external drives."""
+    path = Path(path)
+    staged = data if isinstance(data, _Staged) else _Staged(path)
+    try:
+        if staged is not data:
+            with staged.path.open("xb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+        try:
+            os.link(staged.path, path)
         except FileExistsError:
             raise
         except OSError:
-            # On drives without hard links, open exclusively. Never replace
-            # an editor's file even if it appeared during this export.
-            with path.open("xb") as target:
-                target.write(data)
-                target.flush()
-                os.fsync(target.fileno())
+            _copy_exclusive(staged.path, path)
     finally:
-        temp.unlink(missing_ok=True)
+        staged.close()
 
 
 def metadata(history, path, title, label):
@@ -139,9 +185,12 @@ def _overview(m, pages):
                          ("Единицы", m["unit"]), ("Аналитов", len(m["ranges"]))])
         else:
             rows.append(("Концентрации", "Нет расчётных значений для выбранных каналов. Проверьте калибровку и ВС."))
-        if m.get("below_lod") or m.get("below_reporting"):
-            rows.extend([("Ниже LOD", m["below_lod"]), ("Ниже порога выдачи", m["below_reporting"]),
-                         ("Пределы", "См. лист «Пределы». Численные оценки сохранены без замены на ноль.")])
+        alerts = [(label, m[key]) for key, label in (
+            ("below_lod", "Ниже LOD"), ("between_lod_loq", "От LOD до LOQ"),
+            ("below_loq", "Ниже LOQ"), ("below_reporting", "Ниже порога выдачи")) if m.get(key)]
+        if alerts:
+            rows.extend(alerts)
+            rows.append(("Пределы", "Проверьте лист «Пределы» перед выдачей результатов. Численные оценки сохранены."))
         if m["template"] in ("profiles","geochemistry"):
             rows.append(("Профилей по расстоянию", m["profiles"]))
         if "ree_channels" in m:
@@ -165,15 +214,17 @@ def _overview(m, pages):
                          "Пустая ячейка означает отсутствие оценки. Для медианы нескольких пар общая u не рассчитана."])
         else:
             text.append("Нет расчётных концентраций. Проверьте привязки эталонов и содержание ВС в Ablate.")
-        if "limits" in m["tables"]:
+        if alerts:
+            text.extend(["", "ПРОВЕРЬТЕ ПЕРЕД ВЫДАЧЕЙ РЕЗУЛЬТАТОВ",
+                         *(f"{label} — {count}" for label, count in alerts),
+                         "Измерения и установленные пороги приведены на листе «Пределы»."])
+        if "limits" in m["tables"] and m["template"] != "brief":
             text.extend(["", "КОНТРОЛЬ СЕРИИ",
                          "Условия выдачи результатов приведены на листе «Пределы». Численные оценки сохранены без цензурирования.",
                          "Порог 3 SD фона служит для диагностики. Лабораторные LOD и LOQ приведены только при наличии в методике.",
                          "Внутриинтервальный RSD характеризует разброс сигнала. Для оценки повторяемости см. лист «Повторности»."
                          if "replicates" in m["tables"] else "RSD характеризует разброс внутри интервала сигнала.",
                          "Сравнение с независимым контрольным материалом в этот отчёт не включено."])
-            if m["below_lod"] or m["below_reporting"]:
-                text.append(f'Ниже LOD — {m["below_lod"]}. Ниже порога выдачи — {m["below_reporting"]}.')
         if "pattern.mad" in m["tables"]:
             text.extend(["", "СРАВНЕНИЕ СОСТАВОВ",
                          "Точки и профили сгруппированы по типу измерения. Каждое измерение имеет одинаковый вес.",
@@ -201,13 +252,13 @@ def _overview(m, pages):
     return covers, notes
 
 
-def document(sheets, header):
+def document(sheets, header, *, stage=None):
     if header.get("schema") != SCHEMA:
         raise ValueError("Неизвестная версия схемы экспорта PlotBook.")
-    return write(sheets, header, _overview)
+    return write(sheets, header, _overview, stage=stage)
 
 
-def project(a, header, channels, unit, template, font=FONT):
+def project(a, header, channels, unit, template, font=FONT, *, stage=None):
     from . import plotbook_report
     from . import units
     if unit not in units.UNITS:
@@ -218,13 +269,13 @@ def project(a, header, channels, unit, template, font=FONT):
         raise ValueError("Неизвестный шрифт отчёта PlotBook.")
     settings = json.dumps(a.settings, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
     info = dict(header, template=template, font=font, scope="report", settings_sha256=sha256(settings.encode()).hexdigest())
-    return document(plotbook_report.sources(a, channels, unit, info), info)
+    return document(plotbook_report.sources(a, channels, unit, info), info, stage=stage)
 
 
-def prepare(a, index, header, *, template="full", channels=None, unit="ppm", font=FONT):
+def prepare(a, index, header, *, template="full", channels=None, unit="ppm", font=FONT, _stage=None):
     if channels is None:
         channels = list(dict.fromkeys(c for trace in a.raw["traces"] for c in trace["channels"]))
-    return a.batch("plotbook", index, None, 0, header=header, template=template, font=font,
+    return a.batch("plotbook", index, None, 0, _report_stage=_stage, header=header, template=template, font=font,
                    channels=list(channels), unit=unit)[0]
 
 
@@ -232,4 +283,4 @@ def task(a, history, path, index, options):
     """Capture the revision and its data before submitting work to the export queue."""
     options = dict(options)
     header = metadata(history, path, a.settings["name"], options.pop("label"))
-    return partial(prepare, a.fork(a.settings), index, header, **options)
+    return partial(stage, path, a.fork(a.settings), index, header, **options)

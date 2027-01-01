@@ -1,5 +1,5 @@
 """Report content from scientific results only, with no GUI or session dependencies."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from functools import lru_cache
 
 from . import calibration, limits, longerich, notation, reduction, review, units
@@ -11,7 +11,7 @@ from .series_results import sheet, summary_indices
 
 
 VERSION = "ablate.la-icp-ms/1"
-TEMPLATE_VERSION = "1.3"
+TEMPLATE_VERSION = "1.4"
 RESULTS = "01 · Результаты"
 METHOD = "02 · Методика"
 CONTROL = "03 · Контроль"
@@ -29,7 +29,7 @@ def channel_label(key):
 def table(key, name, rows, folder, book, note="", unit="ppm"):
     data = table_sheet(units.iter_converted(rows, unit), note or name)
     for col in data["columns"]:
-        if col["name"] in ("Канал", "ВС", "Требуемые аналиты", "Без расчёта"):
+        if col["name"] in ("Канал", "ВС", "Требуемые аналиты", "Выбранные аналиты", "Без расчёта"):
             col["values"] = [", ".join(map(channel_label, v.split(", "))) if v else v for v in col["values"]]
     return dict(data, key=key, name=name, folder=folder, book=book)
 
@@ -214,7 +214,11 @@ def sources(a, channels, unit, info):
     yield from _results(a, samples, colors, unit, info)
     yield _measurements(a)
     if samples:
-        yield table("coverage", "Полнота расчёта", review.coverage_table(a), RESULTS, "Образцы")
+        selected = colors if len(colors) < len(order) else None
+        coverage = review.coverage_table(a, channels=selected)
+        if selected is not None:
+            coverage[0][2:4] = ["Полнота по выбранным каналам", "Выбранные аналиты"]
+        yield table("coverage", "Полнота расчёта", coverage, RESULTS, "Образцы")
     if info["template"]!="brief":
         summary = sheet(a,"summary")
         rows = [summary["rows"][0], *(r for r in summary["rows"][1:] if r[2] in colors and r[3])]
@@ -232,13 +236,17 @@ def sources(a, channels, unit, info):
                              for c in calibration.selected_internals(a,i))
         if len(internals)>1:
             yield table("internal_values", "Внутренние стандарты", internals, METHOD, "Калибровка", unit=unit)
-        set_samples = set(samples)
-        header, *records = limits.table(a,unit)
-        rows = [header, *(r for r in records if r[2] in colors and r[0]-1 in set_samples)]
-        if len(rows)>1:
-            info["below_lod"] = sum(r[3]=="Ниже LOD" for r in rows[1:])
-            info["below_reporting"] = sum(r[4]=="Ниже порога" for r in rows[1:])
-            yield table("limits", "Пределы", rows, CONTROL, "Пределы методики")
+    brief = info["template"] == "brief"
+    rows = limits.table(a, unit, indices=set(samples), selected=colors, warnings_only=brief)
+    if len(rows)>1:
+        statuses = Counter(r[3] for r in rows[1:])
+        info.update(below_lod=statuses["Ниже LOD"], below_loq=statuses["Ниже LOQ"],
+                    between_lod_loq=statuses["От LOD до LOQ"],
+                    below_reporting=sum(r[4]=="Ниже порога" for r in rows[1:]))
+        if brief:
+            # Retain the actual estimate, laboratory thresholds and source, omit CPS.
+            rows = [[*r[:6], *r[7:10], r[-1]] for r in rows]
+        yield table("limits", "Пределы", rows, CONTROL, "Пределы методики")
     yield from _diagnostics(a, colors, info)
     if info["template"] in ("profiles","geochemistry"):
         yield from _profiles(a, samples, colors, unit, info)

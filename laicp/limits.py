@@ -92,14 +92,18 @@ def _status(a, i, channel, role, result, internal, rule):
     return status, reporting, value
 
 
-def table(a, unit="ppm"):
+def table(a, unit="ppm", *, indices=None, selected=None, warnings_only=False):
     """One row per measurement/channel pair. Never censor or replace numeric values."""
     limits = a.settings.get("limits", {})
     validate(limits)
-    order = channels(a, limits)
+    order = channels(a, limits) if selected is None else list(selected)
+    if warnings_only:
+        order = [c for c in order if c in limits]
+        if not order:
+            return units.headers_and_rows([HEADER], unit)
     rows = [HEADER]
     for i, item in enumerate(a.items):
-        if item.get("unmarked"):
+        if item.get("unmarked") or (indices is not None and i not in indices):
             continue
         role = "reference" if i in a.references else item.get("role", "sample")
         results = {} if role == "blank" else a.results(i)
@@ -109,14 +113,18 @@ def table(a, unit="ppm"):
             rule = limits.get(channel, {})
             result = results.get(channel, {})
             status, reporting, value = _status(a, i, channel, role, result, internal, rule)
-            raw = a.trace(i)["channels"].get(channel)
-            # Same screening statistic as detection_report, before any processing.
-            from .blanks import readings
-            screen = None if raw is None else 3 * stdev(readings(item, a.trace(i), channel)[1] if role == "blank" else raw[start:end+1])
+            screen = None
             if role != "blank" and result and result["bg"] is None:
-                screen = None
                 if role == "sample" and item.get("included", True) and channel not in internal:
                     status, reporting = "Без вычитания фона", ""
+            elif not warnings_only:
+                # Same screening statistic as detection_report, before any processing.
+                from .blanks import readings
+                raw = a.trace(i)["channels"].get(channel)
+                if raw is not None:
+                    screen = 3 * stdev(readings(item, a.trace(i), channel)[1] if role == "blank" else raw[start:end+1])
+            if warnings_only and status not in ("Ниже LOD", "Ниже LOQ", "От LOD до LOQ") and reporting != "Ниже порога":
+                continue
             rows.append([i + 1, item["name"], channel, status, reporting, value, result.get("net"),
                          *(rule.get(k) for k in FIELDS), screen, rule.get("source", "")])
     return units.headers_and_rows(rows, unit)

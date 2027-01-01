@@ -92,7 +92,7 @@ def qt():
     send(types.SmartZoomNativeGesture, 0)
     close(w._limits, extent)
     scroll(0, 0, 120, phases.NoScrollPhase)
-    assert isclose(w._limits[1]-w._limits[0], 100/1.5)
+    assert isclose(w._limits[1]-w._limits[0], 100/navigation.ZOOM_STEP)
     w.reset_zoom()
     segment = dict(name="A", index=1, start=0., end=100., offset=0, windows={})
     w.set_data(x, {"A": x}, {"A":"#333333"}, "Time", "Counts", segments=[segment])
@@ -121,7 +121,7 @@ def tk():
     w.canvas = tkinter.Canvas(root, width=940, height=360)
     w.canvas.pack()
     w.drag = w.bounds = None
-    w.chart = SimpleNamespace(x=x)
+    w.chart = SimpleNamespace(x=x, joined=False)
     w.plan = SimpleNamespace(width=800, height=250, xlim=extent)
     w.redraw = lambda: None
     w.bind_zoom()
@@ -154,7 +154,7 @@ def tk():
     path, = paths
     close(path[:2], (LEFT, TOP + plan.y(12.5)))
     close(path[-2:], (LEFT + 800, TOP + plan.y(62.5)))
-    w.chart = SimpleNamespace(x=x)
+    w.chart = SimpleNamespace(x=x, joined=False)
     if len(sys.argv) > 2:
         import ctypes as ct
         from laicp.tk_trackpad import attach

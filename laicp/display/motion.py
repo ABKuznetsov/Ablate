@@ -2,8 +2,9 @@
 import math
 import mmap
 from bisect import bisect_left, bisect_right
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from functools import partial
+from threading import Event
 
 from laicp.workload import Worker, run_batch, shared_host
 from laicp.display.pyramid import Pyramid
@@ -17,16 +18,24 @@ _disk_writer = ThreadPoolExecutor(1, thread_name_prefix="ablate-seal")
 
 class MappedSeries:
     """Read-only view of one native float64 display layer. NaN marks a gap."""
-    def __init__(self, source, count):
+    def __init__(self, source, count, extrema=None):
         size = count * 8
-        self._buffer = mmap.mmap(-1, size)
-        self.extrema = None
+        self._buffer = mmap.mmap(-1, size + sum(row.nbytes for _, row in extrema or ()))
+        levels = []
         with memoryview(self._buffer) as buffer:
-            if source.readinto(buffer) != size:
-                raise ValueError("Incomplete samples in layer")
+            with buffer[:size] as values:
+                if source.readinto(values) != size:
+                    raise ValueError("Incomplete samples in layer")
+            offset = size
+            for step, row in extrema or ():
+                stop = offset + row.nbytes
+                buffer[offset:stop] = row.cast("B")
+                levels.append((step, buffer[offset:stop].toreadonly().cast("I")))
+                offset = stop
         if source.read(1):
             raise ValueError("Unexpected samples in layer")
-        self._values = memoryview(self._buffer).toreadonly().cast("d")
+        self._values = memoryview(self._buffer)[:size].toreadonly().cast("d")
+        self.extrema = tuple(levels) or None
         if any(math.isinf(v) for v in self._values):
             raise ValueError("Invalid samples in layer")
 
@@ -52,6 +61,14 @@ class MappedSeries:
     def core_column(self):
         from scientific_core.data import NumericColumn
         return NumericColumn(len(self), lambda start, stop: self._buffer[start * 8:stop * 8])
+
+    @property
+    def mapped_bytes(self):
+        return len(self._buffer)
+
+    def warm_pages(self):
+        # A stepped slice touches one byte per memory page of the data and its index.
+        self._buffer[::mmap.PAGESIZE]
 
 
 class _MappedIndex:
@@ -185,6 +202,12 @@ class MotionPreview:
     def __init__(self, *, resource_group=None, shared=False):
         self._shared = shared
         self._job = None
+        self._preload = False
+        self._preload_attempted = False
+        self._preload_job = None
+        self._preload_worker = None
+        self._frame_worker = None
+        self._frame_job = None
         self._group = resource_group
         self._worker = self._index = self._source = self._request = None
         self.generation = object()
@@ -269,11 +292,85 @@ class MotionPreview:
                 or any(old[k] != tuple(row) for k, row in rows.items())):
             self.invalidate()
 
-    def window(self, limits, width, ratio=1.0):
+    def preview(self, limits, width, ratio=1.0):
+        return self.window(limits, width, ratio, preview=True)
+
+    def has_saved_index(self):
+        return isinstance(self._index, Pyramid)
+
+    def request_frame(self, limits, width, ratio, *, preview, render, rendered_bytes):
+        """Prepare one saved series window and render it through the caller's detached target."""
+        def finish(windows, cancelled):
+            return render(windows[0], cancelled)
+
+        return self.request_frames(((limits, width),), ratio, preview=preview, render=finish,
+                                   rendered_bytes=rendered_bytes)
+
+    def request_frames(self, windows, ratio, *, preview, render, rendered_bytes):
+        """One detached render can reuse a saved frame and prepare only its new margins."""
+        self.cancel_frame()
+        index = self._index
+        if not isinstance(index, Pyramid):
+            return None
+        if self._frame_worker is None:
+            self._frame_worker = Worker("interactive")
+        stop = Event()
+
+        def work():
+            prepared = [index.prepared(*limits, width, ratio, preview=preview,
+                                       full_when_sparse=not preview, cancelled=stop.is_set)
+                        for limits, width in windows]
+            if stop.is_set():
+                raise CancelledError()
+            return render(prepared, stop.is_set)
+
+        pixels = sum(math.ceil(width * ratio) for _, width in windows)
+        memory = rendered_bytes + 4 * pixels * len(index.rows) * 128
+        job = self._frame_worker.request(work, memory)
+        self._frame_job = stop, job
+        return job
+
+    def cancel_frame(self):
+        if self._frame_job is not None:
+            stop, job = self._frame_job
+            stop.set()
+            job.cancel()
+            self._frame_job = None
+
+    def set_preload(self, enabled):
+        if enabled != self._preload:
+            self._preload_attempted = False
+        self._preload = enabled
+        if not enabled and self._preload_job is not None:
+            self._preload_job.cancel()
+            self._preload_job = None
+
+    def _warm_series(self, width, ratio):
+        if not self._preload or not self._shared or self._preload_attempted:
+            return
+        self._preload_attempted = True
+        host = shared_host()
+        if host is None:
+            return
+        index = self._index
+        memory = sum(row.mapped_bytes for row in index.rows.values()) + 32 * len(index.times)
+        memory += index.geometry_limit
+        if memory > host.limits.memory_bytes // 8:
+            return
+        if self._preload_worker is None:
+            self._preload_worker = Worker("batch")
+        try:
+            self._preload_job = self._preload_worker.request(partial(index.warm_overview, width, ratio), memory)
+        except (MemoryError, RuntimeError):
+            self._preload_job = None
+
+    def window(self, limits, width, ratio=1.0, *, preview=False):
         if not self.poll():
             return None
         if isinstance(self._index, Pyramid):
-            return self._index.prepared(*limits, width, ratio)
+            if not preview:
+                self._warm_series(width, ratio)
+            return self._index.prepared(*limits, width, ratio, preview=preview)
         # Give Core the actual viewport for each channel. M4 keeps the first,
         # last, minimum and maximum observations in their original order.
         # Older SDKs without M4 fall back to the full input samples.
@@ -300,6 +397,11 @@ class MotionPreview:
         return partial(_prefetch, times, rows, start, stop, limits, width, ratio, self._log), count
 
     def invalidate(self):
+        self.cancel_frame()
+        self._preload_attempted = False
+        if self._preload_job is not None:
+            self._preload_job.cancel()
+            self._preload_job = None
         if self._job is not None:
             job, self._job = self._job, None
             if not job.cancel():
@@ -313,6 +415,8 @@ class MotionPreview:
 
     def close(self):
         self.invalidate()
+        self._preload_worker = None
+        self._frame_worker = None
         if self._worker is not None:
             if not isinstance(self._worker, Worker):
                 self._worker.close()

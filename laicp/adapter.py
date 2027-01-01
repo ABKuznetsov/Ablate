@@ -17,8 +17,8 @@ _SERIES = frozenset({"series_results", "series_signals", "series_sheet", "sugges
                      "comparison_standard", "background_comparison", "iolite", "plotbook"})
 
 
-def run(op, data, *, _graph=None, **params):
-    compute = public.calculate
+def run(op, data, *, _graph=None, _report_stage=None, **params):
+    compute = public.calculate if _report_stage is None else partial(public.calculate, report_stage=_report_stage)
     if _graph is not None and op in ("series_results", "series_sheet", "series_signals", "drift"):
         compute = _graph.calculate
         if not isinstance(data, bytes):
@@ -35,7 +35,8 @@ def run(op, data, *, _graph=None, **params):
         def compute(_, params):
             from .analysis import Analysis
             with columns.reader():
-                return public.calculate(b"", params, analysis=Analysis(columns.raw, params["settings"]))
+                return public.calculate(b"", params, analysis=Analysis(columns.raw, params["settings"]),
+                                        report_stage=_report_stage)
 
         data = bytes.fromhex(columns.digest)
     elif not isinstance(data, bytes):

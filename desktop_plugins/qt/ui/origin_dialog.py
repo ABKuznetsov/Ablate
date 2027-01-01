@@ -229,6 +229,8 @@ class OriginDialog(Dialog):
         try:
             data = task.result()
             if self.a is not self.owner.a or self.owner.result_label() != self.status:
+                if self.plotbook:
+                    data.close()
                 raise ValueError("Проект изменился. Повторите экспорт.")
             if self.plotbook:
                 from laicp.plotbook_export import save
@@ -255,6 +257,9 @@ class OriginDialog(Dialog):
     def reject(self):
         self.timer.stop()
         if self.job:
+            if self.plotbook:
+                from laicp.plotbook_export import discard_job
+                self.job.add_done_callback(discard_job)
             self.job.cancel()
         super().reject()
 

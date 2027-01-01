@@ -17,10 +17,11 @@ os.environ.update(ABLATE_SCI_ROOT=tmp.name, ABLATE_LOCAL_DATA_DIR=tmp.name, QT_Q
 from laicp import origin_export as origin
 from laicp.session import Session
 from laicp.file_io import export_stem
-from laicp.typography import FONT, FONT_FILES, REPORT_FONTS
+from laicp.typography import FONT, font_files, REPORT_FONTS
 from scientific_core.persistence import storage
 
 s = Session.demo()
+FONT_FILES = font_files()
 assert all(path.is_file() for path in FONT_FILES)
 assert FONT_FILES[0].with_name("LICENSE_DEJAVU").is_file()
 assert tuple(REPORT_FONTS)==("Carlito", "Liberation Serif") and FONT=="Carlito"

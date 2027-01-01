@@ -1,5 +1,6 @@
 """Share application and core checks between startup and the Help command."""
 import sys
+from time import monotonic, time
 
 from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtWidgets import QApplication
@@ -30,6 +31,7 @@ class _CheckTimer(QTimer):
         self.generation = _generation
         self.check = None
         self.notice = None
+        self.shell_migration = None
         self.timeout.connect(self.tick)
         QApplication.instance().aboutToQuit.connect(self.stop)
         self.start(_DELAY_MS)
@@ -39,11 +41,24 @@ class _CheckTimer(QTimer):
             self.check.manual()
         else:
             self.check = update_sources.Check()
+        self._start_shell_migration()
         self.notice = notice
         self.start(_POLL_MS)
 
+    def _start_shell_migration(self, read_stamp=None):
+        if self.shell_migration is not None or hasattr(update_sources, "check_shell"):
+            return
+        if sys.platform != "win32" or not components.INSTALLED:
+            return
+        stamp = update_sources.stamp("shell-catalogue", sys.platform)
+        if read_stamp and update_sources.recent(read_stamp(stamp), time()) is not None:
+            return
+        from .update_dialog import _shell_release
+        self.shell_migration = update_sources.background_check(_shell_release)
+
     def cancel(self):
         self.notice = None
+        self.shell_migration = None
         self.stop()
 
     def tick(self):
@@ -56,20 +71,37 @@ class _CheckTimer(QTimer):
                 return
             settings = QSettings("SCI", "Ablate")
             generation = self.generation
-            self.check = update_sources.Check(lambda k: settings.value(k, "", type=str),
-                                               lambda: generation == _generation)
-            if not self.check.sources:
+            def read_stamp(key):
+                return settings.value(key, "", type=str)
+            self.check = update_sources.Check(read_stamp, lambda: generation == _generation)
+            self._start_shell_migration(read_stamp)
+            if not self.check.sources and self.shell_migration is None:
                 self.stop()
                 return
             self.start(_POLL_MS)
             return
         if not self.check.ready():
             return
+        migration = self.shell_migration
+        if migration is not None and not migration.done() and monotonic() < self.check.deadline:
+            return
         self.stop()
+        self.shell_migration = None
         notice, self.notice = self.notice, None
         if notice is None and not enabled():
             return
         (shell, core, notes, app, plugins), failed, stamps = self.check.finish()
+        if migration is not None:
+            try:
+                release = migration.result(timeout=0)
+            except Exception:
+                failed.add("shell")
+            else:
+                failed.discard("shell")
+                key = update_sources.stamp("shell-catalogue", sys.platform)
+                stamps[key] = f"{int(time())}|{release.version if release else ''}"
+                if release is not None:
+                    shell, app = release, None
         if components.INSTALLED:
             settings = QSettings("SCI", "Ablate")
             for key, value in stamps.items():

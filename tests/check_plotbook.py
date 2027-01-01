@@ -54,7 +54,7 @@ sheets = {s["name"]: s for s in state["sheets"]}
 assert state["sheets"][0]["name"] == "Отчёт"
 assert info["scope"] == "report" and info["template"] == "full"
 assert info["font"]=="Carlito"
-assert info["report_schema"] == "ablate.la-icp-ms/1" and info["template_version"] == "1.3"
+assert info["report_schema"] == "ablate.la-icp-ms/1" and info["template_version"] == "1.4"
 assert {"pattern.spot", "pattern.profile"} <= info["tables"].keys()
 assert "ree.spot" not in info["tables"]
 assert any(g["kind"]=="correlation" for s in state["sheets"] for g in s["charts"])

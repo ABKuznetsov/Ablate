@@ -1,24 +1,27 @@
 """Interactive trace, profile and FFT display. Reduction affects the screen only."""
 
 import math
+from concurrent.futures import CancelledError, Future
+from dataclasses import dataclass, replace
 from functools import partial
 from time import monotonic, thread_time_ns
 
 from laicp.display.series import Chart, RenderPlan, curve as _curve, auto_y as _auto_y, prepare_curves
 from laicp.display.motion import MotionPreview
 from laicp.display.axis import number, positions, timeline_labels
-from laicp.workload import Worker
 from laicp.typography import FONT
 from .rendering.renderer import PainterRenderer, pan_image
+from .rendering.series_frame import CurveImage, FULL_HD, SeriesView, covers_curves, raster_ratio
 from .rendering.frame import FrameBridge, application_group
 from bisect import bisect_left, bisect_right
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSizeF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QApplication, QSizePolicy, QToolTip, QWidget
 
 from laicp.figure import _isotope, _linear, _tick
 from laicp.language import tr
+from laicp import navigation
 from laicp.navigation import axis, bound_x, bound_y, pan, trackpad_view, zoom_x
 
 
@@ -30,11 +33,25 @@ _PREVIOUS_LAYER_BYTES = 24 * 1024**2
 _PAN_WIDTH = 1.5
 _PAN_HEIGHT = 1.25
 _PAN_BYTES = 32 * 1024**2
+ZOOM_STEP = getattr(navigation, "ZOOM_STEP", 1.15)
+
+
+@dataclass(frozen=True, slots=True)
+class _SeriesFrameJob:
+    future: Future
+    size: QSizeF
+    dpr: float
+    view: SeriesView
+    kind: str
 
 
 def _pan_size(size):
     width, height, ratio = size
     return math.ceil(width * _PAN_WIDTH * ratio), math.ceil(height * _PAN_HEIGHT * ratio)
+
+
+def _between(current, target, frame):
+    return all(min(a, b) <= c <= max(a, b) for a, b, c in zip(current, target, frame))
 
 
 def _rasterize_pan(curves, limits, size, yrange, line_width, colors):
@@ -50,12 +67,6 @@ def _rasterize_pan(curves, limits, size, yrange, line_width, colors):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         PainterRenderer(painter, weight=1.55*line_width).render(plan, chart)
     return key, layer
-
-
-def _warm_pan(prepare, limits, size, yrange, line_width, colors):
-    data = prepare()
-    curves = {k: row[1] for k, row in data.items()}
-    return (*limits, size, data, *_rasterize_pan(curves, limits, size, yrange, line_width, colors))
 
 
 def _heat_colors():
@@ -195,12 +206,23 @@ class Plot(_Graph):
         if budget is not None:
             self.destroyed.connect(resource_group.close)
         self._strip = self._strip_reservation = None
-        self._pan_worker = Worker("batch")
-        self._pan_job = None
-        self._pan_timer = QTimer(self, singleShot=True, interval=200)
-        self._pan_timer.timeout.connect(self._warm_view)
         self._gesture_end = QTimer(self, singleShot=True, interval=110)
         self._gesture_end.timeout.connect(self._refresh)
+        self._wheel_settle = QTimer(self, singleShot=True, interval=120)
+        self._wheel_settle.timeout.connect(self._finish_wheel)
+        self._series_poll = QTimer(self, singleShot=True, interval=6)
+        self._series_poll.timeout.connect(self._finish_series_frame)
+        self._series_exact_timer = QTimer(self, singleShot=True, interval=12)
+        self._series_exact_timer.timeout.connect(self._submit_series_frame)
+        self._series_idle_timer = QTimer(self, singleShot=True, interval=28)
+        self._series_idle_timer.timeout.connect(self._prepare_series_ahead)
+        self._series_image = self._series_overview = None
+        self._series_target = self._series_target_y = self._series_job = None
+        self._series_pointer = self._series_wheel_image = self._series_pan_image = None
+        self._series_zoom = False
+        self._series_last_input = 0.
+        self._series_preview_limit = None
+        self._series_preview_antialias = True
         self._fast = False
         self._transition = None
         self._frames.beforeFrame.connect(self._advance_view)
@@ -216,6 +238,7 @@ class Plot(_Graph):
         self._core_frame = None
         self._curve_axis = None
         self._prepared = {}
+        self._hidden_series_layers = frozenset()
         self._layer = None
         self._recent_layers = []
         self._heatmap = False
@@ -248,6 +271,7 @@ class Plot(_Graph):
                  segments=None, active=None, separate=False, trends: dict | None = None,
                  heatmap=False, shared_scale=False, masks=None,
                  series_labels: dict[str, str] | None = None, fft_limit: float | None = None):
+        self._stop_series_frames(clear=True)
         self._cancel_title_click()
         self._y_title_rect = QRectF()
         self.cancel_pick(restore=False)
@@ -287,7 +311,7 @@ class Plot(_Graph):
             windows = None
         if segments and not self._separate:
             self._motion.retain_if_equal(x, series, log)
-        else:
+        elif not len(x):
             self._motion.invalidate()
         self._chart = Chart("", x, series, colors, series_labels or {}, xlabel, ylabel, log, bool(segments))
         if getattr(self, "_frozen_axis", None) is not x and getattr(self, "_frozen_axis", None) is not None:
@@ -356,18 +380,394 @@ class Plot(_Graph):
         self._image = None
         self._fast = bool(motion and self._segments and not self._separate)
         if not motion:
+            self._stop_series_frames()
             self._gesture_end.stop()
+            self._wheel_settle.stop()
             self._transition = None
             self._release_strip()
         self._frames.request("motion" if motion else "final")
+
+    def set_series_layers(self, hidden):
+        hidden = frozenset(hidden)
+        if hidden != self._hidden_series_layers:
+            self._hidden_series_layers = hidden
+            self._refresh()
+
+    def set_series_preload(self, enabled):
+        if hasattr(self._motion, "set_preload"):
+            self._motion.set_preload(enabled)
+            self._curve_axis = None
+            self._refresh()
+
+    def set_series_preview_full_hd(self, enabled):
+        self._series_preview_limit = FULL_HD if enabled else None
+        self._refresh()
+
+    def clear_series_cache(self):
+        self._stop_series_frames(clear=True)
+        self._motion.invalidate()
+        self._recent_layers.clear()
+
+    def _cancel_series_job(self):
+        if self._series_job is not None:
+            self._motion.cancel_frame()
+        self._series_poll.stop()
+        self._series_job = None
+
+    def _stop_series_frames(self, *, clear=False):
+        self._cancel_series_job()
+        self._series_exact_timer.stop()
+        self._series_idle_timer.stop()
+        self._series_target = self._series_target_y = None
+        self._series_wheel_image = self._series_pan_image = None
+        self._series_zoom = False
+        if clear:
+            self._series_image = self._series_overview = None
+
+    def _series_frame_on_path(self, view):
+        if self._series_target is None or not _between(self._limits, self._series_target, view.limits):
+            return False
+        if view.manual_y == self._series_target_y:
+            return True
+        return (self._pan is not None and view.manual_y is not None and self._series_target_y is not None
+                and _between(self._yrange, self._series_target_y, view.manual_y))
+
+    def _same_wheel_view(self, wanted, prepared):
+        # A tiny pointer movement between hover and the notch can displace the
+        # zoom anchor by less than one physical pixel.
+        pixels = max(1., self._area.width() * self.devicePixelRatioF())
+        tolerance = (wanted[1] - wanted[0]) / pixels
+        return all(abs(a - b) <= tolerance for a, b in zip(wanted, prepared))
+
+    def _can_render_series_frame(self):
+        return (self._series_image is not None and not self._separate and bool(self._segments)
+                and not self._reference and self._series_layer_visible("curves")
+                and self._motion.has_saved_index())
+
+    def _queue_series_frame(self, limits, manual_y=None, *, settle_pan=False, wheel=False):
+        if not self._can_render_series_frame():
+            return False
+        self._series_last_input = monotonic()
+        self._transition = self._hover = None
+        self._fast = False
+        self._wheel_settle.stop()
+        self._gesture_end.stop()
+        self._series_idle_timer.stop()
+        self._release_strip()
+        self._series_zoom = True
+        self._series_target, self._series_target_y = limits, manual_y
+        current = self._series_image
+        if (settle_pan or self._yview != manual_y
+                or (manual_y is None and self._fixed_y is None and not current.auto_y)):
+            current = None
+        for cached in (current, self._series_overview, self._series_wheel_image):
+            if (cached is not None and not cached.preview
+                    and (cached.limits == limits or (wheel and cached is self._series_wheel_image
+                         and self._same_wheel_view(limits, cached.limits)))
+                    and self._fixed_y in (None, cached.ylim)
+                    and (cached is current or manual_y is None)):
+                self._cancel_series_job()
+                self._series_exact_timer.stop()
+                self._series_target = self._series_target_y = None
+                self._publish_series_frame(cached, manual_y)
+                return True
+        if self._series_job is not None:
+            job = self._series_job
+            same = (job.view.limits, job.view.manual_y) == (limits, manual_y)
+            if wheel and job.kind == "wheel" and self._same_wheel_view(limits, job.view.limits):
+                self._series_target = job.view.limits
+                same = True
+            continues = job.view.limits != self._limits and self._series_frame_on_path(job.view)
+            if job.kind == "pan" or not (same or continues):
+                self._cancel_series_job()
+        if self._series_job is None and not self._series_exact_timer.isActive():
+            self._submit_series_frame()
+        if self._series_target is not None:
+            self._frames.request("overlay")
+        return True
+
+    def _submit_series_frame(self, *, native=False):
+        if self._series_target is None or self._series_job is not None:
+            return
+        if not self._request_series_image(self._series_target, self._series_target_y, native=native):
+            self._fallback_series_frame()
+
+    def _request_series_image(self, limits, manual_y=None, *, kind="view", native=False):
+        area = self._area
+        width, height = area.width(), area.height()
+        if width <= 0 or height <= 0:
+            return False
+        dpr = self.devicePixelRatioF()
+        ratio = raster_ratio(width, height, dpr, None if native or kind != "view" else self._series_preview_limit)
+        preview = ratio < dpr
+        fixed_y = self._fixed_y
+        seed = None
+        fits = ()
+        if kind == "pan":
+            x_extra = 0. if self._lock_x or limits == self._extent else _PAN_WIDTH - 1
+            y_extra = 0. if self._lock_y else _PAN_HEIGHT - 1
+            base_cost = 4 * width * height * dpr**2
+            max_extra = (1 + x_extra) * (1 + y_extra) - 1
+            if max_extra <= 0 or base_cost >= _PAN_BYTES:
+                return False
+            margin = min(1., (_PAN_BYTES / base_cost - 1) / max_extra)
+            x_pixels = math.floor(width * dpr * x_extra * margin / 2)
+            y_pixels = math.floor(height * dpr * y_extra * margin / 2)
+            if not (x_pixels or y_pixels):
+                return False
+            lo, hi = manual_y or self._yrange
+            a, b = limits
+            x_step, y_step = (b - a) / (width * dpr), (hi - lo) / (height * dpr)
+            x_pad, y_pad = x_step * x_pixels, y_step * y_pixels
+            limits, fixed_y = (a - x_pad, b + x_pad), (lo - y_pad, hi + y_pad)
+            width += 2 * x_pixels / dpr
+            height += 2 * y_pixels / dpr
+            band = self._series_pan_image
+            for candidate in (band, self._series_image):
+                if candidate is None or candidate.preview or not candidate.complete_y:
+                    continue
+                left, right = candidate.limits
+                bottom, top = candidate.ylim
+                if (left < limits[1] and right > limits[0]
+                        and math.isclose((right - left) / candidate.source.width(), x_step)
+                        and math.isclose((top - bottom) / candidate.source.height(), y_step)):
+                    seed = candidate
+                    if isinstance(seed.raster, QPixmap):
+                        seed = replace(seed, raster=seed.raster.toImage())
+                    if x_pixels:
+                        # Keep the existing M4 bins aligned with the copied pixels.
+                        start = left + round((limits[0] - left) / x_step) * x_step
+                        limits = start, start + width * dpr * x_step
+                    break
+            if seed is None and band is not None and math.isclose(band.source.width(), width * dpr):
+                left, right = band.limits
+                if left + x_pad / 2 <= a < b <= right - x_pad / 2:
+                    # The pixel bins are shared by all vertical positions of
+                    # this strip. Reuse its M4 points when it still covers X.
+                    limits = band.limits
+            manual_y = None
+        else:
+            fits = tuple(y for key in self._series for y in self._background_range(key, limits))
+        view = SeriesView(limits, width, height, ratio, dict(self._colors), 1.55 * self._line_width, self._log,
+                          limits == self._extent and bool(self._windows or self._markers),
+                          fixed_y, manual_y, fits, preview, not preview or self._series_preview_antialias)
+        px, py = view.pixel_size
+        if kind == "pan" and 4 * px * py > _PAN_BYTES:
+            return False
+        # Worker images are independent of the widget and its backing store.
+        try:
+            if kind != "pan":
+                job = self._motion.request_frame(limits, width, dpr, preview=False, render=view.render,
+                                                 rendered_bytes=4 * px * py)
+            else:
+                a, b = limits
+                gaps = ((a, b),) if seed is None else ((a, min(b, seed.limits[0])), (max(a, seed.limits[1]), b))
+                margins = tuple(((left, right), (right - left) * width / (b - a))
+                                for left, right in gaps if left < right)
+                job = self._motion.request_frames(margins, dpr, preview=False,
+                                                  render=partial(view.render_pan, seed, margins, _PAN_BYTES),
+                                                  rendered_bytes=_PAN_BYTES)
+        except (MemoryError, RuntimeError):
+            job = None
+        if job is None:
+            return False
+        self._series_job = _SeriesFrameJob(job, area.size(), dpr, view, kind)
+        self._series_poll.start()
+        return True
+
+    def _schedule_series_ahead(self):
+        delay = max(65, math.ceil(180 - 1000 * (monotonic() - self._series_last_input)))
+        self._series_idle_timer.start(delay)
+
+    def _prepare_series_ahead(self):
+        if (not self.isVisible() or not self._can_render_series_frame() or self._error
+                or self._series_target is not None
+                or self._series_image.limits != self._limits or self._series_image.preview
+                or self._pan or self.picking or self._moving or self._handle or self._mask_drag):
+            return
+        target = None
+        if self._series_pointer is not None and self._over_data(self._series_pointer) and self._can_scale():
+            target = self._scaled_limits(ZOOM_STEP, self._at(self._series_pointer), wheel=True)
+            if (target == self._limits or
+                    bisect_right(self._x, target[1]) - bisect_left(self._x, target[0]) < 2 or
+                    (self._series_wheel_image is not None
+                     and self._same_wheel_view(target, self._series_wheel_image.limits))):
+                target = None
+        if self._series_job is not None:
+            return
+        if target is not None and self._limits == self._extent and self._request_series_image(target, kind="wheel"):
+            return
+        if (self._yrange and not (self._lock_x and self._lock_y)
+                and not self._pan_crop(self._limits, self._yrange)
+                and self._request_series_image(self._limits, self._yrange, kind="pan")):
+            return
+        if target is not None:
+            self._request_series_image(target, kind="wheel")
+
+    def _pan_crop(self, limits, ylim):
+        if self._series_pan_image is not None:
+            area = self._area
+            return self._series_pan_image.pan(limits, ylim, area.width(), area.height(), self.devicePixelRatioF())
+        return None
+
+    def _show_series_pan(self, limits, y):
+        ylim = y or self._pan[2]
+        image = self._pan_crop(limits, ylim)
+        exact = image is not None
+        if image is None and self._series_pan_image is not None:
+            # The pointer may be past the edge of a strip that just arrived.
+            # Show the closest available viewport while the next strip builds.
+            band = self._series_pan_image
+            x = bound_x(limits[0], limits[1] - limits[0], band.limits)
+            vertical = ylim if band.complete_y else bound_x(ylim[0], ylim[1] - ylim[0], band.ylim)
+            if (_between(self._limits, limits, x) and _between(self._yrange, ylim, vertical)
+                    and (x, vertical) != (self._limits, self._yrange)):
+                image = self._pan_crop(x, vertical)
+        if image is None:
+            return False
+        if exact:
+            if self._series_job is not None and self._series_job.kind != "pan":
+                self._cancel_series_job()
+            self._series_exact_timer.stop()
+            self._series_target = self._series_target_y = None
+        self._publish_series_frame(image, y, panning=True)
+        return exact
+
+    def _pan_ahead(self, limits, ylim, dx, dy):
+        band = self._series_pan_image
+        if band is None:
+            return False
+
+        def lead(view, coverage, delta):
+            span = view[1] - view[0]
+            margin = max(0., (coverage[1] - coverage[0] - span) / 2)
+            if delta < 0 and view[0] - coverage[0] < margin / 2:
+                return -margin * .75
+            if delta > 0 and coverage[1] - view[1] < margin / 2:
+                return margin * .75
+            return 0.
+
+        horizontal = lead(limits, band.limits, dx)
+        vertical = 0. if band.complete_y else lead(ylim, band.ylim, dy)
+        x = bound_x(limits[0] + horizontal, limits[1] - limits[0], self._extent) if horizontal else limits
+        if x == limits and vertical == 0:
+            return False
+        return self._request_series_image(x, tuple(v + vertical for v in ylim), kind="pan")
+
+    def _queue_series_pan(self, limits, y):
+        self._series_last_input = monotonic()
+        self._series_idle_timer.stop()
+        ylim = y or self._pan[2]
+        dx, dy = limits[0] - self._limits[0], ylim[0] - self._yrange[0]
+        self._series_target, self._series_target_y = limits, y
+        if self._series_job is not None and self._series_job.kind == "wheel":
+            self._cancel_series_job()
+        if self._show_series_pan(limits, y):
+            if self._series_job is None:
+                self._pan_ahead(limits, ylim, dx, dy)
+            return
+        if self._series_job is None and not self._series_exact_timer.isActive():
+            if not self._request_series_image(limits, ylim, kind="pan"):
+                self._submit_series_frame()
+        if self._series_target is not None:
+            self._frames.request("overlay")
+
+    def _finish_series_frame(self):
+        job = self._series_job
+        if job is None:
+            return
+        if not job.future.done():
+            self._series_poll.start()
+            return
+        self._series_job = None
+        self._motion.cancel_frame()
+        try:
+            image = job.future.result()
+        except (CancelledError, MemoryError, RuntimeError, TypeError, ValueError):
+            image = None
+        if job.size != self._area.size() or job.dpr != self.devicePixelRatioF():
+            if self._series_target is not None:
+                self._series_exact_timer.start()
+            return
+        if job.kind == "pan":
+            prior = self._series_pan_image
+            if image is not None:
+                self._series_pan_image = image
+            if self._pan and self._series_target is not None:
+                limits, y = self._series_target, self._series_target_y
+                if not self._show_series_pan(limits, y):
+                    ylim = y or self._pan[2]
+                    missed = (image is not None and
+                              (limits[0] < image.limits[0] or limits[1] > image.limits[1]
+                               or (not image.complete_y and (ylim[0] < image.ylim[0] or ylim[1] > image.ylim[1]))))
+                    if not missed or not self._request_series_image(limits, ylim, kind="pan"):
+                        self._submit_series_frame()
+            elif self._pan and self._pan_crop(self._limits, self._yrange) is None:
+                self._series_pan_image = prior
+            elif image is not None and self._yrange is not None and self._pan_crop(self._limits, self._yrange):
+                self._schedule_series_ahead()
+            return
+        if job.kind == "wheel" and self._series_target is None:
+            if image is not None:
+                self._series_wheel_image = image
+                self._schedule_series_ahead()
+            return
+        if not self._series_frame_on_path(job.view):
+            if self._series_target is not None:
+                self._series_exact_timer.start()
+            return
+        if image is None:
+            self._fallback_series_frame()
+            return
+        if image.limits == self._series_target and job.view.manual_y == self._series_target_y and not image.preview:
+            self._series_target = self._series_target_y = None
+        self._publish_series_frame(image, job.view.manual_y)
+        if self._series_target is not None:
+            if image.preview and image.limits == self._series_target:
+                self._submit_series_frame(native=True)
+            else:
+                self._series_exact_timer.start()
+
+    def _publish_series_frame(self, image, manual_y=None, *, panning=False):
+        yview = image.ylim if manual_y is not None else None
+        changed = (image.limits, yview) != (self._limits, self._yview)
+        self._series_zoom = True
+        self._series_image = image
+        self._zoom = None if image.limits == self._extent else image.limits
+        self._yview = yview
+        self._yrange = image.ylim
+        if not panning and not image.preview and manual_y is None and image.limits == self._extent:
+            self._series_overview = image
+        self._image = None
+        self._frames.request("motion" if panning else "refine" if image.preview else "final")
+        if not panning and not image.preview and self._series_target is None:
+            self._schedule_series_ahead()
+        if changed:
+            self.viewportChanged.emit()
+
+    def _fallback_series_frame(self):
+        limits = self._series_target
+        if limits is not None:
+            self._zoom = None if limits == self._extent else limits
+            self._yview = self._series_target_y
+        self._refresh()
+        self.viewportChanged.emit()
+
+    def _series_layer_visible(self, layer):
+        return not self._segments or layer not in self._hidden_series_layers
 
     def _finish_motion(self):
         if self._transition is not None or self._fast:
             self._refresh()
 
+    def _finish_wheel(self):
+        self._advance_view()
+        self._refresh()
+
     def _navigate(self, target, y=None, *, drag=False):
         """Keep exactly one destination, even across a burst of wheel events."""
         self._gesture_end.stop()
+        self._wheel_settle.stop()
         self._hover = None
         if not self.isVisible() or self._fft_limit or self._separate or not self._segments:
             self._zoom = None if target == self._extent else target
@@ -376,6 +776,7 @@ class Plot(_Graph):
             self.viewportChanged.emit()
             return
         if drag:
+            self._stop_series_frames()
             # The frame pacer already coalesces pointer events. Sample the most
             # recent position on the next frame, without a second animation.
             self._transition = (0., 0., self._limits, target, None, y)
@@ -408,7 +809,7 @@ class Plot(_Graph):
         self._zoom = None if view == self._extent else view
         self._yview = y
         self._image = None
-        self._fast = self._transition is not None or self._pan is not None
+        self._fast = self._transition is not None or self._pan is not None or self._wheel_settle.isActive()
         if self._transition is not None:
             self._frames.request("motion")
         if not self._fast:
@@ -417,6 +818,7 @@ class Plot(_Graph):
 
     def set_graph_settings(self, options):
         super().set_graph_settings(options)
+        self._stop_series_frames(clear=True)
         self._finish_motion()
         self._release_strip()
         self._image = self._layer = None
@@ -452,7 +854,7 @@ class Plot(_Graph):
         self._left = round(87 * self._space)
         self._bottom = round(44 * self._space)
         lanes = round(len(self._series) * (22 if self._heatmap else 78) * self._space) if self._separate else 0
-        self.setMinimumWidth(max(230, len(self._segments) * self._label_pitch + self._left + 25))
+        self.setMinimumWidth(230)
         self.setMinimumHeight(self._top + self._bottom + max(125, lanes))
 
     @property
@@ -492,10 +894,12 @@ class Plot(_Graph):
 
     def reset_zoom(self):
         self._clear_mask_edit()
-        if not self._lock_x:
-            self._zoom = None
         self._hover = self._pan = self._yview = None
         self.unsetCursor()
+        if not self._lock_x:
+            if self._x and self._queue_series_frame(self._extent):
+                return
+            self._zoom = None
         self._refresh()
         self.viewportChanged.emit()
 
@@ -519,20 +923,30 @@ class Plot(_Graph):
         return not (self._lock_x or self._handle or self._moving or self._pan
                     or self._mask_drag or self._pick_start is not None)
 
+    def _scaled_limits(self, factor, center, *, wheel):
+        a, b = self._zoom or self._extent
+        fraction = (center-a)/(b-a)
+        if wheel:
+            if self._series_target is not None:
+                a, b = self._series_target
+            elif self._transition is not None:
+                a, b = self._transition[3]
+        left, right = zoom_x((a, b), factor, fraction)
+        return bound_x(left, right-left, self._extent)
+
     def _scale(self, factor, center, *, wheel=False):
         if not self._can_scale() or factor <= 0:
             return
-        a, b = self._zoom or self._extent
-        fraction = (center-a)/(b-a)
-        if wheel and self._transition is not None:
-            a, b = self._transition[3]
-        left, right = zoom_x((a, b), factor, fraction)
-        target = bound_x(left, right-left, self._extent)
+        target = self._scaled_limits(factor, center, wheel=wheel)
         if target != self._extent and bisect_right(self._x, target[1]) - bisect_left(self._x, target[0]) < 2:
             return
         self._clear_mask_edit()
+        if wheel and self._queue_series_frame(target, wheel=True):
+            return
         if wheel and target != self._limits:
             self._navigate(target)
+            if self._transition is not None:
+                self._wheel_settle.start()
         else:
             self._zoom = None if target == self._extent else target
             self._yview = None
@@ -543,15 +957,19 @@ class Plot(_Graph):
         if self._error or not self._over_data(pos) or not self._can_scale():
             return False
         area = self._area
-        target = trackpad_view(self._limits, self._extent, area.width(), pos.x()-area.left(), **motion)
-        if target == self._limits:
+        current = self._series_target or self._limits
+        target = trackpad_view(current, self._extent, area.width(), pos.x()-area.left(), **motion)
+        if target == current:
             return True
         if target != self._extent and bisect_right(self._x, target[1]) - bisect_left(self._x, target[0]) < 2:
             return True
+        self._clear_mask_edit()
+        if self._queue_series_frame(target):
+            return True
         # The trackpad already delivers intermediate positions. Keep the
         # cursor anchored and let the frame scheduler coalesce repaints.
+        self._wheel_settle.stop()
         self._transition = self._hover = None
-        self._clear_mask_edit()
         self._zoom = None if target == self._extent else target
         if not self._lock_y:
             self._yview = None
@@ -577,24 +995,32 @@ class Plot(_Graph):
         else:
             delta = event.angleDelta().y()
             if delta:
-                self._scale(1.5 ** max(-4, min(delta / 120, 4)), self._at(event.position()), wheel=True)
+                factor = navigation.wheel_factor(delta) if hasattr(navigation, "wheel_factor") else (
+                    ZOOM_STEP ** max(-4., min(4., delta / 120.)))
+                self._scale(factor, self._at(event.position()), wheel=True)
 
     def _cancel_title_click(self):
         self._title_press = None
         self._title_timer.stop()
 
     def hideEvent(self, event):
+        self._stop_series_frames(clear=True)
+        self._series_pointer = None
         self._gesture_end.stop()
+        self._wheel_settle.stop()
         self._transition = None
         self._recent_layers.clear()
         self._release_strip()
-        self._motion.close()
         if self._fast:
             self._fast = False
             self._image = None
         self._cancel_title_click()
         self._clear_mask_edit()
         super().hideEvent(event)
+
+    def resizeEvent(self, event):
+        self._stop_series_frames(clear=True)
+        super().resizeEvent(event)
 
     def focusOutEvent(self, event):
         self._clear_mask_edit()
@@ -738,6 +1164,8 @@ class Plot(_Graph):
         return error
 
     def _handles_visible(self):
+        if not (self.picking or self._series_layer_visible("regions")):
+            return False
         return bool(self._preview or self._peer_windows or self._windows) and (not self._selected or
                 self._px(self._selected["end"]) - self._px(self._selected["start"]) > 70)
 
@@ -1003,12 +1431,27 @@ class Plot(_Graph):
                     return
         elif ((self._over_data(pos) or handle or zone)
               and (self._yrange is not None or self._segments)):
+            self._series_last_input = monotonic()
+            self._series_idle_timer.stop()
+            if self._series_target is not None:
+                self._cancel_series_job()
+                self._series_exact_timer.stop()
+                self._series_target = self._series_target_y = None
+            elif self._series_job is not None and self._series_job.kind == "wheel":
+                self._cancel_series_job()
             self._pan = pos, self._limits, self._yrange, self._zoom, self._yview
             self._pan_button = event.button()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            if self._can_render_series_frame() and self._yrange is not None:
+                image = self._series_image
+                if (image.complete_y and not image.preview and image.limits == self._limits
+                        and self._pan_crop(self._limits, self._yrange) is None):
+                    self._series_pan_image = image
+                    if self._series_job is None and self._limits != self._extent:
+                        self._request_series_image(self._limits, self._yrange, kind="pan")
         self.update()
 
-    def _pan_to(self, pos):
+    def _pan_to(self, pos, *, finish=False):
         origin, horizontal, vertical, _, prior_y = self._pan
         delta = pos - origin
         area = self._area
@@ -1020,6 +1463,15 @@ class Plot(_Graph):
             y = None
         elif self._log and (y[0] < -250 or y[1] > 250):
             y = vertical
+        if vertical is not None and self._can_render_series_frame():
+            pending = ((self._series_target, self._series_target_y) if self._series_target is not None
+                       else (self._limits, self._yview))
+            if finish:
+                if self._series_target is not None or (x, y) != (horizontal, prior_y) or (x, y) != pending:
+                    self._queue_series_frame(x, y, settle_pan=True)
+            elif (x, y) != pending:
+                self._queue_series_pan(x, y)
+            return
         current = (self._transition[3], self._transition[5]) if self._transition else (self._limits, self._yview)
         if (x, y) != current:
             self._navigate(x, y, drag=True)
@@ -1068,6 +1520,9 @@ class Plot(_Graph):
                 self._mask_hot = mask
                 self.update()
             self._move_hover(None if grip or mask else pos)
+            if self._can_render_series_frame() and self._area.contains(pos) and pos != self._series_pointer:
+                self._series_pointer = pos
+                self._schedule_series_ahead()
             if mask:
                 self.setCursor(Qt.CursorShape.OpenHandCursor if mask[1] in ("cross", "move") else Qt.CursorShape.SizeHorCursor)
             elif grip:
@@ -1130,8 +1585,13 @@ class Plot(_Graph):
                 segment = self._segment(event.position())
             if self._pan and not segment:
                 # Qt may combine the final move and release between two frames.
-                self._pan_to(event.position())
+                self._pan_to(event.position(), finish=True)
                 self._advance_view()
+                self._series_pointer = event.position()
+            elif self._pan and self._series_target is not None:
+                self._cancel_series_job()
+                self._series_exact_timer.stop()
+                self._series_target = self._series_target_y = None
             self._handle = self._moving = self._pan = self._preview = None
             if segment or self._transition is None:
                 self._finish_motion()
@@ -1174,12 +1634,8 @@ class Plot(_Graph):
         else:
             super().keyPressEvent(event)
 
-    def enterEvent(self, event):
-        super().enterEvent(event)
-        if self._segments and not self._fast:
-            self._pan_timer.start()
-
     def leaveEvent(self, event):
+        self._series_pointer = None
         if not self._pan:
             self._release_strip()
         if self._mask_hot:
@@ -1293,7 +1749,7 @@ class Plot(_Graph):
         dpr = self.devicePixelRatioF()
         # Qt already double-buffers QWidget paints. During navigation draw
         # directly into that buffer and clear it before painting any curves.
-        live = self._fast and self._renderer is PainterRenderer
+        live = (self._fast or (self._pan is not None and self._series_zoom)) and self._renderer is PainterRenderer
         if not live and (self._image is None or self._image.size() != self.size() * dpr
                          or self._image.devicePixelRatio() != dpr):
             self._image = QPixmap(self.size() * dpr)
@@ -1301,8 +1757,6 @@ class Plot(_Graph):
             self._image.fill(Qt.GlobalColor.white)
             with QPainter(self._image) as p:
                 self._paint_base(p)
-            if self._segments and self.underMouse() and not self._fast:
-                self._pan_timer.start()
         with QPainter(self) as p:
             if live:
                 self._image = None
@@ -1323,6 +1777,12 @@ class Plot(_Graph):
                     _line(p, x, self._area.top(), x, self._area.bottom(), "#8143b6", True)
                 if self._hover is not None:
                     self._draw_tip(p)
+                if self._series_target is not None and self._series_target != self._limits:
+                    a, b = self._limits
+                    for t in self._series_target:
+                        if a < t < b:
+                            x = self._px(t)
+                            _line(p, x, self._area.top(), x, self._area.bottom(), "#895eac", True)
 
     def _paint_base(self, p):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -1334,11 +1794,11 @@ class Plot(_Graph):
             p.drawText(self.rect().adjusted(26, 8, -16, -8),
                        _CENTER | Qt.TextFlag.TextWordWrap, tr(self._message))
 
-    def _background_range(self, key):
+    def _background_range(self, key, limits=None):
         """Keep the extrapolation in frame when zooming into a high signal."""
         if self._preview is not None:
             return
-        left, right = self._limits
+        left, right = self._limits if limits is None else limits
         for fit in self._trends.get(key, {}).values():
             if not fit or not fit.get("extrapolated"):
                 continue
@@ -1352,38 +1812,7 @@ class Plot(_Graph):
                 u = (t-x0)/(x1-x0)
                 yield math.log10(_fit_value(y0, y1, u)) if self._log else y0+(y1-y0)*u
 
-    def _warm_view(self):
-        if (self._pan_job or self._strip or self._pan or self._transition or self._fast
-                or self._separate or not self._segments or not self._yrange or self._message
-                or self._renderer is not PainterRenderer or not self.isVisible() or not self.underMouse()):
-            return
-        a, b = self._limits
-        pad = (b - a) * (_PAN_WIDTH - 1) / 2
-        limits = a - pad, b + pad
-        size = self._area.width(), self._area.height(), self.devicePixelRatioF()
-        cost = math.prod(_pan_size(size)) * 4
-        if not 0 < cost <= _PAN_BYTES:
-            return
-        snapshot = self._motion.snapshot_job(limits, size[0] * _PAN_WIDTH, size[2])
-        if not snapshot:
-            return
-        prepare, count = snapshot
-        self._strip_reservation = self._frames.reserve_pixels(cost + 128 * count)
-        if self._strip_reservation is None:
-            return
-        work = partial(_warm_pan, prepare, limits, size, self._yrange, self._line_width, dict(self._colors))
-        try:
-            self._pan_job = self._pan_worker.request(work, 64 * count)
-        except (MemoryError, RuntimeError):
-            self._release_strip()
-
     def _release_strip(self):
-        self._pan_timer.stop()
-        if self._pan_job is not None:
-            job, self._pan_job = self._pan_job, None
-            if not job.cancel() and not job.done():
-                lease, self._strip_reservation = self._strip_reservation, None
-                job.add_done_callback(lambda _: lease.close())
         self._strip = None
         if self._strip_reservation is not None:
             self._strip_reservation.close()
@@ -1396,32 +1825,27 @@ class Plot(_Graph):
         ratio = self.devicePixelRatioF()
         if self._fast and (self._pan or self._strip) and self._renderer is PainterRenderer and self._motion.poll():
             height = self._area.height()
+            pan_ratio = raster_ratio(width*_PAN_WIDTH, height*_PAN_HEIGHT, ratio, self._series_preview_limit)
             span = b-a
-            if self._pan_job is not None:
-                job = self._pan_job
-                if job.done() and not job.cancelled() and job.exception() is None:
-                    self._pan_job = None
-                    self._strip = job.result()
-                else:
-                    # Never wait for speculative work during a gesture.
-                    self._release_strip()
             if self._strip:
                 start, end, size, data, _, _ = self._strip
-                if (start <= a and b <= end and size == (width, height, ratio)
+                if (start <= a and b <= end and size == (width, height, pan_ratio)
                         and math.isclose(end-start, _PAN_WIDTH*span, rel_tol=1e-10)):
                     return data
                 self._release_strip()
-            cost = math.prod(_pan_size((width, height, ratio))) * 4
+            cost = math.prod(_pan_size((width, height, pan_ratio))) * 4
             if cost <= _PAN_BYTES:
                 self._strip_reservation = self._frames.reserve_pixels(cost)
                 if self._strip_reservation is not None:
                     pad = span * (_PAN_WIDTH - 1) / 2
                     start, end = a-pad, b+pad
-                    data = self._motion.window((start, end), width*_PAN_WIDTH, ratio)
+                    data = self._motion.window((start, end), width*_PAN_WIDTH, pan_ratio)
                     if data is not None:
-                        self._strip = (start, end, (width, height, ratio), data, None, None)
+                        self._strip = (start, end, (width, height, pan_ratio), data, None, None)
                         return data
                     self._release_strip()
+        if self._fast and self._pan is None and hasattr(self._motion, "preview"):
+            return self._motion.preview((a, b), width, ratio)
         return self._motion.window((a, b), width, ratio)
 
     def _draw_strip(self, p, area, curves, lo, hi):
@@ -1472,7 +1896,7 @@ class Plot(_Graph):
             if preview is not None:
                 self._core_frame = None
                 self._prepared = preview
-                self._curve_axis = None if self._strip else axis
+                self._curve_axis = None if self._strip or self._fast else axis
                 return {k: preview[k][1] for k in self._series}
         frozen = type(self._x) is tuple and all(type(row) is tuple for row in self._series.values())
         if frozen:
@@ -1504,9 +1928,26 @@ class Plot(_Graph):
 
     def _draw_curves(self, p):
         area = self._area
-        # Zoom from samples at the current scale. Stretching the previous
-        # raster also stretches each stroke and blends adjacent peaks.
-        curves = self._prepare_curves(screen=(p.device() is self or isinstance(p.device(), QPixmap)))
+        if not self._series_layer_visible("curves"):
+            lo, hi = self._fixed_y or self._yview or self._yrange or (0., 1.)
+            self._yrange = lo, hi
+            yaxis = axis(lo, hi, area.height())
+
+            def py(y):
+                return area.bottom() - yaxis.x(y)
+
+            self._draw_segments(p)
+            self._draw_axes(p, lo, hi, py)
+            p.save()
+            p.setClipRect(area)
+            self._draw_fits(p, self._series, py, lo, hi)
+            p.restore()
+            return
+        screen = p.device() is self or isinstance(p.device(), QPixmap)
+        if screen and self._series_zoom and self._series_image.limits == self._limits:
+            self._draw_series_frame(p, area)
+            return
+        curves = self._prepare_curves(screen=screen)
         if self._strip and (p.device() is self or isinstance(p.device(), QPixmap)) and self._prepared is self._strip[3]:
             # Extra samples outside the screen must not set the visible Y range.
             a, b = self._limits
@@ -1554,22 +1995,48 @@ class Plot(_Graph):
         self._draw_axes(p, lo, hi, py)
         self._draw_paths(p, curves, area, py, lo, hi)
 
+    def _draw_series_frame(self, p, area):
+        image = self._series_image
+        lo, hi = self._yrange = image.ylim
+        yaxis = axis(lo, hi, area.height())
+
+        def py(y):
+            return area.bottom() - yaxis.x(y)
+
+        self._draw_segments(p)
+        self._draw_axes(p, lo, hi, py)
+        image.draw(p, area)
+        p.save()
+        p.setClipRect(area)
+        self._draw_fits(p, self._series, py, lo, hi)
+        p.restore()
+
     def _draw_segments(self, p):
-        if not self._segments:
+        self._labels = []
+        measurements = self._series_layer_visible("measurements")
+        regions = self._series_layer_visible("regions")
+        if not self._segments or not (measurements or regions):
             return
         r = self._area
         p.save()
-        self._labels = []
         pitch = self._label_pitch
-        labels = timeline_labels(self._segments, self._active, self._px, r.left(), r.right(), pitch)
+        labels = list(timeline_labels(self._segments, self._active, self._px, r.left(), r.right(), pitch))
+        selected_label = next((x for _, _, _, _, x, active, _ in labels if active), None)
+        previous_label = -math.inf
         for seg, left, right, center, x, active, ink in labels:
-            if active:
+            if active and regions:
                 p.fillRect(QRectF(left, r.top(), right-left, r.height()), QColor("#f3e8fc"))
-            p.fillRect(QRectF(left, r.top()-5, right-left, 3), QColor(ink))
-            if not active and seg.get("windows"):
+            if regions and not active and seg.get("windows"):
                 for key, pair in seg["windows"].items():
                     if key in _ZONES:
                         self._fill_zone(p, key, pair, seg["offset"], passive=True)
+            if not measurements:
+                continue
+            p.fillRect(QRectF(left, r.top()-5, right-left, 3), QColor(ink))
+            if not active and (x - previous_label < pitch or
+                               selected_label is not None and abs(x - selected_label) < pitch):
+                continue
+            previous_label = x
             if abs(center-x) > 1:
                 _line(p, center, r.top()-5, x, r.top()-12, ink, False)
             self._labels.append((QRectF(x-pitch/2, 0, pitch, r.top()), seg["index"]))
@@ -1710,7 +2177,19 @@ class Plot(_Graph):
                 cost = pixmap.width() * pixmap.height() * 4 + (0 if indexed else 128 * count)
                 retain = not self._fast and count >= 2000 and cost <= _PREVIOUS_LAYER_BYTES
                 self._layer = key, pixmap, cost if retain else 0
-            p.drawPixmap(0, 0, self._layer[1])
+            raster = self._layer[1]
+            p.drawPixmap(0, 0, raster)
+            if (indexed and self._renderer is PainterRenderer
+                    and getattr(self._motion, "has_saved_index", lambda: False)()):
+                ratio = raster.devicePixelRatio()
+                region = QRectF(area.x()*ratio, area.y()*ratio, area.width()*ratio, area.height()*ratio)
+                image = CurveImage(raster, region, self._limits, (lo, hi), False,
+                                   self._fixed_y is None and self._yview is None,
+                                   covers_curves(self._prepared, (lo, hi), area.height(), 1.55 * self._line_width))
+                self._series_image = image
+                if image.limits == self._extent and self._yview is None:
+                    self._series_overview = image
+                self._schedule_series_ahead()
         else:
             self._stroke_curves(p, curves, area, (lo, hi), screen)
         self._draw_fits(p, curves, py, lo, hi)
@@ -1719,7 +2198,7 @@ class Plot(_Graph):
     def _draw_fits(self, p, curves, py, lo, hi):
         if self._reference and self._reference["channel"] in curves:
             self._draw_reference(p, py)
-        if self._trends and self._preview is None:
+        if self._series_layer_visible("baseline") and self._trends and self._preview is None:
             for key in curves:
                 if self._trends.get(key):
                     self._draw_trends(p, key, py, lo, hi)
@@ -1964,6 +2443,8 @@ class Plot(_Graph):
         return x0, x1, left, right
 
     def _draw_zones(self, p):
+        if not (self.picking or self._series_layer_visible("regions")):
+            return
         r = self._area
         _font(p, 12, True)
         bands, tags = self._mask_geometry()

@@ -9,13 +9,15 @@
 
 ## Download
 
-**[Download Ablate 0.8.5 for Windows x64](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.5/Ablate_Setup_x64.exe)** · [Installer in this branch](installer/windows/Ablate_Setup_x64.exe)
+**[Download Ablate 0.8.6 Full for Windows x64](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.6/Ablate_Setup_x64_Full.exe)**. Includes Python, Tk, Qt, PDF support and Scientific Core for offline setup.
+
+**[Download Ablate 0.8.6 Light for Windows x64](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.6/Ablate_Setup_x64.exe)** · [Installer in this branch](installer/windows/Ablate_Setup_x64.exe). Tk works offline. Qt may need a download if it is missing from Sci.
 
 **[Download Ablate 0.8.6 for macOS 14+ · Apple Silicon (.pkg)](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.6/Ablate-0.8.6-macOS-arm64.pkg)** · [SHA-256](https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.6/Ablate-0.8.6-macOS-arm64.pkg.sha256)
 
 In Qt and Tk on macOS, pinch to zoom along the X axis around the pointer. Scroll vertically with two fingers to zoom or horizontally to pan a zoomed plot.
 
-To upgrade from 0.8.5 or earlier, save your project, quit Ablate and run the full installer over the existing copy. Keep your Sci environment. This build includes Scientific Core 0.2.1b8 and the Ablate Qt desktop plugin 1.2.26.
+To upgrade from 0.8.5 or earlier, save your project, quit Ablate and run the installer over the existing copy. Ablate reuses a compatible Sci environment. Both Windows builds include Scientific Core 0.2.1b8 and the Ablate Qt desktop plugin 1.2.26.
 
 Qt offers the full analysis workspace. If Qt is unavailable or the download fails, you can work offline with the bundled Tk desktop.
 
@@ -48,11 +50,13 @@ python -IB launcher/sci.py
 
 The launcher searches Sci for an existing compatible Python and, for the Qt desktop, PySide6 6.5–6.x. Tk works offline. QtPdf is only needed to read PDF certificates. The exact versions in `app.json` and `requirements.txt` describe the recovery downloads. Selecting Qt reuses a working installation first. If a download is needed, Ablate installs the pinned Qt packages into its own environment.
 
-## PlotBook reports in Ablate 0.8.10
+## PlotBook reports in Ablate 0.8.11
 
 Review signals, set intervals and export raw data in Ablate. In Qt or Tk, choose **Export → PlotBook report (.pbf)** to prepare an editable report on the processed series. Choose a brief summary, a detailed report, a report with calibrated distance profiles, or **Geochemistry · REE / CI** for chondrite-normalised patterns. The detailed report includes sample concentrations, uncertainty estimates, calibration pairs, limits and quality control when available.
 
 The report links plots to native worksheets and includes notebooks for sample and profile observations. Shaded bands show median absolute deviation, observed ranges or within-profile standard deviation as indicated on each plot.
+
+All templates flag estimates below configured detection, quantification and reporting limits. The brief report includes the affected measurements and thresholds. Choosing a subset of channels also limits the coverage table to those analytes. Desktop and CLI exports stage the database on the destination drive and keep earlier editions intact.
 
 Choose **Modern · Carlito** (default) or **Academic · Liberation Serif** in the report dialog. Ablate includes [Carlito](laicp/fonts/OFL-Carlito.txt) and [Liberation Serif](laicp/fonts/OFL-LiberationSerif.txt) under SIL OFL 1.1. PlotBook needs its own access to the fonts to render the selected style. See the [PlotBook integration notes](docs/plotbook-fonts.md).
 
@@ -73,6 +77,12 @@ python -IB launcher/sci.py --cli --demo --workflow docs/workflow.json
 Use `--group-by kind`, `sample` or `time` to include groups in the JSON summary. Each group's indices refer to the original measurement order, starting at 1.
 
 Replace `--demo` with a project or measurement files. Add `--save-project processed.acf` to save a new project. A workflow can call registered actions and permitted scientific methods. Input paths, output paths and permission grants stay outside the workflow.
+
+## Component updates on Windows
+
+**Help → Check for updates** offers compatible Shell and Scientific Core packages separately. They reuse the installed Sci environment and the selected desktop. The Windows installers remain available for the base launcher.
+
+On Ablate 0.8.6 with Qt, update **Ablate · Qt** to **1.2.28** in Plugin Center and restart. Then use **Help → Check for updates** to install **Shell 0.8.8**. The [Windows update bundle](https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.8.8/Ablate_Shell_Update_0.8.8.zip) contains both components for offline installation. To install the [Shell wheel](https://github.com/ABKuznetsov/Ablate/releases/download/components-v0.8.8/ablate_shell-0.8.8-py3-none-any.whl) directly, choose **Help → Check for updates → Manage versions → Shell → From file…**.
 
 ## Plugins
 

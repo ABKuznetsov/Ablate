@@ -289,7 +289,10 @@ def install_qt():
             if not (packages / "pip/__main__.py").is_file():
                 run(python, ["-m", "ensurepip", "--upgrade"], 9, "Для загрузки Qt нужен pip в Sci.")
             pip = ["-m", "pip", "--isolated", "--disable-pip-version-check", "--no-input"]
-            run(python, [*pip, "install", "--index-url", "https://pypi.org/simple", "--no-cache-dir",
+            wheelhouse = ROOT / "offline" / "wheels" / APP["version"]
+            source = (["--no-index", "--find-links", str(wheelhouse)] if wheelhouse.is_dir()
+                      else ["--index-url", "https://pypi.org/simple"])
+            run(python, [*pip, "install", *source, "--no-cache-dir",
                          "--no-user", "--only-binary=:all:", "--require-hashes",
                          "-r", str(ROOT / APP["requirements"])], 9, "Не удалось установить компоненты Qt.")
             run(python, [*pip, "check"], 10, "Проверьте зависимости Sci.")

@@ -8,10 +8,10 @@ import traceback
 def application():
     from PySide6.QtGui import QFont, QFontDatabase, QIcon
     from PySide6.QtWidgets import QApplication
-    from laicp.typography import FONT_FILES
+    from laicp.typography import font_files
     app = QApplication.instance() or QApplication(sys.argv)
     if not app.property("ablateFontsLoaded"):
-        for path in FONT_FILES:
+        for path in font_files():
             QFontDatabase.addApplicationFont(str(path))
         app.setProperty("ablateFontsLoaded", True)
     app.setApplicationName("Ablate")

@@ -116,6 +116,8 @@ class _Export(_Dialog):
         try:
             data = job.result()
             if self.a is not self.d.session.analysis:
+                if path.suffix.lower() == ".pbf":
+                    data.close()
                 raise ValueError(self.t("Проект изменился. Повторите экспорт.", "Project changed. Repeat export."))
             if path.suffix.lower() == ".pbf":
                 from .plotbook_export import save
@@ -337,6 +339,9 @@ def origin(desktop):
 
 class _PlotBook(_Export):
     def destroy(self):
+        if self.job:
+            from .plotbook_export import discard_job
+            self.job.add_done_callback(discard_job)
         self.open_after = None
         super().destroy()
 

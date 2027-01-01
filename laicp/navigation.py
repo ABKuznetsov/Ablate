@@ -6,6 +6,14 @@ from functools import lru_cache
 from scientific_core.ui_model import PlotViewport
 
 
+ZOOM_STEP = 1.15
+
+
+def wheel_factor(delta):
+    """Scale per wheel notch while keeping fractional wheel motion."""
+    return ZOOM_STEP ** max(-4., min(4., delta / 120.))
+
+
 @lru_cache(maxsize=64)
 def axis(start, end, size):
     """One Core coordinate axis in logical pixels, also used for inverted Y."""
@@ -39,7 +47,7 @@ def trackpad_view(limits, extent, width, x, *, dx=0., dy=0., magnify=0., smart=F
         return bound_x(view.start, limits[1]-limits[0], extent)
     elif dy:
         # A quarter of a typical plot height should give a modest zoom.
-        factor = 2. ** (max(-120., min(120., dy)) / 240.)
+        factor = 2. ** (max(-120., min(120., dy)) / 480.)
     else:
         return limits
     left, right = zoom_x(limits, factor, x / width)

@@ -53,18 +53,18 @@
     },
     {
       "id": "shell-qt",
-      "version": "1.2.32",
+      "version": "1.2.33",
       "name": "Ablate · Qt",
-      "summary": "Полный интерфейс Qt с графиками, таблицами и центром плагинов. После обновления перезапустите Ablate.",
-      "host": "0.8.10",
+      "summary": "Плавная навигация по серии, отчёты PlotBook, выбор шрифта и контроль пределов методики.",
+      "host": "0.8.11",
       "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Ablate/main/desktop_plugins/catalog.json",
       "format": "qt",
       "file": "plugin.zip",
       "host_api": 1,
       "plugin_api": 1,
       "url": "https://raw.githubusercontent.com/ABKuznetsov/Ablate/main/desktop_plugins/qt/plugin.zip",
-      "size": 1306842,
-      "sha256": "176519fbac8cc6ee0effc7ebade54770dc5295e98aa14bd840a7e144f5b49bfa"
+      "size": 1342325,
+      "sha256": "ec4802c48f8796dd960c810c5438b61d7abd55c499f4bcbd0c4891f9160e18c9"
     },
     {
       "id": "workflow-guide",

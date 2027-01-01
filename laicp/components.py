@@ -22,6 +22,14 @@ RUNNING = {}
 WARNINGS = {}
 MAX_BYTES = 8 * 1024**2
 
+# These are the only data files accepted in a Shell wheel. Older wheels
+# without fonts remain readable. Require every licence when assets are present.
+SHELL_FONTS = ("Carlito-Regular.ttf", "Carlito-Bold.ttf",
+               "LiberationSerif-Regular.ttf", "LiberationSerif-Bold.ttf",
+               "DejaVuSans.ttf", "DejaVuSans-Bold.ttf")
+SHELL_FONT_ASSETS = frozenset("laicp/fonts/" + name for name in
+                              (*SHELL_FONTS, "LICENSE_DEJAVU", "OFL-Carlito.txt", "OFL-LiberationSerif.txt"))
+
 
 def module_name(key):
     if key == "shell":
@@ -128,6 +136,9 @@ def _inspect(key, path, digest):
                     sum(e.file_size for e in members.values()) > 32 * 1024**2 or not required <= members.keys()):
                 raise ValueError("Неполный или слишком большой пакет.")
             if key == "shell":
+                fonts = members.keys() & SHELL_FONT_ASSETS
+                if fonts and fonts != SHELL_FONT_ASSETS:
+                    raise ValueError("Неполный комплект шрифтов или лицензий оболочки.")
                 # Older published shells still include their Qt UI. A split shell
                 # carries only the desktop loader and the shared application modules.
                 split = {"laicp/qt_plugin.py", "laicp/plugin_host/__init__.py", "laicp/plugin_host/controller.py",
@@ -137,6 +148,14 @@ def _inspect(key, path, digest):
                 if not (split <= members.keys() or legacy <= members.keys()):
                     raise ValueError("Не хватает модулей оболочки Ablate.")
             for entry in members:
+                if key == "shell" and entry in SHELL_FONT_ASSETS:
+                    if not 0 < members[entry].file_size <= 2 * 1024**2:
+                        raise ValueError("Недопустимый размер файла шрифтов оболочки.")
+                    if entry.endswith(".ttf"):
+                        with archive.open(entry) as stream:
+                            if stream.read(4) != b"\x00\x01\x00\x00":
+                                raise ValueError("Повреждён шрифт TrueType.")
+                    continue
                 if entry in (info + "METADATA", info + "WHEEL", info + "RECORD"):
                     continue
                 if key != "shell" and entry == name + ".json":

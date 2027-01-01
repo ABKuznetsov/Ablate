@@ -51,7 +51,7 @@ def measurement_result(a, i):
     return a.results(i)
 
 
-def calculate(payload: bytes, params: dict, *, analysis=None) -> bytes:
+def calculate(payload: bytes, params: dict, *, analysis=None, report_stage=None) -> bytes:
     """One explicit, stateless protocol. Use application-owned input and output formats."""
     op = params["op"]
     if op in ("standards_read", "standard_copy", "standard_match"):
@@ -134,7 +134,7 @@ def calculate(payload: bytes, params: dict, *, analysis=None) -> bytes:
     if op == "plotbook":
         from .plotbook_export import FONT, project
         return project(a, params["header"], params["channels"], params["unit"], params["template"],
-                       font=params.get("font", FONT))
+                       font=params.get("font", FONT), stage=report_stage)
     if op == "analytics":
         from .analytics import report
         return encode(report(a, i, params["mode"], params["options"]))

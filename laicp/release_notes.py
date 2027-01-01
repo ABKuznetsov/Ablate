@@ -1,10 +1,22 @@
-"""Changes shipped with the installer and shown once per user profile."""
+"""Changes shown once per application Shell version and user profile."""
 
 from . import components, ui_preferences
 
 
 _KEY = "application/release-notes"
 _NOTES = {
+    "0.8.11": (
+        (
+            "В Qt и Tk ускорены масштабирование и перемещение по длинным сериям. Можно выбирать видимые слои.",
+            "Все отчёты PlotBook предупреждают о значениях ниже пределов методики и порога выдачи. Полнота расчёта учитывает выбор каналов.",
+            "Отчёты записываются через временный файл. Доступны шрифты Carlito и Liberation Serif.",
+        ),
+        (
+            "Zooming and panning long series are faster in Qt and Tk. Series layer controls are available.",
+            "All PlotBook templates flag values below method and reporting limits. Coverage respects the channel selection.",
+            "Reports are staged on disk. Choose Carlito or Liberation Serif.",
+        ),
+    ),
     "0.8.10": (
         (
             "В новых графиках и отчётах по умолчанию используется Carlito. Для оформления статьи можно выбрать Liberation Serif.",
@@ -39,12 +51,12 @@ _NOTES = {
     ),
     "0.8.7": (
         (
-            "В меню «Экспорт» выберите «Проект PlotBook (.pbf)», чтобы сохранить серию с таблицами и редактируемыми графиками.",
-            "Для текущего графика выберите «Видимые ряды · PlotBook». Повторная выгрузка создаёт отдельную версию файла.",
+            "Scientific Core и оболочка Ablate обновляются по отдельности из меню «Справка».",
+            "При обновлении компонентов сохраняются окружение Sci и выбранный интерфейс Tk или Qt.",
         ),
         (
-            "Choose Export → PlotBook project (.pbf) to save the series with editable charts and worksheets.",
-            "Use Visible series · PlotBook for the current graph. Each export keeps previous editions intact.",
+            "Scientific Core and the Ablate Shell update separately from the Help menu.",
+            "Component updates reuse Sci and preserve the selected Tk or Qt interface.",
         ),
     ),
     "0.8.6": (
@@ -75,7 +87,7 @@ _NOTES = {
 
 
 def current(language, *, unseen=False):
-    version = components.APP["version"]
+    version = components.RUNNING.get("shell") or components.APP["version"]
     notes = _NOTES.get(version)
     if notes is None or unseen and ui_preferences.read(_KEY).get("version") == version:
         return None
@@ -85,4 +97,4 @@ def current(language, *, unseen=False):
 
 def remember():
     if components.INSTALLED:
-        ui_preferences.write(_KEY, {"version": components.APP["version"]})
+        ui_preferences.write(_KEY, {"version": components.RUNNING.get("shell") or components.APP["version"]})

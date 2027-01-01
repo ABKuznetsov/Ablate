@@ -34,6 +34,14 @@ CHART_TABS = (
     Tab("trend", "Тренд", "Trend", "profile"),
 )
 
+SERIES_LAYERS = (
+    ("curves", "Кривые каналов", "Channel curves"),
+    ("measurements", "Названия измерений", "Measurement labels"),
+    ("regions", "Интервалы и исключения", "Intervals and exclusions"),
+    ("baseline", "Линии фона", "Baseline fits"),
+)
+SERIES_PRELOAD = "Полный прогрев серии (эксперимент)", "Full Series Preload (experimental)"
+
 
 def _control(key, kind, ru, en, *, icon="", compact=None):
     item = {"id": key, "kind": kind, "label": {"ru": ru, "en": en}}
@@ -47,6 +55,7 @@ def _control(key, kind, ru, en, *, icon="", compact=None):
 _ROWS = {
     "tabs": [_control(tab.id, "tab", tab.ru, tab.en, icon=tab.icon) for tab in CHART_TABS],
     "tools": [
+        _control("series_layers", "menu", "Слои", "Layers"),
         _control("all_backgrounds", "check", "Все фоны", "All backgrounds", compact=("Фон", "Baseline")),
         _control("heatmap", "check", "Тепловая карта", "Heatmap", compact=("Теплокарта", "Heatmap")),
         _control("separate", "check", "По каналам", "By channel"),

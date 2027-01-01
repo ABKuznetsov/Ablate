@@ -231,28 +231,38 @@ def _worksheets(db, source, used, groups, tables, font):
                    charts=list(_charts(source, title, start, stop, gaps, groups, font)))
 
 
-def write(sources, header, overview):
-    """Emit a complete snapshot. PlotBook owns subsequent edits and undo history."""
+def write(sources, header, overview, *, stage=None):
+    """Desktop and CLI keep the database on disk. Preserve the bytes API for callers."""
+    if stage is not None:
+        return _write(stage.path, sources, header, overview)
     with TemporaryDirectory() as tmp:
         path = Path(tmp)/"project.pbf"
-        with closing(sqlite3.connect(path)) as db:
-            db.executescript(_SCHEMA)
-            used = set()
-            groups, tables = {}, {}
-            font = header.get("font", FONT)
-            worksheets = [s for item in sources for s in _worksheets(db, item, used, groups, tables, font)]
-            if not worksheets:
-                raise ValueError("Нет таблиц для PlotBook.")
-            digest = sha256()
-            for s in worksheets:
-                digest.update(_encode([s["name"], s["meta"], s["cells"]]))
-            pages = list(_pages(groups, header["project"], font))
-            manifest = dict(header, data_sha256=digest.hexdigest(), worksheets=len(worksheets),
-                            tables=tables, pages=len(pages), charts=sum(len(s["charts"]) for s in worksheets))
-            covers, notes = overview(manifest, pages)
-            worksheets[:0] = [s for cover in covers for s in _worksheets(db, cover, used, groups, tables, font)]
-            body = _encode(dict(sheets=worksheets, ablate=manifest, compositions=pages, notes=notes))
-            db.execute("INSERT INTO history VALUES (1,'new',?,?)", (sha256(body).hexdigest(), body))
-            db.execute("INSERT INTO refs SELECT 1,key FROM blocks")
-            db.commit()
+        _write(path, sources, header, overview)
         return path.read_bytes()
+
+
+def _write(path, sources, header, overview):
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(_SCHEMA)
+        used = set()
+        groups, tables = {}, {}
+        font = header.get("font", FONT)
+        worksheets = [s for item in sources for s in _worksheets(db, item, used, groups, tables, font)]
+        if not worksheets:
+            raise ValueError("Нет таблиц для PlotBook.")
+        digest = sha256()
+        for s in worksheets:
+            digest.update(_encode([s["name"], s["meta"], s["cells"]]))
+        pages = list(_pages(groups, header["project"], font))
+        manifest = dict(header, data_sha256=digest.hexdigest(), worksheets=len(worksheets),
+                        tables=tables, pages=len(pages), charts=sum(len(s["charts"]) for s in worksheets))
+        covers, notes = overview(manifest, pages)
+        worksheets[:0] = [s for cover in covers for s in _worksheets(db, cover, used, groups, tables, font)]
+        body = _encode(dict(sheets=worksheets, ablate=manifest, compositions=pages, notes=notes))
+        digest = sha256(body).hexdigest()
+        db.execute("INSERT INTO history VALUES (1,'new',?,?)", (digest, body))
+        db.execute("INSERT INTO refs SELECT 1,key FROM blocks")
+        db.commit()
+    # The history digest also covers the content-addressed blocks. Only this
+    # receipt crosses the in-memory Core boundary for file-backed exports.
+    return digest.encode("ascii")

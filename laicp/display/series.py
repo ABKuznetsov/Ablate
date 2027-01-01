@@ -51,8 +51,25 @@ class RenderPlan:
             for point in frame.paths[key]:
                 yield None if point is None else (left + point[0]*sx, top + point[1]*sy)
         else:
-            for point in self.curves[key]:
-                yield None if point is None else (self.x(point[0]), self.y(point[1]))
+            # Reuse the spans for every vertex. Keep the viewport's overflow
+            # handling for exceptional coordinates.
+            start, end = self.xlim
+            lo, hi = self.ylim
+            span_x, span_y = end - start, hi - lo
+            if math.isfinite(span_x) and math.isfinite(span_y):
+                width, height = self.width, self.height
+                for point in self.curves[key]:
+                    if point is None:
+                        yield None
+                        continue
+                    dx, dy = point[0] - start, point[1] - lo
+                    if math.isfinite(dx) and math.isfinite(dy):
+                        yield dx / span_x * width, height - dy / span_y * height
+                    else:
+                        yield self.x(point[0]), self.y(point[1])
+            else:
+                for point in self.curves[key]:
+                    yield None if point is None else (self.x(point[0]), self.y(point[1]))
 
     def x(self, value):
         return self.viewport.x(value)
@@ -80,12 +97,15 @@ class Chart:
         limits = self.x[0], self.x[-1]
         dense = self.joined and not full and len(self.x) > width
         frame, prepared = prepare_curves(self.x, self.series, width, height, self.log, full=not dense)
+        return self.plan_from_curves(width, height, limits, prepared, frame=frame)
+
+    def plan_from_curves(self, width, height, limits, prepared, *, frame=None, fast=False):
         curves = {key: row[1] for key, row in prepared.items()}
         ranges = [row[2] for row in prepared.values() if row[2]]
         if not ranges:
             raise ValueError("No visible values on this scale.")
         yrange = auto_y((min(r[0] for r in ranges), max(r[1] for r in ranges)), self.log)
-        return RenderPlan(width, height, curves, limits, yrange, self.colors, frame=frame)
+        return RenderPlan(width, height, curves, limits, yrange, self.colors, fast=fast, frame=frame)
 
 
 def prepare_curves(times, rows, width, height, log, *, full):

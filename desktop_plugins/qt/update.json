@@ -1,9 +1,9 @@
 {
   "id": "shell-qt",
-  "version": "1.2.32",
+  "version": "1.2.33",
   "name": "Ablate · Qt",
-  "summary": "Полный интерфейс Qt с графиками, таблицами и центром плагинов. После обновления перезапустите Ablate.",
-  "host": "0.8.10",
+  "summary": "Плавная навигация по серии, отчёты PlotBook, выбор шрифта и контроль пределов методики.",
+  "host": "0.8.11",
   "catalog": "https://raw.githubusercontent.com/ABKuznetsov/Ablate/main/desktop_plugins/catalog.json",
   "approval_history": {
     "1.2.8": "153473bd54574b7164321c18891c37c4eac6c56858a6c915444b7829efdd0812",
@@ -25,10 +25,11 @@
     "1.2.24": "17dd8bf46b92db73db2ba5d43c360b4f975062fd6b8955ae9319c43c5d6aaa2d",
     "1.2.25": "cd94051394331874183e0f52de8abc1a22baa16500bf1f770528954dd242a221",
     "1.2.26": "68407ba165cab107be1f98cf0c1e99d2674a9e2661ce517e6228d13dd2e89308",
-    "1.2.27": "84fce4a35283b5abe8b0666a2aa3bf7626b555b446fd6cc98adc8294ad85cb3f",
-    "1.2.28": "712205f5050d90bc711d31a4953e3bec3bad066f2b5047f1f5fa2486909ec2dc",
+    "1.2.27": "354d04219559af7a26c902aae0089dd7b685f9d3e553a2b1a3a6ff61735bfc6f",
+    "1.2.28": "185f6bf7a36d1615ca37172aaeb7e50d696035bb37e1270863cb2d7a06b348c3",
     "1.2.29": "d888ecf2ce4e3f8bf354f8e5d55e87e77c1a07baf9a0415726c150e11a9d5ac7",
     "1.2.30": "4286b09a42dd3a940930db97d8bd3112ba607312faffc224297b2272ef9a922f",
-    "1.2.31": "fb833a4e616c32ee00ffc87b3ae894f169adca64b02373e86d6051b9351c44fa"
+    "1.2.31": "fb833a4e616c32ee00ffc87b3ae894f169adca64b02373e86d6051b9351c44fa",
+    "1.2.32": "176519fbac8cc6ee0effc7ebade54770dc5295e98aa14bd840a7e144f5b49bfa"
   }
 }

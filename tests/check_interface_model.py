@@ -146,7 +146,9 @@ class Interface(unittest.TestCase):
             for name in sources:
                 if name != "plugins":
                     queue.put((name, None, "", name != "shell"))
-        with patch.object(update_sources, "start", fake), patch.object(update_sources, "time", return_value=100):
+        windows = update_sources.sources("nt", "win32")
+        with patch.object(update_sources, "sources", return_value=windows), \
+                patch.object(update_sources, "start", fake), patch.object(update_sources, "time", return_value=100):
             check = update_sources.Check(lambda k: "92|1.0" if k.endswith("/shell") else None)
             self.assertNotIn("shell", requests[0])
             self.assertFalse(check.ready())
@@ -159,6 +161,17 @@ class Interface(unittest.TestCase):
             self.assertEqual(failed, {"plugins", "shell"})
             self.assertTrue(any(k.endswith("/core") for k in stamps))
             self.assertFalse(any(k.endswith("/shell") for k in stamps))
+
+    def test_mac_installer_check(self):
+        from queue import Queue
+        self.assertEqual(update_sources.sources("posix", "darwin"), {"app", "core", "plugins"})
+        queue = Queue()
+        pkg = NS(component="app", version="0.8.12")
+        with patch.object(update_sources.sys, "platform", "darwin"), \
+                patch.object(update_sources.component_updates, "check_app", return_value=pkg), \
+                patch.object(update_sources, "check_shell", side_effect=AssertionError("Windows only")):
+            update_sources.start({"app"}, queue)
+            self.assertEqual(queue.get(timeout=5), ("app", pkg, "", True))
 
     def test_update_install(self):
         package = NS(component="app", sha256="d"*64)

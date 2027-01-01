@@ -7,13 +7,15 @@ import tkinter as tk
 from tkinter import font, ttk
 
 from . import units
-from .navigation import axis, bound_x, trackpad_view, zoom_x
-from .display.series import crop_chart as crop
+from .display.motion import MotionPreview
+from .display.series import RenderPlan, crop_chart as crop
+from .navigation import ZOOM_STEP, axis, bound_x, trackpad_view, wheel_factor, zoom_x
 from .integration import _nearest
 from .notation import isotope
 from .presentation import PALETTE, compose_chart
 from .shell import SIGNAL_STAGES, Shell, View, period_options
-from .ui_chart import caption, ordered, ordered_ids
+from .ui_chart import SERIES_LAYERS, SERIES_PRELOAD, caption, ordered, ordered_ids
+
 from .typography import FONT
 
 
@@ -91,6 +93,11 @@ class ChartTools:
         t = self.text
         self.bounds = self.cache_key = None
         self.data, self.handles = {}, []
+        self._series_motion = MotionPreview(shared=True)
+        self._series_source = None
+        self._series_session = self.session
+        self._series_yrange = (0., 1.)
+        self._zoom_idle = None
         self.heat = tk.BooleanVar(self.root)
         self.baseline = tk.BooleanVar(self.root)
         self.separate = tk.BooleanVar(self.root)
@@ -121,6 +128,19 @@ class ChartTools:
         compact = ttk.Menubutton(tabs, text=t("График", "Plot"))
         menu = self.chart_menu = tk.Menu(compact, tearoff=False)
         compact.configure(menu=menu)
+        layers = ttk.Menubutton(tabs, text=caption("series_layers", self.lang))
+        layer_menu = tk.Menu(layers, tearoff=False)
+        layers.configure(menu=layer_menu)
+        self.series_layers = {}
+        for key, ru, en in SERIES_LAYERS:
+            option = self.series_layers[key] = tk.BooleanVar(self.root, True)
+            layer_menu.add_checkbutton(label=t(ru, en), variable=option, command=self.redraw)
+        self.series_preload = tk.BooleanVar(self.root)
+        layer_menu.add_separator()
+        layer_menu.add_checkbutton(label=t(*SERIES_PRELOAD), variable=self.series_preload, command=self._toggle_series_preload)
+        menu.add_cascade(label=caption("series_layers", self.lang), menu=layer_menu)
+        layer_menu_index = menu.index("end")
+        menu.add_separator()
         checks, buttons = [], []
         def toggle(key):
             if key == "separate" and self.separate.get():
@@ -138,7 +158,8 @@ class ChartTools:
                 self.baseline_btn = widget
                 self.background_menu_index = menu.index("end")
         menu.add_separator()
-        zoom = {"fit": self.reset_zoom, "zoom_in": lambda: self.scale(.72), "zoom_out": lambda: self.scale(1/.72)}
+        zoom = {"fit": self.reset_zoom, "zoom_in": lambda: self.scale(1 / ZOOM_STEP),
+                "zoom_out": lambda: self.scale(ZOOM_STEP)}
         for key in ordered_ids("tools", zoom):
             label = caption(key, self.lang, compact=True)
             buttons.insert(0, ttk.Button(tabs, text=label, width=len(label)+1, command=zoom[key]))
@@ -147,19 +168,23 @@ class ChartTools:
         menu.add_command(label=t("Видимые ряды · OriginPro…", "Visible series · OriginPro…"),
                          command=self.context_help.intercept("export", self.graph_origin))
 
-        def resize(event):
-            space = event.width - sum(w.winfo_reqwidth()+2 for w in self.chart_tabs.values()) - self.gallery_button.winfo_reqwidth()-6
+        def resize(event=None):
+            series = self.mode.get() == "series" and not self.gallery.get()
+            menu.entryconfigure(layer_menu_index, state="normal" if series else "disabled")
+            available_checks = checks + [layers] if series else checks
+            space = tabs.winfo_width() - sum(w.winfo_reqwidth()+2 for w in self.chart_tabs.values()) - self.gallery_button.winfo_reqwidth()-6
             zoom = sum(w.winfo_reqwidth()+2 for w in buttons)
-            full = space >= zoom + sum(w.winfo_reqwidth()+8 for w in checks)
+            full = space >= zoom + sum(w.winfo_reqwidth()+8 for w in available_checks)
             visible = buttons if full or space >= zoom+compact.winfo_reqwidth()+6 else []
-            visible = visible + (checks if full else [compact])
-            for widget in buttons + checks + [compact]:
+            visible = visible + (available_checks if full else [compact])
+            for widget in buttons + checks + [layers, compact]:
                 if widget not in visible and widget.winfo_manager():
                     widget.pack_forget()
             for widget in visible:
                 if not widget.winfo_manager():
-                    widget.pack(side="right", padx=4 if widget in checks else 1)
+                    widget.pack(side="right", padx=4 if widget in available_checks else 1)
 
+        self._resize_plot_tools = resize
         tabs.bind("<Configure>", resize, add="+")
         self.stage = ttk.Combobox(row, state="readonly", width=25)
         self.average = ttk.Combobox(row, state="readonly", width=16)
@@ -271,6 +296,12 @@ class ChartTools:
         t, mode = self.text, self.mode.get()
         if mode != "series" or not item:
             self.gallery.set(False)
+        if self._series_session is not self.session or not item:
+            self._series_session = self.session
+            self._series_motion.invalidate()
+            self._series_source = None
+            self._series_yrange = (0., 1.)
+        self._resize_plot_tools()
         self.gallery_button.configure(text=t("Временная шкала", "Timeline") if self.gallery.get() else t("Галерея", "Gallery"),
                                       state="normal" if item else "disabled")
         if not self.gallery.get():
@@ -314,20 +345,48 @@ class ChartTools:
             channels = (focused if focused in channels else channels[0],)
         view = (self.index, channels, mode, self.stage_key, self.averages[self.average.current()], self.lang)
         unit = self.concentration_unit() if self.concentrations else "ppm"
-        key = (view, unit, self.baseline.get())
+        baseline = self.baseline.get() and self.series_layer_visible("baseline")
+        key = (view, unit, baseline)
         if key != self.cache_key:
-            self.chart, self.data = chart_data(self.session, *view, self.colors, unit, self.baseline.get())
+            self.chart, self.data = chart_data(self.session, *view, self.colors, unit, baseline)
             self.cache_key = key
         return replace(self.chart, log=self.log.get())
+
+    def series_layer_visible(self, layer):
+        return self.mode.get() != "series" or self.series_layers[layer].get()
+
+    def _toggle_series_preload(self):
+        self._series_motion.set_preload(self.series_preload.get())
+        self.redraw()
 
     def reset_zoom(self, *_):
         self.bounds = None
         self.redraw()
 
     def screen_plan(self, chart, width, height):
+        if chart.joined:
+            limits = self.bounds or (chart.x[0], chart.x[-1])
+            if not self.series_layer_visible("curves"):
+                return RenderPlan(width, height, {}, limits, self._series_yrange, chart.colors)
+            count = bisect_right(chart.x, limits[1]) - bisect_left(chart.x, limits[0])
+            if count > width:
+                current = self._series_source
+                if current is None or current[0] is not chart.x or current[1] is not chart.series or current[2] != chart.log:
+                    self._series_motion.retain_if_equal(chart.x, chart.series, chart.log)
+                    self._series_motion.prime(chart.x, chart.series, chart.log)
+                    self._series_source = chart.x, chart.series, chart.log
+                moving = self._zoom_idle is not None
+                window = self._series_motion.preview if moving else self._series_motion.window
+                prepared = window(limits, width)
+                if prepared is not None:
+                    plan = chart.plan_from_curves(width, height, limits, prepared, fast=moving)
+                    self._series_yrange = plan.ylim
+                    return plan
         # Keep adjacent samples for drawing across the edge, but never snap
         # the viewport to the sampling grid during a continuous gesture.
         plan = crop(chart, self.bounds).plan(width, height)
+        if chart.joined:
+            self._series_yrange = plan.ylim
         if self.bounds and plan.xlim[0] <= self.bounds[0] < self.bounds[1] <= plan.xlim[1]:
             return replace(plan, xlim=self.bounds)
         return plan
@@ -335,7 +394,16 @@ class ChartTools:
     def range_x(self, start, span):
         lo, hi = self.chart.x[0], self.chart.x[-1]
         self.bounds = bound_x(start, span, (lo, hi))
+        if self.chart.joined:
+            if self._zoom_idle is not None:
+                self.root.after_cancel(self._zoom_idle)
+            self._zoom_idle = self.root.after(110, self._finish_series_zoom)
         self.redraw()
+
+    def _finish_series_zoom(self):
+        self._zoom_idle = None
+        if self.mode.get() == "series":
+            self.redraw()
 
     def bind_zoom(self):
         for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
@@ -380,8 +448,12 @@ class ChartTools:
                 return "break"
             return
         ratio = max(0, min(1, (event.x-LEFT)/self.plan.width))
-        factor = .72 if getattr(event, "delta", 0) > 0 or getattr(event, "num", 0) == 4 else 1/.72
-        self.scale(factor, ratio)
+        if wheel:
+            delta = event.delta
+        else:
+            delta = 120 if event.num == 4 else -120
+        self.scale(1 / wheel_factor(delta), ratio)
+        return "break"
 
     def scale(self, factor, ratio=.5):
         if not self.plan or self.chart is None:
@@ -566,22 +638,26 @@ class ChartTools:
         self.series_labels = []
         segments = self.data.get("segments", ())
         px = lambda t: LEFT + plan.x(t)
-        labels = timeline_labels(segments, self.index, px, LEFT, LEFT+plan.width, 16)
+        names = self.series_layer_visible("measurements")
+        intervals = self.series_layer_visible("regions")
+        labels = timeline_labels(segments, self.index, px, LEFT, LEFT+plan.width, 16) if names or intervals else ()
         stamps = self.data.get("x", ())
         for s in segments:
             if "origin" in s:
                 self.region_offset = stamps[s["offset"]] - s["origin"]
         for s, left, right, center, label, active, ink in labels:
-            c.create_rectangle(left, TOP-5, right, TOP-2, fill=ink, outline="")
-            if active:
+            if active and intervals:
                 c.create_rectangle(left, TOP, right, TOP+plan.height, fill="#f3e8fc", outline="")
-            elif s.get("windows"):
+            elif intervals and s.get("windows"):
                 for key, color in (("bg", "#eef0f6"), ("signal", "#e2f1ef")):
                     if s["windows"].get(key):
                         x1, x2 = [px(stamps[s["offset"]+j]) for j in s["windows"][key]]
                         if x2 > left and x1 < right:
                             c.create_rectangle(max(left, x1), TOP, min(right, x2), TOP+plan.height,
                                                fill=color, outline="", tags="passive")
+            if not names:
+                continue
+            c.create_rectangle(left, TOP-5, right, TOP-2, fill=ink, outline="")
             if abs(center-label) > 1:
                 c.create_line(center, TOP-5, label, TOP-11, fill=ink)
             if not self.series_labels or label-self.series_labels[-1][0] >= 12:
@@ -589,8 +665,10 @@ class ChartTools:
                 name = s["name"]
                 c.create_text(label, TOP-10, angle=90, anchor="w", text=name if len(name)<=6 else name[:5]+"…",
                               fill=ink, font=(FONT, 8))
-        if not self.heat.get() and not self.separate.get():
+        if self.series_layer_visible("baseline") and not self.heat.get() and not self.separate.get():
             self.draw_background(plan)
+        if not intervals:
+            return
         if not self.manual and not (self.mode.get() in ("signal", "series") and self.data.get("windows")):
             return
         if self.mode.get() == "series" and not any("origin" in s for s in self.data["segments"]):

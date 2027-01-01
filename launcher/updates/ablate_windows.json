@@ -1,27 +1,25 @@
 {
   "app_id": "ablate",
   "manifest_version": 1,
-  "published_at": "2026-12-22T06:59:46Z",
-  "version": "0.8.5",
+  "published_at": "2026-12-28T00:20:05Z",
+  "version": "0.8.6",
   "channel": "stable",
   "platform_versions": {
-    "windows": "0.8.5"
+    "windows": "0.8.6"
   },
   "summary": [
-    "Сохраните проект и запустите полный установщик Ablate 0.8.5.",
-    "Ablate использует совместимые Python и PySide6 из уже установленного окружения Sci.",
-    "При первом запуске обновлённой версии открывается окно «Что нового». Оно также доступно из меню «Справка».",
-    "Плагины можно удалить из профиля. Комплектный плагин можно вернуть через Центр плагинов.",
-    "В Tk и Qt параметры измерений, интегрирование, исключения и другие действия используют общий контракт."
+    "Сохраните проект и запустите установщик Ablate 0.8.6 для Windows.",
+    "В комплекте Scientific Core 0.2.1b8 и Qt-плагин 1.2.26. Ablate использует совместимое окружение Sci.",
+    "На странице релиза доступна сборка Full с библиотеками Qt для установки без интернета."
   ],
   "assets": [
     {
       "platform": "windows",
       "type": "installer",
       "name": "Ablate_Setup_x64.exe",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.5/Ablate_Setup_x64.exe",
-      "size_bytes": 40837733,
-      "sha256": "a6432dc0490fb150967ff67b4f524fe411f2d9c3a448e0391eed5f929be1a419"
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.6/Ablate_Setup_x64.exe",
+      "size_bytes": 40983317,
+      "sha256": "1d6dac685c3af59c90396a485f9d774fd7196877410d0112895a6f5f64671cd3"
     }
   ]
 }

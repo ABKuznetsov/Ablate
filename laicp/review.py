@@ -70,11 +70,13 @@ def below_background(a, c, row):
                            "Укажите концентрации аналита и ВС в эталоне."})
 
 
-def coverage(a, i, rows):
+def coverage(a, i, rows, *, channels=None):
     """Assess calculated analytes only. Assigned values never satisfy a required result."""
     measured = a.trace(i)["channels"]
     internal = set(cal.selected_internals(a, i))
     targets = a.settings.get("required_analytes") or [c for c in measured if c not in internal]
+    if channels is not None:
+        targets = [c for c in channels if c not in internal]
     is_sample = sample(a, i)
     skipped = [c for c in targets if is_sample and c in measured and c not in internal
                and below_background(a, c, rows.get(c, {}))]
@@ -136,11 +138,12 @@ def coverage_cells(detail):
             " · ".join([*notes, *detail["warnings"], *detail.get("background_notes", [])])]
 
 
-def coverage_table(a):
+def coverage_table(a, *, channels=None):
     rows = [["№", "Измерение", *COVERAGE_HEADERS]]
     for i, item in enumerate(a.items):
         if sample(a, i) and item.get("included", True):
-            rows.append([i+1, item["name"], *coverage_cells(coverage(a, i, a.results(i)))])
+            detail = coverage(a, i, a.results(i), channels=channels)
+            rows.append([i+1, item["name"], *coverage_cells(detail)])
     return rows
 
 

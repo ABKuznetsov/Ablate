@@ -317,8 +317,8 @@ def main(argv=None):
             a = session.analysis
             label = "Демонстрационные данные" if a.raw.get("demo") else "Ablate CLI"
             header = pb.metadata(session.history, path, a.settings["name"], label)
-            pb.save(path, pb.prepare(a, index, header, template=args.plotbook_template or "full",
-                                     font=args.plotbook_font or FONT))
+            pb.save(path, pb.stage(path, a, index, header, template=args.plotbook_template or "full",
+                                   font=args.plotbook_font or FONT))
             report["plotbook"] = str(path)
         if args.view:
             _portable_view(session, index, args)
