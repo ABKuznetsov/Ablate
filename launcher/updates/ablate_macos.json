@@ -1,25 +1,26 @@
 {
   "app_id": "ablate",
   "manifest_version": 1,
-  "published_at": "2026-12-27T23:34:57Z",
-  "version": "0.8.6",
+  "published_at": "2027-01-01T03:30:18Z",
+  "version": "0.8.11",
   "channel": "stable",
   "platform_versions": {
-    "macos": "0.8.6"
+    "macos": "0.8.11"
   },
   "summary": [
-    "Ablate 0.8.6 для Mac. В Qt и Tk щипок меняет масштаб по оси X вокруг указателя. Проведите двумя пальцами вверх или вниз для масштабирования, влево или вправо для сдвига графика.",
-    "Для Mac с Apple Silicon и macOS 14 или новее. Сохраните проект, закройте Ablate и установите полный PKG поверх текущей версии. Сохраните окружение Sci.",
+    "Ablate 0.8.11 для Mac. В Qt и Tk ускорены масштабирование и перемещение по длинным сериям.",
+    "В PlotBook можно экспортировать редактируемые отчёты с графиками, таблицами, заметками и отметками о значениях ниже пределов методики.",
+    "Для Apple Silicon с macOS 14 или новее. Сохраните проект, закройте Ablate и установите полный PKG поверх текущей версии. Совместимое окружение Sci сохранится.",
     "Установщик без подписи Apple Developer ID и нотарификации Apple."
   ],
   "assets": [
     {
       "platform": "macos",
       "type": "installer",
-      "name": "Ablate-0.8.6-macOS-arm64.pkg",
-      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.6/Ablate-0.8.6-macOS-arm64.pkg",
-      "size_bytes": 35683318,
-      "sha256": "4dbbaa3681eb5e28c935b950dd8717c5831193b986a5bbf8408e0edf26df2853"
+      "name": "Ablate-0.8.11-macOS-arm64.pkg",
+      "url": "https://github.com/ABKuznetsov/Ablate/releases/download/v0.8.11/Ablate-0.8.11-macOS-arm64.pkg",
+      "size_bytes": 37428389,
+      "sha256": "177c9b036502fdff71a009d16f644c11611ce73a5b69d23d9456c7fadf9d708d"
     }
   ]
 }
