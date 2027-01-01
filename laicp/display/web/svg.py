@@ -4,6 +4,7 @@ import re
 from textwrap import wrap
 
 from ..axis import ticks
+from ...typography import SVG_FAMILY
 
 
 def _text(value):
@@ -75,7 +76,7 @@ class SvgRenderer:
         out = [
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
             f'viewBox="0 0 {width} {height}" role="img" aria-labelledby="graph-title" '
-            f'font-family="Segoe UI, Arial, sans-serif" font-size="15" fill="#26344b">',
+            f'font-family="{SVG_FAMILY}" font-size="15" fill="#26344b">',
             f'<title id="graph-title">{_text(chart.title)}</title>',
             f'<rect width="{width}" height="{height}" fill="#fff"/>',
             f'<defs><clipPath id="plot-bounds"><rect width="{w}" height="{h}"/></clipPath></defs>',

@@ -13,6 +13,7 @@ from .shell import Shell
 from .ui_chart import caption
 from .notation import isotope
 from .tk_workbench import invoke
+from .tk_chart import ChartCanvas
 
 
 def _path():
@@ -474,7 +475,7 @@ class TkInterpreter:
                 _strip(d, panel)
                 d.chart_options = ttk.Frame(panel)
                 d.chart_options.pack(fill="x", padx=4, pady=(0, 5))
-                d.canvas = tk.Canvas(panel, width=350, height=210, background="white", highlightthickness=0)
+                d.canvas = ChartCanvas(panel, width=350, height=210, background="white", highlightthickness=0)
                 d.canvas._help_topic = "plot"
                 d.canvas.pack(fill="both", expand=True, padx=6, pady=(0, 6))
                 d.chart_controls()

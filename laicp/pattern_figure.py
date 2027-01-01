@@ -6,6 +6,7 @@ from xml.sax.saxutils import escape
 
 from .element_patterns import labels, y_title
 from .pattern_style import bounds
+from .typography import FONT
 from .figure import _label, _measure, _wrap, _linear
 from .display.axis import number
 from .navigation import axis as plot_axis
@@ -28,7 +29,7 @@ class Figure:
     plot_box: tuple = ()
     legend_box: tuple = ()
     fit_note: str = ""
-    font: str = "Arial"
+    font: str = FONT
     outside: int = 0
     worksheet: dict | None = None
 

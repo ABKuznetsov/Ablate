@@ -14,7 +14,7 @@ from .runs import package
 
 _SERIES = frozenset({"series_results", "series_signals", "series_sheet", "suggest_many",
                      "inspect_intervals", "drift", "analytics", "element_patterns",
-                     "comparison_standard", "background_comparison", "iolite"})
+                     "comparison_standard", "background_comparison", "iolite", "plotbook"})
 
 
 def run(op, data, *, _graph=None, **params):
@@ -26,7 +26,7 @@ def run(op, data, *, _graph=None, **params):
     elif not isinstance(data, bytes) and op in (
             "profile", "full_signal", "trends", "drift", "drift_detail", "fft",
             "element_patterns", "comparison_standard", "overlap", "analytics", "validate_profiles",
-            "explain_result", "result_readings", "origin_sheets", "figure",
+            "explain_result", "result_readings", "origin_sheets", "plotbook", "figure",
             "profile_csv", "fft_csv", "csv", "drift_csv", "pairs_csv"):
         # Standalone exports consume indexed columns. A reproducible article
         # bundle still needs the entire acquisition in its Core checkpoint.

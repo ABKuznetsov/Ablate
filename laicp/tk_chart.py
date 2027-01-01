@@ -14,6 +14,18 @@ from .notation import isotope
 from .presentation import PALETTE, compose_chart
 from .shell import SIGNAL_STAGES, Shell, View, period_options
 from .ui_chart import caption, ordered, ordered_ids
+from .typography import FONT
+
+
+class ChartCanvas(tk.Canvas):
+    def __init__(self, master, **options):
+        super().__init__(master, **options)
+        self.chart_font = font.nametofont("TkDefaultFont", root=master).copy()
+        self.chart_font.configure(family=FONT)
+
+    def create_text(self, *args, **options):
+        options.setdefault("font", self.chart_font)
+        return super().create_text(*args, **options)
 
 
 LEFT, TOP = 100, 54
@@ -86,7 +98,7 @@ class ChartTools:
         from .tk_gallery import GalleryView
         self.gallery_view = GalleryView(self)
         self.cursor_font = font.nametofont("TkDefaultFont", root=self.root).copy()
-        self.cursor_font.configure(size=9)
+        self.cursor_font.configure(family=FONT, size=9)
         self.canvas._help_topic = "plot"
         self.canvas.bind("<Motion>", self.inspect_point, add="+")
         self.canvas.bind("<Leave>", lambda _: self.canvas.delete("cursor_values"), add="+")
@@ -576,7 +588,7 @@ class ChartTools:
                 self.series_labels.append((label, s["index"]))
                 name = s["name"]
                 c.create_text(label, TOP-10, angle=90, anchor="w", text=name if len(name)<=6 else name[:5]+"…",
-                              fill=ink, font=("Segoe UI", 8))
+                              fill=ink, font=(FONT, 8))
         if not self.heat.get() and not self.separate.get():
             self.draw_background(plan)
         if not self.manual and not (self.mode.get() in ("signal", "series") and self.data.get("windows")):
@@ -714,7 +726,7 @@ class Compare(tk.Toplevel):
         self.ids = []
         self.selected = {desktop.index}
         self.list.bind("<<ListboxSelect>>", self.selection_changed)
-        self.canvas = tk.Canvas(self, bg="white", highlightthickness=0)
+        self.canvas = ChartCanvas(self, bg="white", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", self.paint)
         self.search.trace_add("write", self.filter)

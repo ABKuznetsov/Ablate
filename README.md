@@ -30,7 +30,7 @@ The macOS installer is unsigned and has not been notarized by Apple.
 - Measurement uncertainty estimation and quality assurance and control (QA/QC).
 - Spot analysis and quantitative line profiling.
 - Reusable analytical methods, guided workflows, and processing history.
-- Publication-quality figures and export to Excel, CSV, and OriginPro.
+- Publication-quality figures and export to Excel, CSV, OriginPro, and PlotBook.
 - Support for open-source and proprietary scientific plugins.
 - SDK for developing, testing, and integrating custom analytical algorithms.
 
@@ -48,6 +48,16 @@ python -IB launcher/sci.py
 
 The launcher searches Sci for an existing compatible Python and, for the Qt desktop, PySide6 6.5–6.x. Tk works offline. QtPdf is only needed to read PDF certificates. The exact versions in `app.json` and `requirements.txt` describe the recovery downloads. Selecting Qt reuses a working installation first. If a download is needed, Ablate installs the pinned Qt packages into its own environment.
 
+## PlotBook reports in Ablate 0.8.10
+
+Review signals, set intervals and export raw data in Ablate. In Qt or Tk, choose **Export → PlotBook report (.pbf)** to prepare an editable report on the processed series. Choose a brief summary, a detailed report, a report with calibrated distance profiles, or **Geochemistry · REE / CI** for chondrite-normalised patterns. The detailed report includes sample concentrations, uncertainty estimates, calibration pairs, limits and quality control when available.
+
+The report links plots to native worksheets and includes notebooks for sample and profile observations. Shaded bands show median absolute deviation, observed ranges or within-profile standard deviation as indicated on each plot.
+
+Choose **Modern · Carlito** (default) or **Academic · Liberation Serif** in the report dialog. Ablate includes [Carlito](laicp/fonts/OFL-Carlito.txt) and [Liberation Serif](laicp/fonts/OFL-LiberationSerif.txt) under SIL OFL 1.1. PlotBook needs its own access to the fonts to render the selected style. See the [PlotBook integration notes](docs/plotbook-fonts.md).
+
+You can generate reports without installing PlotBook. Each export keeps existing files intact. The workbook records its edition, the ACF and processing revisions, and independent schema and template versions. See the [report and versioning guide](docs/plotbook.md).
+
 ## Batch processing
 
 Inspect the [application contract](docs/application.md) and run a [sample workflow](docs/workflow.json) locally. The batch launcher uses the invoking Python without setting up Tk or Qt.
@@ -55,6 +65,8 @@ Inspect the [application contract](docs/application.md) and run a [sample workfl
 ```sh
 python -IB launcher/sci.py --cli --describe
 python -IB launcher/sci.py --cli --demo --group-by sample
+python -IB launcher/sci.py --cli --demo --plotbook demo-v001.pbf
+python -IB launcher/sci.py --cli --demo --plotbook profiles-v001.pbf --plotbook-template profiles
 python -IB launcher/sci.py --cli --demo --workflow docs/workflow.json
 ```
 

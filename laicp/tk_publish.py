@@ -1,4 +1,4 @@
-"""Publication figures and Origin worksheets for the Tk shell, including Python-only installs."""
+"""Publication figures, PlotBook and Origin worksheets for the Tk shell."""
 from functools import partial
 from pathlib import Path
 import tkinter as tk
@@ -37,7 +37,7 @@ def _choice(parent, title, labels, default):
 
 
 class _Export(_Dialog):
-    def __init__(self, desktop, title, width, height):
+    def __init__(self, desktop, title, width, height, *, series=False):
         super().__init__(desktop, title, width=width, height=height)
         self.session = desktop.session
         self.a = self.session.analysis
@@ -50,7 +50,7 @@ class _Export(_Dialog):
         self.first = next((k for k in self.shown if k in self.current), self.current[0])
         self.label = (desktop.result_label() if hasattr(desktop, "result_label") else
                       self.t("Предварительные результаты", "Preliminary results"))
-        title = self.item["name"] + "   ·   " + display_unit(self.unit, desktop.lang) + "   ·   " + self.label
+        title = (self.a.settings["name"] if series else self.item["name"]) + "   ·   " + display_unit(self.unit, desktop.lang) + "   ·   " + self.label
         if self.a.raw.get("demo"):
             title = self.t("Демо", "Demo") + "   ·   " + title
         ttk.Label(self.wrapper, text=title, wraplength=width-45, style="Head.TLabel").pack(fill="x", pady=(1, 8))
@@ -60,16 +60,26 @@ class _Export(_Dialog):
         self.actions.pack(side="right")
         _button(self.footer, self.t("Отмена", "Cancel"), self.destroy)
 
-    def start(self, extension, produce, *, location="export"):
+    def plotbook_option(self):
+        from .plotbook_export import OPEN
+        self.open_after = tk.BooleanVar(self)
+        ttk.Checkbutton(self.wrapper, variable=self.open_after, text=self.t(*OPEN)).pack(anchor="w", pady=4)
+
+    def start(self, extension, produce=None, *, location="export", options=None):
         if self.job:
             return
         if hasattr(self.d, "confirm_export") and not self.d.confirm_export():
             return
         stem = export_stem(self.a.settings["name"], self.a.raw.get("demo"))
-        stem += "-Origin" if location == "export" else "-Figure"
+        folder = folders.last(location)
+        if extension == ".pbf":
+            from . import plotbook_export as pb
+            name = pb.suggestion(folder, stem).name
+        else:
+            name = stem + ("-Origin" if location == "export" else "-Figure") + extension
         target = filedialog.asksaveasfilename(
-            parent=self, title=self.title(), initialdir=str(folders.last(location)),
-            initialfile=stem+extension, defaultextension=extension,
+            parent=self, title=self.title(), initialdir=str(folder),
+            initialfile=name, defaultextension=extension,
             filetypes=[(extension[1:].upper(), "*" + extension)])
         if not target:
             return
@@ -80,6 +90,13 @@ class _Export(_Dialog):
         if self.a is not self.d.session.analysis:
             self.error(self.t("Откройте экспорт заново.", "Reopen the export dialog."))
             return
+        if extension == ".pbf":
+            try:
+                path = pb.destination(path)
+                produce = pb.task(self.a, self.session.history, path, self.index, options)
+            except (OSError, ValueError) as exc:
+                self.error(exc)
+                return
         for button in self.actions.winfo_children():
             button.state(["disabled"])
         self.progress.pack(side="left", padx=12)
@@ -100,12 +117,21 @@ class _Export(_Dialog):
             data = job.result()
             if self.a is not self.d.session.analysis:
                 raise ValueError(self.t("Проект изменился. Повторите экспорт.", "Project changed. Repeat export."))
-            write_file(path, data)
+            if path.suffix.lower() == ".pbf":
+                from .plotbook_export import save
+                save(path, data)
+            else:
+                write_file(path, data)
         except Exception as exc:
             self.error(exc)
             return
         folders.remember(location, path)
-        self.d.status.set(str(path))
+        message = str(path)
+        if path.suffix.lower() == ".pbf" and self.open_after.get():
+            from . import plotbook_export as pb
+            if not pb.open_saved(path):
+                message = self.t(*pb.SAVED_ONLY) + " · " + message
+        self.d.status.set(message)
         self.destroy()
 
     def destroy(self):
@@ -221,6 +247,12 @@ class _Publication(_Export):
 
 
 class _Origin(_Export):
+    def destroy(self):
+        # Release Tk variables on their owning thread before a worker can collect the widget cycle.
+        self.modes.clear()
+        self.svg = None
+        super().destroy()
+
     def __init__(self, d):
         t = d.text
         super().__init__(d, t("Экспорт в OriginPro", "Export to OriginPro"), 645, 535)
@@ -301,6 +333,47 @@ def publication(desktop):
 
 def origin(desktop):
     return _open(desktop, _Origin)
+
+
+class _PlotBook(_Export):
+    def destroy(self):
+        self.open_after = None
+        super().destroy()
+
+    def __init__(self, d):
+        from . import plotbook_export as pb
+        t = d.text
+        super().__init__(d, t("Отчёт PlotBook", "PlotBook report"), 615, 384, series=True)
+        self.templates = list(pb.TEMPLATES)
+        self.template = _choice(self.wrapper, t("Отчёт", "Report"),
+                                {k: t(*texts) for k,texts in pb.TEMPLATES.items()}, "full")
+        self.fonts = list(pb.REPORT_FONTS)
+        self.report_font = _choice(self.wrapper, t("Шрифт", "Font"),
+                                   {k: t(*texts) for k,texts in pb.REPORT_FONTS.items()}, pb.FONT)
+        self.channel_scope = _choice(self.wrapper, t("Каналы", "Channels"),
+                                     {0: t("Все", "All"), 1: t("Видимые", "Visible")}, 0)
+        note = ttk.Label(self.wrapper, wraplength=560, justify="left")
+        note.pack(anchor="w", pady=6)
+
+        def describe(*_):
+            note.configure(text=t(*pb.HELP[self.templates[self.template.current()]]))
+
+        self.template.bind("<<ComboboxSelected>>", describe)
+        describe()
+        ttk.Label(self.wrapper, wraplength=560,
+                  text=t("Каждый экспорт создаёт новую версию отчёта. Исходные сигналы остаются в Ablate.",
+                         "Saves a new file for each export. Raw data stays in Ablate.")).pack(anchor="w")
+        self.plotbook_option()
+        _button(self.actions, t("Экспорт…", "Export…"), self.save)
+
+    def save(self):
+        channels = self.shown if self.channel_scope.current() else self.every
+        self.start(".pbf", options=dict(template=self.templates[self.template.current()], channels=channels,
+                                        font=self.fonts[self.report_font.current()], unit=self.unit, label=self.label))
+
+
+def plotbook(desktop):
+    return _open(desktop, _PlotBook)
 
 
 class _GraphOrigin(_Export):

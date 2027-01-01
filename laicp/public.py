@@ -131,6 +131,10 @@ def calculate(payload: bytes, params: dict, *, analysis=None) -> bytes:
         from .origin_data import sheets
         return encode(sheets(a, i, params["channels"], params["modes"], params["unit"], params["label"],
                              periods=periods, all_measurements=params.get("all_measurements", False)))
+    if op == "plotbook":
+        from .plotbook_export import FONT, project
+        return project(a, params["header"], params["channels"], params["unit"], params["template"],
+                       font=params.get("font", FONT))
     if op == "analytics":
         from .analytics import report
         return encode(report(a, i, params["mode"], params["options"]))

@@ -8,6 +8,7 @@ from .display.series import Chart
 from .language import tr
 from .notation import isotope, shown
 from .shell import SIGNAL_STAGES
+from .tk_chart import ChartCanvas
 
 
 class GalleryView(ttk.Frame):
@@ -30,7 +31,7 @@ class GalleryView(ttk.Frame):
         self.scale = choice([tr(v) for v in SCALES.values()], 16)
         self.group = tk.BooleanVar(self)
         ttk.Checkbutton(controls, text=tr("Группа"), variable=self.group, command=self.refresh).pack(side="left")
-        self.grid_canvas = c = tk.Canvas(self, highlightthickness=0, bg="white", yscrollincrement=24)
+        self.grid_canvas = c = ChartCanvas(self, highlightthickness=0, bg="white", yscrollincrement=24)
         scroll = ttk.Scrollbar(self, orient="vertical", command=self.scroll)
         scroll.pack(side="right", fill="y")
         c.configure(yscrollcommand=scroll.set)

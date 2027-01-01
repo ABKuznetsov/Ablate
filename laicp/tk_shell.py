@@ -16,6 +16,7 @@ from .tk_chart import ChartTools, LEFT as _LEFT, TOP as _TOP
 from .session import Session
 from .application import Application
 from .shell import Shell
+from .typography import FONT, register_tk_fonts
 
 
 class Desktop(ChartTools):
@@ -670,7 +671,7 @@ class Desktop(ChartTools):
         x1, y1 = x0+plan.width, y0+plan.height
         ink = "#49405e"
         if self.mode.get() != "series":
-            c.create_text(x0, 20, anchor="w", text=chart.title, fill=self.spec["accent"], font=("TkDefaultFont", 12, "bold"))
+            c.create_text(x0, 20, anchor="w", text=chart.title, fill=self.spec["accent"], font=(FONT, 12, "bold"))
         self.regions(plan)
         for v, label in ticks(plan.xlim, plan.width//85, step=self.graph_options["x_step"], ordinary=True):
             x = x0 + plan.x(v)
@@ -741,6 +742,7 @@ def _clip_edges(path, left, right):
 def run(spec, paths, *, reset, lang):
     from . import components, language
     language.activate(lang)
+    register_tk_fonts()
     root = tk.Tk()
     root.withdraw()
     try:

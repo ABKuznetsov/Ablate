@@ -5,6 +5,48 @@ from . import components, ui_preferences
 
 _KEY = "application/release-notes"
 _NOTES = {
+    "0.8.10": (
+        (
+            "В новых графиках и отчётах по умолчанию используется Carlito. Для оформления статьи можно выбрать Liberation Serif.",
+            "Выберите шрифт при экспорте в PlotBook. Для точного отображения на другом компьютере оба шрифта должны быть доступны редактору.",
+        ),
+        (
+            "Carlito is the default for new plots and reports. Choose Liberation Serif for a traditional journal style.",
+            "Choose a font when exporting to PlotBook. The editor needs access to the selected font on each computer.",
+        ),
+    ),
+    "0.8.9": (
+        (
+            "В отчёте PlotBook появились медианы с полосами разброса, диапазоны составов, корреляции и блокноты для наблюдений.",
+            "В шаблоне «Геохимия» доступны нормированные спектры РЗЭ и профили со средним значением и полосой ±SD.",
+            "В новых графиках и отчётах используется открытый шрифт DejaVu Sans. Он входит в установщик.",
+        ),
+        (
+            "PlotBook reports now include median bands, concentration ranges, correlations and linked notebooks.",
+            "The Geochemistry template adds CI-normalised REE patterns and profiles with mean ±SD bands.",
+            "New plots and reports use the open DejaVu Sans typeface, included with the installer.",
+        ),
+    ),
+    "0.8.8": (
+        (
+            "В меню «Экспорт» выберите «Отчёт PlotBook (.pbf)». В подробном отчёте есть результаты серии, сравнение образцов, калибровка и контроль качества.",
+            "Доступны краткая сводка и подробный отчёт с профилями концентраций. Каждый экспорт создаёт отдельную версию файла.",
+        ),
+        (
+            "Choose Export → PlotBook report (.pbf) to save results, sample comparisons, calibration and quality control.",
+            "You can also select a short summary or include concentration profiles. Each export creates a new file.",
+        ),
+    ),
+    "0.8.7": (
+        (
+            "В меню «Экспорт» выберите «Проект PlotBook (.pbf)», чтобы сохранить серию с таблицами и редактируемыми графиками.",
+            "Для текущего графика выберите «Видимые ряды · PlotBook». Повторная выгрузка создаёт отдельную версию файла.",
+        ),
+        (
+            "Choose Export → PlotBook project (.pbf) to save the series with editable charts and worksheets.",
+            "Use Visible series · PlotBook for the current graph. Each export keeps previous editions intact.",
+        ),
+    ),
     "0.8.6": (
         (
             "На Mac сведите или разведите два пальца на трекпаде, чтобы изменить масштаб по оси X. Точка под указателем останется на месте.",

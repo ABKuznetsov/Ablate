@@ -8,6 +8,7 @@ from shutil import copyfileobj
 from tempfile import SpooledTemporaryFile
 from xml.sax.saxutils import escape, quoteattr
 from zipfile import ZIP_DEFLATED, ZipFile
+from .typography import FONT
 
 
 _MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -18,8 +19,8 @@ _INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 _STYLES = f"""<styleSheet xmlns="{_MAIN}">
 <fonts count="2">
-  <font><sz val="11"/><name val="Calibri"/></font>
-  <font><b/><color rgb="FFFFFFFF"/><sz val="11"/><name val="Calibri"/></font>
+  <font><sz val="11"/><name val="{FONT}"/></font>
+  <font><b/><color rgb="FFFFFFFF"/><sz val="11"/><name val="{FONT}"/></font>
 </fonts>
 <fills count="4">
   <fill><patternFill patternType="none"/></fill>

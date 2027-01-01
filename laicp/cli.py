@@ -7,6 +7,7 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
+from .typography import FONT, REPORT_FONTS
 
 
 _PANELS = ("raw", "net", "ratio", "ppm", "spots", "spots_ppm", "fft", "timeline", "trend")
@@ -26,6 +27,12 @@ def _parser():
     p.add_argument("inputs", nargs="*", type=Path,
                    help="Один проект .acf, эксперимент Iolite (.pxp, .rar, .zip), файлы CSV или каталог с CSV.")
     p.add_argument("--out", type=Path, help="Каталог для article.zip, файлов пакета и исходных таблиц iolite.xlsx при наличии.")
+    p.add_argument("--plotbook", type=Path, metavar="PROJECT.pbf",
+                   help="Отчёт по серии в PlotBook. При совпадении имени создаётся следующая версия.")
+    p.add_argument("--plotbook-template", choices=("full","brief","profiles","geochemistry"),
+                   help="Отчёт PlotBook. По умолчанию подробный (full).")
+    p.add_argument("--plotbook-font", choices=tuple(REPORT_FONTS),
+                   help=f"Шрифт графиков отчёта PlotBook. По умолчанию {FONT}.")
     p.add_argument("--force", action="store_true", help="Заменять одноимённые файлы результата.")
     p.add_argument("--view", type=Path, help="Сохранить исходные сигналы в новый автономный HTML или SVG.")
     p.add_argument("--view-scope", choices=("signal", "series"), default="signal",
@@ -59,7 +66,7 @@ def _parser():
 def _load(args):
     from .session import Session
     from .project_io import project_input
-    view_only = args.view and not args.out
+    view_only = args.view and not args.out and not args.plotbook
     if args.demo:
         if args.inputs:
             raise ValueError("Выберите демосерию или входные файлы.")
@@ -71,7 +78,7 @@ def _load(args):
         session = command.load(kind=args.kind, laser=args.laser, speed=args.speed, auto_mark=not view_only)
     a = session.analysis
     if not a.items:
-        if any(value is not None for value in (args.out, args.view, args.channel, args.index, args.laser,
+        if any(value is not None for value in (args.out, args.view, args.plotbook, args.channel, args.index, args.laser,
                                                args.speed, args.background, args.despike, args.periods)):
             raise ValueError("В проекте нет измерений. Для расчёта или экспорта импортируйте данные.")
         return session, None, None
@@ -200,7 +207,7 @@ def _workflow(args):
     from . import extensions, ui_schema
     from .application import Application
     from .frontend import ActionRequest, FrontendCapabilities
-    if args.view or args.out:
+    if args.view or args.out or args.plotbook:
         raise ValueError("Выполняйте экспорт публикации отдельной командой.")
     if args.read_only and any(x is not None for x in (args.background, args.despike, args.periods, args.laser, args.speed)):
         raise ValueError("Изменения обработки запрещены в режиме чтения.")
@@ -278,9 +285,13 @@ def main(argv=None):
     try:
         if args.group_by and (args.workflow or args.describe or args.check_examples or (args.view and not args.out)):
             parser.error("--group-by доступен для сводки проекта.")
+        if args.plotbook_template and not args.plotbook:
+            parser.error("Для --plotbook-template укажите --plotbook.")
+        if args.plotbook_font and not args.plotbook:
+            parser.error("Для --plotbook-font укажите --plotbook.")
         if args.check_examples:
             if (args.inputs or args.demo or args.describe or args.workflow or args.save_project
-                    or args.out or args.view or args.read_only or args.no_plots):
+                    or args.out or args.view or args.plotbook or args.read_only or args.no_plots):
                 raise ValueError("Запустите проверку примеров SDK отдельно от обработки проекта.")
             result = _check_examples(args.check_examples, args.example)
             print(json.dumps(result, ensure_ascii=False, allow_nan=False))
@@ -298,7 +309,17 @@ def main(argv=None):
         if args.out and session.analysis.items[index].get("unmarked"):
             raise ValueError("Для экспорта результатов задайте интервалы фона и сигнала.")
         report = (dict(count=len(session.analysis.items), revision=session.history.revision)
-                  if args.view and not args.out else _summary(session, index, channel, args.group_by))
+                  if (args.view or args.plotbook) and not args.out and not args.group_by
+                  else _summary(session, index, channel, args.group_by))
+        if args.plotbook:
+            from . import plotbook_export as pb
+            path = pb.destination(args.plotbook)
+            a = session.analysis
+            label = "Демонстрационные данные" if a.raw.get("demo") else "Ablate CLI"
+            header = pb.metadata(session.history, path, a.settings["name"], label)
+            pb.save(path, pb.prepare(a, index, header, template=args.plotbook_template or "full",
+                                     font=args.plotbook_font or FONT))
+            report["plotbook"] = str(path)
         if args.view:
             _portable_view(session, index, args)
             report["view"] = str(args.view)

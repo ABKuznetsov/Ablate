@@ -81,9 +81,9 @@ def show_report(w, action):
 
 
 def bindings(w):
-    def origin():
+    def origin(plotbook=False):
         from .origin_dialog import open_export
-        open_export(w)
+        open_export(w, plotbook=plotbook)
 
     def patterns():
         from .pattern_dialog import PatternDialog
@@ -120,6 +120,7 @@ def bindings(w):
         "standards_read": w.library, "longerich": lambda: w.analytics("longerich"),
         "detection": lambda: w.analytics("detection"), "stability": lambda: w.analytics("stability"),
         "bind_standards": w.bind_standards, "origin": origin, "figure": w.publish,
+        "plotbook": lambda: origin(True),
     }
     for key in ("csv", "xlsx", "iolite_xlsx", "fft_csv", "profile_csv", "drift_csv", "pairs_csv"):
         commands[key] = lambda op=key: w.export(op)

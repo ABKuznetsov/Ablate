@@ -1,4 +1,4 @@
-"""Export selected worksheets or an entire acquisition series for Origin."""
+"""Series reports for PlotBook and worksheet selection for Origin."""
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QIODevice, QSizeF, QTimer
@@ -37,34 +37,48 @@ def _render(svg, kind):
 
 
 class OriginDialog(Dialog):
-    def __init__(self, owner, rows=None, *, snapshot=None, parent=None):
-        layout_key = "origin.graph" if snapshot is not None else "origin" if rows is None else "origin.table"
+    def __init__(self, owner, rows=None, *, snapshot=None, parent=None, plotbook=False):
+        layout_key = "plotbook.report" if plotbook else "origin.graph" if snapshot is not None else "origin" if rows is None else "origin.table"
         super().__init__(parent or (owner if rows is None else owner.results_dialog), layout_key=layout_key)
         self.owner, self.rows, self.snapshot = owner, rows, snapshot
+        self.plotbook = plotbook
         self.a, self.index, self.unit = owner.a, owner.index, owner.unit
         self.job = None
-        self.setWindowTitle("Экспорт в OriginPro")
-        self.resize(575, 478 if rows is None and snapshot is None else 248)
+        en = owner.ui_language == "en"
+        self.setWindowTitle(("PlotBook report" if en else "Отчёт PlotBook") if plotbook else "Экспорт в OriginPro")
+        self.resize(575, 366 if plotbook else 478 if rows is None and snapshot is None else 248)
         main = lay(self, 15, 10, True)
         self.controls = QWidget()
         col = lay(self.controls, 0, 10, True)
         main.addWidget(self.controls)
         col.addWidget(label(self.a.settings["name"] + "  ·  " + tr(units.title(self.unit)), "heading", True))
-        supported = available()
-        format_names = _FORMATS if snapshot is None else {k: _FORMATS[k] for k in ("opju", "ascii")}
-        default = settings().value("origin/format") if snapshot is None else "opju"
-        if default not in supported or default not in format_names:
-            default = next(key for key in format_names if key in supported)
-        self.kind = combo(format_names, default)
-        for key in format_names.keys() - supported:
-            option = self.kind.model().item(self.kind.findData(key))
-            option.setEnabled(False)
-            option.setText(tr(_FORMATS[key]) + "  ·  " + tr("Нужна OrgLab 9" if key != "opju" else "Нужен Origin"))
-        col.addWidget(row(label("Формат"), self.kind))
+        if plotbook:
+            from laicp import plotbook_export as pb
+        else:
+            supported = available()
+            format_names = _FORMATS if snapshot is None else {k: _FORMATS[k] for k in ("opju", "ascii")}
+            default = settings().value("origin/format") if snapshot is None else "opju"
+            if default not in supported or default not in format_names:
+                default = next(key for key in format_names if key in supported)
+            self.kind = combo(format_names, default)
+            for key in format_names.keys() - supported:
+                option = self.kind.model().item(self.kind.findData(key))
+                option.setEnabled(False)
+                option.setText(tr(_FORMATS[key]) + "  ·  " + tr("Нужна OrgLab 9" if key != "opju" else "Нужен Origin"))
+            col.addWidget(row(label("Формат"), self.kind))
         self.info = label("", "sub", True)
         col.addWidget(self.info)
         self.modes, self.formats = {}, {}
-        if snapshot is not None:
+        if plotbook:
+            self.template = combo({k: texts[en] for k,texts in pb.TEMPLATES.items()}, "full")
+            self.channels = combo({"all": "Все каналы", "shown": "Видимые каналы"})
+            col.addWidget(row(self.template, self.channels))
+            self.report_font = combo({k: texts[en] for k,texts in pb.REPORT_FONTS.items()}, pb.FONT)
+            col.addWidget(row(label("Font" if en else "Шрифт"), self.report_font))
+            self.template.currentIndexChanged.connect(self.update_options)
+            col.addWidget(label("Saves a new file for each export. Raw data stays in Ablate." if en else
+                                "Каждый экспорт создаёт новую версию отчёта. Исходные сигналы остаются в Ablate.", "sub", True))
+        elif snapshot is not None:
             col.addWidget(label("Текущий график и его числовые ряды" if owner.ui_language != "en"
                                 else "Current graph and its numerical series", "heading"))
         elif rows is None:
@@ -95,7 +109,11 @@ class OriginDialog(Dialog):
             self.scope.currentIndexChanged.connect(self.update_options)
         else:
             col.addWidget(label("Текущий лист результатов", "heading"))
-        self.kind.currentIndexChanged.connect(self.update_options)
+        if plotbook:
+            self.open_after = QCheckBox(pb.OPEN[owner.ui_language == "en"])
+            col.addWidget(self.open_after)
+        else:
+            self.kind.currentIndexChanged.connect(self.update_options)
         main.addStretch()
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
@@ -120,8 +138,13 @@ class OriginDialog(Dialog):
         return [k for k, box in boxes.items() if box.isChecked() and box.isEnabled()]
 
     def update_options(self):
-        kind = self.kind.currentData()
-        if self.snapshot is not None and kind == "ascii":
+        kind = "pbf" if self.plotbook else self.kind.currentData()
+        if self.plotbook:
+            from laicp import plotbook_export as pb
+            self.info.setText(pb.HELP[self.template.currentData()][self.owner.ui_language == "en"])
+            self.note.setText("PlotBook · .pbf")
+            return
+        elif self.snapshot is not None and kind == "ascii":
             self.info.setText("ZIP с рисунком SVG и данными TXT" if self.owner.ui_language != "en"
                               else "ZIP with SVG figure and TXT data")
         else:
@@ -139,18 +162,25 @@ class OriginDialog(Dialog):
         from laicp.origin_export import suffix
         if self.job or not self.owner.confirm_export():
             return
-        kind, formats = self.kind.currentData(), self.checked(self.formats)
-        ext = suffix(kind, formats)
+        kind = "pbf" if self.plotbook else self.kind.currentData()
+        formats = self.checked(self.formats)
+        ext = ".pbf" if self.plotbook else suffix(kind, formats)
         clean = export_stem(self.a.settings["name"], self.a.raw.get("demo"))
-        path, _ = QFileDialog.getSaveFileName(self, tr("Экспорт в OriginPro"),
-                                              str(folders.last("export") / (clean + "-Origin" + ext)),
-                                              f"Origin (*{ext})")
+        folder = folders.last("export")
+        if self.plotbook:
+            from laicp import plotbook_export as pb
+            proposed = pb.suggestion(folder, clean)
+            path, _ = QFileDialog.getSaveFileName(self, "PlotBook", str(proposed), "PlotBook (*.pbf)",
+                                                  options=QFileDialog.Option.DontConfirmOverwrite)
+        else:
+            path, _ = QFileDialog.getSaveFileName(self, tr("Экспорт в OriginPro"),
+                                                  str(folder / (clean + "-Origin" + ext)), f"Origin (*{ext})")
         if not path:
             return
         self.dest = Path(path)
         if self.dest.suffix.lower() != ext:
             self.dest = Path(path + ext)
-            if self.dest.exists():
+            if self.dest.exists() and not self.plotbook:
                 self.note.setText(tr("Файл уже существует. Выберите полное имя с расширением."))
                 return
         if self.a is not self.owner.a:
@@ -159,15 +189,30 @@ class OriginDialog(Dialog):
         self.status = self.owner.result_label()
         options = dict(label=self.status, unit=self.unit)
         if self.rows is None and self.snapshot is None:
-            channels = list(self.owner.colors) if self.channels.currentData() == "all" else [
-                c for c in self.owner.chart_keys if c not in self.owner.hidden]
-            options.update(modes=self.checked(self.modes), channels=channels,
-                           all_measurements=self.scope.currentData() == "all")
+            if self.channels.currentData() == "all":
+                channels = None if self.plotbook else list(self.owner.colors)
+            else:
+                channels = [c for c in self.owner.chart_keys if c not in self.owner.hidden]
+            if self.plotbook:
+                options.update(template=self.template.currentData(), channels=channels,
+                               font=self.report_font.currentData())
+            else:
+                options.update(modes=self.checked(self.modes), channels=channels,
+                               all_measurements=self.scope.currentData() == "all")
+        if self.plotbook:
+            try:
+                self.dest = pb.destination(self.dest)
+                build = pb.task(self.a, self.owner.session.history, self.dest, self.index, options)
+            except (ValueError, OSError) as exc:
+                self.note.setText(str(exc))
+                return
         self.controls.setEnabled(False)
         self.save.setEnabled(False)
-        self.note.setText(tr("Подготовка данных для Origin…"))
+        self.note.setText(self.dest.name if self.plotbook else tr("Подготовка данных для Origin…"))
         self.progress.show()
-        if self.snapshot is None:
+        if self.plotbook:
+            self.job = origin_export.exports.submit(build)
+        elif self.snapshot is None:
             analysis = self.a.fork(self.a.settings) if self.rows is None else None
             self.job = origin_export.exports.submit(origin_export.prepare, analysis, self.index,
                                                     options, kind, formats, self.rows, _render)
@@ -185,16 +230,26 @@ class OriginDialog(Dialog):
             data = task.result()
             if self.a is not self.owner.a or self.owner.result_label() != self.status:
                 raise ValueError("Проект изменился. Повторите экспорт.")
-            write_file(self.dest, data)
+            if self.plotbook:
+                from laicp.plotbook_export import save
+                save(self.dest, data)
+            else:
+                write_file(self.dest, data)
         except Exception as exc:
             self.controls.setEnabled(True)
             self.save.setEnabled(True)
-            hint = "" if self.kind.currentData() == "ascii" else tr("Можно выбрать TXT для импорта без Origin.") + "\n"
+            hint = "" if self.plotbook or self.kind.currentData() == "ascii" else tr("Можно выбрать TXT для импорта без Origin.") + "\n"
             self.note.setText(hint + tr(str(exc))[:500])
             return
-        settings().setValue("origin/format", self.kind.currentData())
+        if not self.plotbook:
+            settings().setValue("origin/format", self.kind.currentData())
         folders.remember("export", self.dest)
-        self.owner.message(tr("Сохранено") + " · " + str(self.dest))
+        message = tr("Сохранено")
+        if self.plotbook and self.open_after.isChecked():
+            from laicp import plotbook_export as pb
+            if not pb.open_saved(self.dest):
+                message = pb.SAVED_ONLY[self.owner.ui_language == "en"]
+        self.owner.message(message + " · " + str(self.dest))
         self.accept()
 
     def reject(self):
@@ -204,8 +259,8 @@ class OriginDialog(Dialog):
         super().reject()
 
 
-def open_export(owner, rows=None):
-    dialog = OriginDialog(owner, rows)
+def open_export(owner, rows=None, *, plotbook=False):
+    dialog = OriginDialog(owner, rows, plotbook=plotbook)
     dialog.exec()
     dialog.deleteLater()
 

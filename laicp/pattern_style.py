@@ -2,12 +2,13 @@
 from dataclasses import asdict, dataclass
 import json
 from math import isfinite
+from .typography import FONT, SERIF
 
 
 @dataclass(frozen=True)
 class Style:
     height: int = 125
-    font: str = "Arial"
+    font: str = FONT
     size: int = 10
     heading: int = 13
     axis_size: int = 11
@@ -50,7 +51,7 @@ PRESETS = {
     "paper": ("Статья · 2 колонки", "Paper · 2 columns", {}),
     "single": ("Статья · 1 колонка", "Paper · 1 column",
                dict(width=85, height=70, size=7, heading=9, axis_size=8, axis_width=.6, stroke=.8, marker=3.5)),
-    "report": ("Отчёт", "Report", dict(width=150, height=110, font="Calibri", grid_y=True)),
+    "report": ("Отчёт", "Report", dict(width=150, height=110, grid_y=True)),
     "slides": ("Презентация · 16:9", "Slides · 16:9",
                dict(width=240, height=135, size=14, heading=20, axis_size=16, stroke=2., marker=8.,
                     axis_width=1., frame=False, grid_y=True, legend_frame=False, dpi=300)),
@@ -64,7 +65,9 @@ REUSABLE = tuple(k for k in DEFAULTS if k not in
 def options(t):
     from .graph_options import FORMATS
     from .element_patterns import PLACEMENTS, SIZES
-    fonts = ("Arial", "Times New Roman", "Segoe UI", "Calibri", "Verdana", "Georgia", "Courier New")
+    # Keep old explicit choices readable in saved element-format.json files.
+    fonts = (FONT, SERIF, "DejaVu Sans", "DejaVu Serif", "DejaVu Sans Mono", "Liberation Sans",
+             "Arial", "Times New Roman", "Segoe UI", "Calibri", "Verdana", "Georgia", "Courier New")
     strokes = {"solid": t("Сплошная", "Solid"), "dash": t("Штриховая", "Dashed"),
                "dot": t("Точечная", "Dotted")}
     return dict(language={"auto": t("Как в программе", "Same as app"), "ru": "Русский", "en": "English"},

@@ -5,11 +5,10 @@ import re
 from xml.sax.saxutils import escape
 
 from .notation import channels as _isotope
+from .typography import SVG_FAMILY as _FONT_FAMILY
 
 
 _PT = 72 / 25.4
-# Some Arial versions lack superscript signs and subscript digits.
-_FONT_FAMILY = "Arial, Segoe UI, DejaVu Sans, Helvetica, sans-serif"
 _LIMIT = {85: 12, 120: 18, 180: 30}
 _PALETTE = ("#0072b2", "#d55e00", "#009e73", "#aa4499", "#c18a00", "#56b4e9",
             "#332288", "#882255", "#117733", "#aa6644", "#446677", "#292929")
@@ -27,7 +26,7 @@ def _label(s):
 
 
 def _measure(s, size=8):
-    # Conservative advances for Arial and its common substitutes.
+    # Conservative advances for the default sans serif typeface.
     return size * sum(0.35 if ch in " .,:;!|ilIj'()"
                       else 0.6 if ch.isdigit() or ch in "⁻−-"
                       else 0.64 if ch.islower() and ch not in "mwжшщюыф"

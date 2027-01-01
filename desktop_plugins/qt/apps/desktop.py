@@ -8,7 +8,12 @@ import traceback
 def application():
     from PySide6.QtGui import QFont, QFontDatabase, QIcon
     from PySide6.QtWidgets import QApplication
+    from laicp.typography import FONT_FILES
     app = QApplication.instance() or QApplication(sys.argv)
+    if not app.property("ablateFontsLoaded"):
+        for path in FONT_FILES:
+            QFontDatabase.addApplicationFont(str(path))
+        app.setProperty("ablateFontsLoaded", True)
     app.setApplicationName("Ablate")
     app.setApplicationDisplayName("Ablate · LA-ICP-MS")
     if os.name == "nt":

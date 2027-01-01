@@ -98,7 +98,7 @@ def invoke(d, key):
             module = "tk_calibration"
         elif key in ("parameters", "regions", "exclusions", "processing", "drift"):
             module = "tk_processing"
-        elif key in ("origin", "publication"):
+        elif key in ("origin", "plotbook", "publication"):
             module = "tk_publish"
         elif key in ("protocol", "history"):
             module = "tk_protocol"

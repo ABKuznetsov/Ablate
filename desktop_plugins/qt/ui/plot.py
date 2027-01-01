@@ -8,6 +8,7 @@ from laicp.display.series import Chart, RenderPlan, curve as _curve, auto_y as _
 from laicp.display.motion import MotionPreview
 from laicp.display.axis import number, positions, timeline_labels
 from laicp.workload import Worker
+from laicp.typography import FONT
 from .rendering.renderer import PainterRenderer, pan_image
 from .rendering.frame import FrameBridge, application_group
 from bisect import bisect_left, bisect_right
@@ -85,6 +86,7 @@ def _fit_value(y0, y1, u):
 
 def _font(painter, size=12, bold=False):
     font = painter.font()
+    font.setFamily(FONT)
     font.setPixelSize(size)
     font.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
     painter.setFont(font)
@@ -112,6 +114,9 @@ class _Graph(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        font = self.font()
+        font.setFamily(FONT)
+        self.setFont(font)
         self.setProperty("helpTopic", "plot")
         from .display_options import graph_settings
         self._grid = True
